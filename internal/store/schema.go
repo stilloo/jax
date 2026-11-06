@@ -15,7 +15,11 @@ var Migrations embed.FS
 
 // MigrationNames returns the embedded SQL files in application order.
 func MigrationNames() []string {
-	names, _ := fs.Glob(Migrations, "migrations/*.sql")
+	return migrationNames(Migrations)
+}
+
+func migrationNames(files fs.FS) []string {
+	names, _ := fs.Glob(files, "migrations/*.sql")
 	sort.Strings(names)
 	return names
 }
