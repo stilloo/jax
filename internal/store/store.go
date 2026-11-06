@@ -33,7 +33,7 @@ func Home() (string, error) {
 }
 func dsn(path string) string {
 	u := url.URL{Scheme: "file", Path: path}
-	return u.String() + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	return u.String() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 }
 func Open(repoDir string) (*Store, error) { return open(repoDir, Migrations) }
 func open(repoDir string, migrations fs.FS) (*Store, error) {
@@ -58,11 +58,10 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	fresh := err == nil
-	if fresh {
-		file.Close()
-	} else if !os.IsExist(err) {
+	if _, err = os.Stat(path); os.IsNotExist(err) {
+		err = publish(ctx, path, common, migrations)
+	}
+	if err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn(path))
@@ -70,12 +69,7 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{DB: db, Home: home, Key: key, RepoPath: common, Path: path, Clock: clock.Real{}}
-	if fresh {
-		err = create(ctx, db, common, migrations)
-	}
-	if err == nil {
-		err = s.check(ctx, 1+len(migrationNames(migrations)))
-	}
+	err = s.check(ctx, expectedVersion(migrations))
 	if err != nil {
 		db.Close()
 		return nil, databaseError(err)
@@ -83,7 +77,46 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	return s, nil
 }
 func (s *Store) Close() error { return s.DB.Close() }
+
+// publish exposes only a complete, closed database, keeping an existing winner.
+func publish(ctx context.Context, path, repoPath string, migrations fs.FS) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".jax-*.db")
+	if err != nil {
+		return err
+	}
+	temp := file.Name()
+	defer os.Remove(temp)
+	defer os.Remove(temp + "-wal")
+	defer os.Remove(temp + "-shm")
+	if err := file.Close(); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", dsn(temp))
+	if err != nil {
+		return err
+	}
+	err = create(ctx, db, repoPath, migrations)
+	closeErr := db.Close()
+	if err != nil {
+		return databaseError(err)
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Link(temp, path); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) check(ctx context.Context, expected int) error {
+	var tables int
+	if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='kv'").Scan(&tables); err != nil {
+		return err
+	}
+	if tables == 0 {
+		return fmt.Errorf("store incomplete: delete %s and run again", s.Path)
+	}
 	var path, version string
 	if err := s.DB.QueryRowContext(ctx, "SELECT value FROM kv WHERE key='repo_path'").Scan(&path); err != nil {
 		return err

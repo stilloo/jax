@@ -23,6 +23,9 @@ family = "openai"
 model = "test"
 profile_dir = "~/.codex"
 env = {KEY = "value"}
+[[agent]]
+name = "dispatcher"
+role = "dispatcher"
 `
 	write := func(value string) {
 		t.Helper()
@@ -35,7 +38,7 @@ env = {KEY = "value"}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.Runtime != "fake" || config.ExportRemote != "origin" || config.PassEvery != "2m" || !config.TestClock || len(config.Agents) != 1 || config.Agents[0].Env["KEY"] != "value" || config.Agents[0].ProfileDir != "~/.codex" {
+	if config.Runtime != "fake" || config.ExportRemote != "origin" || config.PassEvery != "2m" || !config.TestClock || len(config.Agents) != 2 || config.Agents[0].Env["KEY"] != "value" || config.Agents[0].ProfileDir != "~/.codex" || config.Agents[1].Role != "dispatcher" {
 		t.Fatalf("config=%+v", config)
 	}
 	t.Setenv("JAX_TEST_NOW", "2026-11-05T00:00:00Z")
@@ -48,5 +51,42 @@ env = {KEY = "value"}
 		if _, err := LoadConfig(); err == nil {
 			t.Fatalf("accepted invalid config: %s", bad)
 		}
+	}
+}
+
+func TestConfigAgentValidation(t *testing.T) {
+	t.Setenv("JAX_HOME", t.TempDir())
+	for _, tc := range []struct{ name, text, want string }{
+		{"invalid role", `[[agent]]
+name = "worker-1"
+role = "reviewer"
+`, "invalid agent role"},
+		{"missing role", `[[agent]]
+name = "worker-1"
+`, "invalid agent role"},
+		{"duplicate name", `[[agent]]
+name = "worker-1"
+role = "worker"
+[[agent]]
+name = "worker-1"
+role = "dispatcher"
+`, "duplicate agent name"},
+		{"timer", `[[agent]]
+name = "timer"
+role = "worker"
+`, "reserved agent name"},
+		{"pass", `[[agent]]
+name = "pass"
+role = "dispatcher"
+`, "reserved agent name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(os.Getenv("JAX_HOME"), "config.toml"), []byte(tc.text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error=%v; want %s", err, tc.want)
+			}
+		})
 	}
 }

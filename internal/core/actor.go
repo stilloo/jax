@@ -39,9 +39,13 @@ func ResolveActor(ctx context.Context, s *store.Store, cwd, env string, config C
 		return strings.Split(rel, string(filepath.Separator))[0]
 	}
 	if claimDir := below(filepath.Join(s.Home, "worktrees", s.Key)); claimDir != "" {
-		ticket, claimText, ok := strings.Cut(claimDir, "-c")
+		separator := strings.LastIndex(claimDir, "-c")
+		if separator < 0 {
+			return Actor{}, fmt.Errorf("invalid claim worktree: %s", claimDir)
+		}
+		ticket, claimText := claimDir[:separator], claimDir[separator+2:]
 		claim, err := strconv.Atoi(claimText)
-		if !ok || err != nil {
+		if err != nil {
 			return Actor{}, fmt.Errorf("invalid claim worktree: %s", claimDir)
 		}
 		var owner string

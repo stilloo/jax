@@ -25,4 +25,6 @@ func migrationNames(files fs.FS) []string {
 }
 
 // ExpectedVersion is the base schema version plus the embedded migration count.
-func ExpectedVersion() int { return 1 + len(MigrationNames()) }
+func ExpectedVersion() int { return expectedVersion(Migrations) }
+
+func expectedVersion(files fs.FS) int { return 1 + len(migrationNames(files)) }

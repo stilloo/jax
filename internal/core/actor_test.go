@@ -26,9 +26,13 @@ func TestResolveActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.DB.Exec("INSERT INTO assignment(ticket,claim,owner,base_sha,at) VALUES('T-cache',2,'worker-1','abc','now')"); err != nil {
+		t.Fatal(err)
+	}
 	config := Config{Agents: []AgentConfig{{Name: "worker-1", Role: "worker"}, {Name: "dispatcher", Role: "dispatcher"}}}
 	cases := []struct{ cwd, env, name, role string }{
 		{filepath.Join(home, "worktrees", s.Key, "T-1-c2", "src"), "dispatcher", "worker-1", "worker"},
+		{filepath.Join(home, "worktrees", s.Key, "T-cache-c2", "src"), "dispatcher", "worker-1", "worker"},
 		{filepath.Join(home, "homes", s.Key, "dispatcher", "sub"), "worker-1", "dispatcher", "dispatcher"},
 		{t.TempDir(), "worker-1", "worker-1", "worker"},
 		{t.TempDir(), "timer", "timer", "timer"},
@@ -114,5 +118,28 @@ func TestAllowedTable(t *testing.T) {
 	}
 	if ok, v := Allowed(Actor{"reviewer", "reviewer"}, "spec propose", PermissionArgs{}); !ok || v {
 		t.Fatal("other configured agent cannot propose")
+	}
+}
+
+func TestRequestPermissions(t *testing.T) {
+	for _, command := range []string{"req start", "req done", "req needs-user", "req reread"} {
+		t.Run(command, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, actor string
+				claim       int
+				want        bool
+			}{
+				{"current owner and claim", "worker-1", 2, true},
+				{"stale claim", "worker-1", 1, false},
+				{"different agent", "worker-2", 2, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ok, violation := Allowed(Actor{tc.actor, "worker"}, command, PermissionArgs{Owner: "worker-1", Claim: tc.claim, CurrentClaim: 2})
+					if ok != tc.want || violation {
+						t.Fatalf("allowed=%v violation=%v; want %v,false", ok, violation, tc.want)
+					}
+				})
+			}
+		})
 	}
 }

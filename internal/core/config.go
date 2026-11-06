@@ -41,10 +41,18 @@ func LoadConfig() (Config, error) {
 	if keys := meta.Undecoded(); len(keys) != 0 {
 		return config, fmt.Errorf("unknown config keys: %v", keys)
 	}
+	names := make(map[string]bool)
 	for _, agent := range config.Agents {
 		if agent.Name == "timer" || agent.Name == "pass" {
 			return config, fmt.Errorf("reserved agent name: %s", agent.Name)
 		}
+		if agent.Role != "worker" && agent.Role != "dispatcher" {
+			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
+		}
+		if names[agent.Name] {
+			return config, fmt.Errorf("duplicate agent name: %s", agent.Name)
+		}
+		names[agent.Name] = true
 	}
 	return config, nil
 }

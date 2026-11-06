@@ -17,9 +17,8 @@ type Request struct {
 	RID, Detail            string
 }
 type Effect struct {
-	Kind, Ticket, BaseSHA, Text string
-	Claim, PR                   int
-	OutboxID                    int64
+	Kind, Ticket string
+	OutboxID     int64
 }
 type Result struct {
 	Result   string
@@ -28,7 +27,7 @@ type Result struct {
 	Effects  []Effect
 }
 type Tx struct {
-	*sql.Conn
+	conn    *sql.Conn
 	ctx     context.Context
 	request Request
 	at      string
@@ -69,7 +68,7 @@ func (s *Store) Write(ctx context.Context, req Request, fn func(*Tx) (string, er
 	if err != nil {
 		return result, err
 	}
-	tx := &Tx{Conn: conn, ctx: ctx, request: req, at: now.UTC().Format(time.RFC3339)}
+	tx := &Tx{conn: conn, ctx: ctx, request: req, at: now.UTC().Format(time.RFC3339)}
 	if _, err = conn.ExecContext(ctx, "SAVEPOINT rule"); err != nil {
 		return result, err
 	}
@@ -103,8 +102,18 @@ func (s *Store) Write(ctx context.Context, req Request, fn func(*Tx) (string, er
 	return result, nil
 }
 func (tx *Tx) AddEffect(effect Effect) { tx.effects = append(tx.effects, effect) }
+
+func (tx *Tx) Exec(query string, args ...any) (sql.Result, error) {
+	return tx.conn.ExecContext(tx.ctx, query, args...)
+}
+func (tx *Tx) Query(query string, args ...any) (*sql.Rows, error) {
+	return tx.conn.QueryContext(tx.ctx, query, args...)
+}
+func (tx *Tx) QueryRow(query string, args ...any) *sql.Row {
+	return tx.conn.QueryRowContext(tx.ctx, query, args...)
+}
 func (tx *Tx) Outbox(agent, text, worktree string) error {
-	result, err := tx.ExecContext(tx.ctx, "INSERT INTO outbox(agent,text,needs_worktree,created_at) VALUES(?,?,NULLIF(?,''),?)", agent, text, worktree, tx.at)
+	result, err := tx.Exec("INSERT INTO outbox(agent,text,needs_worktree,created_at) VALUES(?,?,NULLIF(?,''),?)", agent, text, worktree, tx.at)
 	if err != nil {
 		return err
 	}
@@ -115,12 +124,12 @@ func (tx *Tx) Outbox(agent, text, worktree string) error {
 	return err
 }
 func (tx *Tx) Taste(item, fork, pick, why string) error {
-	_, err := tx.ExecContext(tx.ctx, "INSERT INTO taste(at,item,fork,pick,why) VALUES(?,NULLIF(?,''),?,?,?)", tx.at, item, fork, pick, why)
+	_, err := tx.Exec("INSERT INTO taste(at,item,fork,pick,why) VALUES(?,NULLIF(?,''),?,?,?)", tx.at, item, fork, pick, why)
 	return err
 }
 func (tx *Tx) Log(kind, result, detail string) error {
 	r := tx.request
-	_, err := tx.ExecContext(tx.ctx, "INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES(?,?,?,NULLIF(?,''),NULLIF(?,0),?,?,?)", tx.at, r.Actor, r.Command, r.Ticket, r.Claim, kind, result, detail)
+	_, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES(?,?,?,NULLIF(?,''),NULLIF(?,0),?,?,?)", tx.at, r.Actor, r.Command, r.Ticket, r.Claim, kind, result, detail)
 	return err
 }
 func (tx *Tx) Violation(detail string) error { return tx.Log("violation", "applied", detail) }
@@ -128,7 +137,7 @@ func (tx *Tx) Violation(detail string) error { return tx.Log("violation", "appli
 // CAS updates a ticket and its revision; assignments is trusted SQL with bound values.
 func (tx *Tx) CAS(ticket string, rev int, assignments string, args ...any) error {
 	args = append(args, ticket, rev)
-	result, err := tx.ExecContext(tx.ctx, "UPDATE ticket SET "+assignments+", rev=rev+1 WHERE id=? AND rev=?", args...)
+	result, err := tx.Exec("UPDATE ticket SET "+assignments+", rev=rev+1 WHERE id=? AND rev=?", args...)
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -19,7 +20,7 @@ func TestWriteReplayAndEffects(t *testing.T) {
 	calls := 0
 	fn := func(tx *Tx) (string, error) {
 		calls++
-		if _, err := tx.ExecContext(ctx, "INSERT INTO kv(key,value) VALUES('test','value')"); err != nil {
+		if _, err := tx.Exec("INSERT INTO kv(key,value) VALUES('test','value')"); err != nil {
 			return "", err
 		}
 		if err := tx.Outbox("worker-1", "assigned", "T-1/c2"); err != nil {
@@ -34,8 +35,8 @@ func TestWriteReplayAndEffects(t *testing.T) {
 		if err := tx.Log("transition", "applied", "assigned"); err != nil {
 			return "", err
 		}
-		tx.AddEffect(Effect{Kind: "worktree", Ticket: "T-1", Claim: 2, BaseSHA: "abc"})
-		tx.AddEffect(Effect{Kind: "github", PR: 12, Text: "ready"})
+		tx.AddEffect(Effect{Kind: "worktree", Ticket: "T-1"})
+		tx.AddEffect(Effect{Kind: "github"})
 		return "applied", nil
 	}
 	first, err := s.Write(ctx, req, fn)
@@ -72,11 +73,11 @@ func TestRejectedWriteRollsBackCallbackAndReplays(t *testing.T) {
 	ctx := context.Background()
 	req := Request{Actor: "worker-1", Command: "req start", RID: "rejected-1"}
 	first, err := s.Write(ctx, req, func(tx *Tx) (string, error) {
-		tx.ExecContext(ctx, "INSERT INTO kv(key,value) VALUES('discard','value')")
+		tx.Exec("INSERT INTO kv(key,value) VALUES('discard','value')")
 		tx.Outbox("worker-1", "discard", "")
 		tx.Taste("N-1", "discard", "discard", "discard")
 		tx.Violation("discard")
-		tx.AddEffect(Effect{Kind: "github", PR: 1})
+		tx.AddEffect(Effect{Kind: "github"})
 		return "", fmt.Errorf("rule failed: %w", &Rejected{"stale"})
 	})
 	if err != nil || first.Result != "rejected:stale" || first.Code != 3 || len(first.Effects) != 0 {
@@ -103,7 +104,7 @@ func TestWriteFailureRollsBack(t *testing.T) {
 	ctx := context.Background()
 	failure := errors.New("failed")
 	_, err := s.Write(ctx, Request{Actor: "test", Command: "test"}, func(tx *Tx) (string, error) {
-		tx.ExecContext(ctx, "INSERT INTO kv(key,value) VALUES('discard','value')")
+		tx.Exec("INSERT INTO kv(key,value) VALUES('discard','value')")
 		tx.Outbox("worker-1", "discard", "")
 		return "", failure
 	})
@@ -136,21 +137,39 @@ func TestCompareAndSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := func(rev int) error {
-		_, err := s.Write(ctx, Request{Actor: "test", Command: "test"}, func(tx *Tx) (string, error) { return "applied", tx.CAS("T-1", rev, "title = ?", "new title") })
+	update := func(rev int, title string) error {
+		_, err := s.Write(ctx, Request{Actor: "test", Command: "test"}, func(tx *Tx) (string, error) { return "applied", tx.CAS("T-1", rev, "title = ?", title) })
 		return err
 	}
-	if err := update(0); err != nil {
+	if err := update(0, "new title"); err != nil {
 		t.Fatal(err)
 	}
 	if got := scalar(t, s.DB, "SELECT rev FROM ticket WHERE id='T-1'"); got != "1" {
 		t.Fatalf("rev=%s", got)
 	}
+	if got := scalar(t, s.DB, "SELECT title FROM ticket WHERE id='T-1'"); got != "new title" {
+		t.Fatalf("title=%s", got)
+	}
 	var retry Retry
-	if err := update(0); !errors.As(err, &retry) {
+	if err := update(0, "stale title"); !errors.As(err, &retry) {
 		t.Fatalf("stale CAS error=%v", err)
+	}
+	if got := scalar(t, s.DB, "SELECT title FROM ticket WHERE id='T-1'"); got != "new title" {
+		t.Fatalf("stale CAS changed title: %s", got)
+	}
+	if got := scalar(t, s.DB, "SELECT rev FROM ticket WHERE id='T-1'"); got != "1" {
+		t.Fatalf("stale CAS changed rev: %s", got)
 	}
 	if got := scalar(t, s.DB, "SELECT count(*) FROM log"); got != "1" {
 		t.Fatalf("failed CAS logged request: %s", got)
+	}
+}
+
+func TestTxHasNoConnectionMethods(t *testing.T) {
+	typ := reflect.TypeOf(&Tx{})
+	for _, name := range []string{"Close", "BeginTx", "ExecContext", "QueryContext", "QueryRowContext"} {
+		if _, exists := typ.MethodByName(name); exists {
+			t.Errorf("Tx exposes %s", name)
+		}
 	}
 }
