@@ -147,3 +147,7 @@ func (tx *Tx) CAS(ticket string, rev int, assignments string, args ...any) error
 	}
 	return err
 }
+
+func (tx *Tx) At() string               { return tx.at }
+func (tx *Tx) Actor() string            { return tx.request.Actor }
+func (tx *Tx) Context() context.Context { return tx.ctx }

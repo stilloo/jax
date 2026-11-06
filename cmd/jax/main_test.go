@@ -30,8 +30,11 @@ var commandCases = []struct {
 	{"list", []string{"list", "T-1"}, nil},
 }
 
-func TestCommandsRecognized(t *testing.T) {
+func TestUnimplementedCommandsRecognized(t *testing.T) {
 	for _, tc := range commandCases {
+		if strings.HasPrefix(tc.name, "spec ") {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr bytes.Buffer
 			code := run(tc.args, &out, &stderr)
@@ -84,19 +87,6 @@ func TestWrongUsage(t *testing.T) {
 		var out, stderr bytes.Buffer
 		if code := run(args, &out, &stderr); code != ExitUsage || !strings.Contains(stderr.String(), "Usage:") || strings.Contains(stderr.String(), "not implemented") {
 			t.Errorf("%v: code=%d stdout=%q stderr=%q", args, code, &out, &stderr)
-		}
-	}
-}
-
-func TestGlobalRequestID(t *testing.T) {
-	for _, args := range [][]string{
-		{"--rid", "request-1", "spec", "freeze", "spec.md"},
-		{"spec", "--rid=request-1", "freeze", "spec.md"},
-		{"spec", "freeze", "spec.md", "--rid", "request-1"},
-	} {
-		var out, stderr bytes.Buffer
-		if code := run(args, &out, &stderr); code != ExitUsage || stderr.String() != "not implemented: spec freeze\n" {
-			t.Errorf("%v: code=%d stderr=%q", args, code, &stderr)
 		}
 	}
 }

@@ -152,6 +152,9 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		fs.Usage()
 		return ExitUsage
 	}
+	if strings.HasPrefix(c.name, "spec ") {
+		return executeSpec(c.name, fs, strings.Join(args, " "), out, stderr)
+	}
 	fmt.Fprintf(stderr, "not implemented: %s\n", c.name)
 	return ExitUsage
 }
