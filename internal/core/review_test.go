@@ -40,7 +40,7 @@ func TestReviewVerdicts(t *testing.T) {
 		want   string
 	}{
 		{"zero", []int{0}, "accepted"}, {"zero twice", []int{0, 0}, "accepted"}, {"decreasing to zero", []int{2, 1, 0}, "accepted"},
-		{"flat three", []int{3, 3, 3}, "stalled"}, {"decrease then flat", []int{3, 2, 2}, "continue"}, {"flat twice", []int{1, 1}, "continue"},
+		{"flat three", []int{3, 3, 3}, "stalled"}, {"decrease then flat", []int{3, 2, 2}, "continue"}, {"late decrease", []int{3, 3, 2}, "continue"}, {"flat twice", []int{1, 1}, "continue"},
 		{"zero three times", []int{0, 0, 0}, "accepted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,7 +161,7 @@ func TestReviewPermissions(t *testing.T) {
 	}
 }
 func TestReviewStallEffects(t *testing.T) {
-	for _, where := range []string{"none", "inside", "elsewhere", "sibling", "alias"} {
+	for _, where := range []string{"none", "inside", "elsewhere", "sibling", "alias", "parent"} {
 		t.Run(where, func(t *testing.T) {
 			f := completedFactory(t)
 			path := f.Worktree("T-1", 1)
@@ -174,6 +174,8 @@ func TestReviewStallEffects(t *testing.T) {
 				cwd = filepath.Join(path, "src")
 			case "elsewhere":
 				cwd = t.TempDir()
+			case "parent":
+				cwd = filepath.Dir(path)
 			case "sibling":
 				cwd = path + "-other"
 			case "alias":
@@ -271,26 +273,41 @@ func TestReviewRollback(t *testing.T) {
 	}
 }
 
-func TestReviewFirstAttributesAcrossClaims(t *testing.T) {
+func TestReviewLatestAttributesAcrossClaims(t *testing.T) {
 	f := completedFactory(t)
 	reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, reviewText(findingText("F-1", "medium", "fixed")), 0)
 	assignTicket(t, f, "T-1", "worker-2")
 	if _, err := f.Store.DB.Exec("UPDATE ticket SET status='done',done_pr=18,done_head_sha='next',done_spec_version=1,done_family='claude' WHERE id='T-1'"); err != nil {
 		t.Fatal(err)
 	}
-	changed := reviewText(findingText("F-1", "low", "open"))
+	changed := reviewText(findingText("F-1", "low", "open") + "touches_spec=true\n")
 	ticketWrite(t, f, "human/terminal", "review", func(tx *store.Tx) (string, error) {
 		return f.Review(tx, Actor{"human/terminal", "human"}, "T-1", 2, 1, 1, "head", changed)
 	}, 0)
+	kept := reviewText(findingText("F-1", "low", "fixed") + "touches_spec=true\n")
 	ticketWrite(t, f, "dispatcher", "review", func(tx *store.Tx) (string, error) {
-		return f.Review(tx, Actor{"dispatcher", "dispatcher"}, "T-1", 2, 1, 2, "head", reviewText(findingText("F-1", "low", "fixed")))
-	}, 3)
-	before := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='review'")
+		return f.Review(tx, Actor{"dispatcher", "dispatcher"}, "T-1", 2, 1, 2, "head", kept)
+	}, 0)
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='review'"); got != "2" {
+		t.Fatalf("carried attributes logged again=%s", got)
+	}
 	result := ticketWrite(t, f, "human/terminal", "review", func(tx *store.Tx) (string, error) {
 		return f.Review(tx, Actor{"human/terminal", "human"}, "T-1", 2, 1, 1, "head", changed)
 	}, 0)
-	if result.Result != "no-op" || specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='review'") != before {
+	if result.Result != "no-op" || specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='review'") != "2" {
 		t.Fatal("human retry repeated attribute changes")
+	}
+	restored := reviewText(findingText("F-1", "medium", "fixed"))
+	ticketWrite(t, f, "human/terminal", "review", func(tx *store.Tx) (string, error) {
+		return f.Review(tx, Actor{"human/terminal", "human"}, "T-1", 2, 1, 3, "head", restored)
+	}, 0)
+	ticketWrite(t, f, "dispatcher", "review", func(tx *store.Tx) (string, error) {
+		return f.Review(tx, Actor{"dispatcher", "dispatcher"}, "T-1", 2, 1, 4, "head", restored)
+	}, 0)
+	for _, detail := range []string{"F-1 severity medium→low", "F-1 touches_spec false→true", "F-1 severity low→medium", "F-1 touches_spec true→false"} {
+		if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='review' AND detail=?", detail); got != "1" {
+			t.Fatalf("latest change %q logged %s times", detail, got)
+		}
 	}
 }
 func TestReviewNewHighClaimScope(t *testing.T) {
@@ -315,4 +332,113 @@ func TestReviewTouchesSpecPermission(t *testing.T) {
 	reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, reviewText(findingText("F-1", "medium", "open")), 0)
 	changed := reviewText(findingText("F-1", "medium", "open") + "touches_spec=true\n")
 	reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 2, changed, 3)
+}
+
+func TestReviewUnknownKeys(t *testing.T) {
+	f := completedFactory(t)
+	text := strings.Replace(string(reviewText(findingText("F-1", "low", "open"))), "[[finding]]", "[[findings]]", 1)
+	result := reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, []byte(text), 3)
+	if !strings.Contains(result.Result, "findings") {
+		t.Fatalf("unknown keys not named: %s", result.Result)
+	}
+	if specValue(t, f.Store.DB, "SELECT count(*) FROM review_round") != "0" {
+		t.Fatal("typo accepted an empty review")
+	}
+}
+func TestReviewFutureSpecVersion(t *testing.T) {
+	f := completedFactory(t)
+	result := ticketWrite(t, f, "dispatcher", "review", func(tx *store.Tx) (string, error) {
+		return f.Review(tx, Actor{"dispatcher", "dispatcher"}, "T-1", 1, 2, 1, "head", reviewText(""))
+	}, 3)
+	if !strings.Contains(result.Result, "current") {
+		t.Fatalf("future version rejection=%s", result.Result)
+	}
+}
+func TestReviewNewHighDisposition(t *testing.T) {
+	for _, state := range []string{"fixed", "waived"} {
+		for _, blocking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%t", state, blocking), func(t *testing.T) {
+				f := completedFactory(t)
+				reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, reviewText(roundFindings(3)), 0)
+				reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 2, reviewText(findingText("F-1", "medium", "fixed")+findingText("F-2", "medium", "open")+findingText("F-3", "medium", "open")), 0)
+				remaining := "fixed"
+				if blocking {
+					remaining = "open"
+				}
+				text := reviewText(findingText("F-2", "medium", "fixed") + findingText("F-3", "medium", remaining) + findingText("F-4", "high", state))
+				actor := Actor{"dispatcher", "dispatcher"}
+				if state == "waived" {
+					actor = Actor{"human/terminal", "human"}
+				}
+				result := reviewRound(t, f, actor, 3, text, 0)
+				want := "accepted"
+				if blocking {
+					want = "stalled"
+				}
+				if result.Result != want {
+					t.Fatalf("new high %s verdict=%s want %s", state, result.Result, want)
+				}
+			})
+		}
+	}
+}
+func TestReviewStallGuardBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rounds []string
+		humans map[int]bool
+		want   string
+	}{
+		{"prior open high", []string{
+			findingText("F-1", "high", "open") + findingText("F-2", "medium", "open") + findingText("F-3", "medium", "open"),
+			findingText("F-1", "high", "open") + findingText("F-2", "medium", "fixed") + findingText("F-3", "medium", "open"),
+			findingText("F-1", "high", "fixed") + findingText("F-3", "medium", "fixed") + findingText("F-4", "high", "open"),
+		}, nil, "continue"},
+		{"prior waived high", []string{
+			findingText("F-9", "high", "waived") + roundFindings(3),
+			findingText("F-9", "high", "waived") + findingText("F-1", "medium", "fixed") + findingText("F-2", "medium", "open") + findingText("F-3", "medium", "open"),
+			findingText("F-2", "medium", "fixed") + findingText("F-3", "medium", "fixed") + findingText("F-4", "high", "open"),
+		}, map[int]bool{1: true, 2: true}, "stalled"},
+		{"known high reopens", []string{
+			findingText("F-1", "high", "waived") + findingText("F-2", "medium", "open") + findingText("F-3", "medium", "open") + findingText("F-4", "medium", "open"),
+			findingText("F-2", "medium", "fixed") + findingText("F-3", "medium", "open") + findingText("F-4", "medium", "open"),
+			findingText("F-1", "high", "open") + findingText("F-3", "medium", "fixed") + findingText("F-4", "medium", "fixed"),
+		}, map[int]bool{1: true}, "continue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := completedFactory(t)
+			for i, text := range tc.rounds {
+				actor := Actor{"dispatcher", "dispatcher"}
+				if tc.humans[i+1] {
+					actor = Actor{"human/terminal", "human"}
+				}
+				result := reviewRound(t, f, actor, i+1, reviewText(text), 0)
+				if i == 2 && !strings.HasPrefix(result.Result, tc.want) {
+					t.Fatalf("verdict=%s want %s", result.Result, tc.want)
+				}
+			}
+		})
+	}
+}
+func TestReviewChangedRoundRejected(t *testing.T) {
+	f := completedFactory(t)
+	reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, reviewText(findingText("F-1", "low", "open")), 0)
+	result := reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, reviewText(findingText("F-1", "low", "fixed")), 3)
+	if result.Result != "rejected:review round is not next" {
+		t.Fatalf("changed round rejection=%s", result.Result)
+	}
+	if specValue(t, f.Store.DB, "SELECT count(*) FROM review_round") != "1" || specValue(t, f.Store.DB, "SELECT state FROM finding") != "open" {
+		t.Fatal("changed round rewrote history")
+	}
+}
+func TestReviewMintReservesExplicitIDs(t *testing.T) {
+	f := completedFactory(t)
+	text := reviewText("[[finding]]\nseverity='low'\nstate='open'\n" + findingText("F-1", "low", "open"))
+	reviewRound(t, f, Actor{"dispatcher", "dispatcher"}, 1, text, 0)
+	if got := specValue(t, f.Store.DB, "SELECT finding FROM finding ORDER BY rowid LIMIT 1"); got != "F-2" {
+		t.Fatalf("minted id=%s", got)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM finding WHERE finding='F-1'"); got != "1" {
+		t.Fatalf("explicit id overwritten=%s", got)
+	}
 }

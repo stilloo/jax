@@ -251,7 +251,7 @@ exec "$JAX_TEST_READY_GH" "$@"
 }
 func TestReadyNoTicketAndGitHub(t *testing.T) {
 	bin := readyBinary(t)
-	for _, kind := range []string{"no ticket", "gh failure", "conflict", "empty rollup", "neutral skipped", "pending", "unknown commits", "no review", "latest continue"} {
+	for _, kind := range []string{"no ticket", "gh failure", "gh failure no ticket", "conflict", "empty rollup", "neutral skipped", "pending", "unknown commits", "no review", "latest continue"} {
 		t.Run(kind, func(t *testing.T) {
 			f, dir, pr := readyFixture(t, bin)
 			want := 3
@@ -260,6 +260,11 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 				if _, err := f.Store.DB.Exec("UPDATE ticket SET status='assigned' WHERE id='T-1'"); err != nil {
 					t.Fatal(err)
 				}
+			case "gh failure no ticket":
+				if _, err := f.Store.DB.Exec("UPDATE ticket SET status='assigned' WHERE id='T-1'"); err != nil {
+					t.Fatal(err)
+				}
+				fallthrough
 			case "gh failure":
 				if err := os.WriteFile(filepath.Join(dir, "prs.json"), []byte("{}"), 0600); err != nil {
 					t.Fatal(err)
@@ -288,7 +293,7 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if kind != "gh failure" {
+			if !strings.HasPrefix(kind, "gh failure") {
 				writeReadyPR(t, dir, pr)
 			}
 			out, _ := runReady(t, f, want)
@@ -305,6 +310,18 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 					t.Fatal("no-ticket gate metadata set")
 				}
 			}
+			if strings.HasPrefix(kind, "gh failure") {
+				lines := strings.Split(strings.TrimSpace(out), "\n")
+				if len(lines) != 6 || !strings.HasPrefix(lines[5], "FAIL 6 GitHub:") || !strings.Contains(lines[5], "unknown PR: 17") {
+					t.Fatalf("missing gh failure reason: %s", out)
+				}
+				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='gate' AND result='fail'"); got != "1" {
+					t.Fatalf("gh failure gate=%s", got)
+				}
+				if kind == "gh failure no ticket" && specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='gate' AND ticket IS NULL AND claim IS NULL") != "1" {
+					t.Fatal("gh failure without ticket retained metadata")
+				}
+			}
 			if kind == "latest continue" && (!strings.Contains(out, "FAIL 4 ") || !strings.Contains(out, "FAIL 5 ")) {
 				t.Fatalf("latest round ignored: %s", out)
 			}
@@ -312,5 +329,30 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 				t.Fatalf("missing commit warning=%s", out)
 			}
 		})
+	}
+}
+
+func TestReadyProvenanceCRLF(t *testing.T) {
+	bin := readyBinary(t)
+	f, dir, pr := readyFixture(t, bin)
+	body := "Original description\r\n\r\nProduced by jax, ticket T-1, spec v1\r\nNext line\r\n"
+	pr["body"] = body
+	writeReadyPR(t, dir, pr)
+	runReady(t, f, 0)
+	runReady(t, f, 0)
+	data, err := os.ReadFile(filepath.Join(dir, "prs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	var saved struct{ Body string }
+	if err := json.Unmarshal(state["17"], &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Body != body {
+		t.Fatalf("CRLF provenance was appended again: %q", saved.Body)
 	}
 }

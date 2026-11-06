@@ -48,7 +48,7 @@ func (f Factory) Ready(ctx context.Context, actor Actor, number int, out, stderr
 			reasons[0] = "provenance unknown: " + viewErr.Error()
 		} else {
 			line := fmt.Sprintf("Produced by jax, ticket %s, spec v%d", id, t.DoneSpec.Int64)
-			if !strings.Contains("\n"+pr.Body+"\n", "\n"+line+"\n") {
+			if !strings.Contains("\n"+strings.ReplaceAll(pr.Body, "\r\n", "\n")+"\n", "\n"+line+"\n") {
 				if err := gh.Edit(ctx, f.Store.RepoPath, number, pr.Body+"\n\n"+line); err != nil {
 					pass[0] = false
 					reasons[0] = err.Error()

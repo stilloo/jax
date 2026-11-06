@@ -28,15 +28,19 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 		Families []string
 		Finding  []reviewFinding
 	}
-	if _, err := toml.Decode(string(data), &input); err != nil {
+	md, err := toml.Decode(string(data), &input)
+	if err != nil {
 		return "", store.Rejected{Reason: "invalid review: " + err.Error()}
+	}
+	if keys := md.Undecoded(); len(keys) > 0 {
+		return "", store.Rejected{Reason: fmt.Sprintf("unknown review keys: %v", keys)}
 	}
 	if len(input.Families) == 0 {
 		return "", store.Rejected{Reason: "review requires families"}
 	}
 	var savedHead, savedFamilies string
 	var savedVersion int
-	err := tx.QueryRow("SELECT head_sha,spec_version,families FROM review_round WHERE ticket=? AND claim=? AND round=?", id, claim, round).Scan(&savedHead, &savedVersion, &savedFamilies)
+	err = tx.QueryRow("SELECT head_sha,spec_version,families FROM review_round WHERE ticket=? AND claim=? AND round=?", id, claim, round).Scan(&savedHead, &savedVersion, &savedFamilies)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
@@ -45,7 +49,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 	if err != nil {
 		return "", err
 	}
-	first := map[string]reviewFinding{}
+	latest := map[string]reviewFinding{}
 	prior := map[string]bool{}
 	fixed := map[string]bool{}
 	seen := map[string]bool{}
@@ -58,9 +62,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			rows.Close()
 			return "", err
 		}
-		if _, ok := first[item.ID]; !ok {
-			first[item.ID] = item
-		}
+		latest[item.ID] = item
 		n, _ := strconv.Atoi(strings.TrimPrefix(item.ID, "F-"))
 		if n > highest {
 			highest = n
@@ -126,7 +128,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 		if item.State == "waived" && strings.TrimSpace(item.Reason) == "" {
 			return "", store.Rejected{Reason: "waived finding needs reason"}
 		}
-		if old, ok := first[item.ID]; ok {
+		if old, ok := latest[item.ID]; ok {
 			if old.Severity != item.Severity {
 				changes = append(changes, fmt.Sprintf("%s severity %s→%s", item.ID, old.Severity, item.Severity))
 			}
@@ -144,9 +146,9 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			if fixed[item.ID] {
 				recurs = true
 			}
-			if item.Severity == "high" && !seen[item.ID] {
-				newHigh = true
-			}
+		}
+		if item.Severity == "high" && !seen[item.ID] {
+			newHigh = true
 		}
 	}
 	needsHuman = len(changes) > 0
@@ -177,6 +179,13 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 	}
 	if t.Status != "done" {
 		return "", store.Rejected{Reason: "review requires done ticket and current claim"}
+	}
+	current, _, err := currentSpec(tx)
+	if err != nil {
+		return "", err
+	}
+	if version > current {
+		return "", store.Rejected{Reason: "review spec exceeds current version"}
 	}
 	changed, err := changedAfter(tx, id, version)
 	if err != nil {
