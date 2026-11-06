@@ -32,7 +32,7 @@ var commandCases = []struct {
 
 func TestUnimplementedCommandsRecognized(t *testing.T) {
 	for _, tc := range commandCases {
-		if strings.HasPrefix(tc.name, "spec ") || strings.HasPrefix(tc.name, "req ") || tc.name == "assign" || tc.name == "ticket add" || tc.name == "answer" || tc.name == "needs-you" || tc.name == "whoami" || tc.name == "list" {
+		if strings.HasPrefix(tc.name, "spec ") || strings.HasPrefix(tc.name, "req ") || tc.name == "assign" || tc.name == "ticket add" || tc.name == "answer" || tc.name == "pass" || tc.name == "needs-you" || tc.name == "whoami" || tc.name == "list" {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {

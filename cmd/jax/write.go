@@ -33,12 +33,19 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	defer s.Close()
 	s.Clock = config.Clock()
 	ctx := context.Background()
+	factory := core.Factory{Store: s, Config: config}
+	if name == "pass" {
+		err := factory.Pass(ctx, flags.Lookup("rid").Value.String(), out)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+		return store.ExitCode(err)
+	}
 	actor, err := core.ResolveActor(ctx, s, cwd, os.Getenv("JAX_AGENT"), config)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
 	}
-	factory := core.Factory{Store: s, Config: config}
 	if name == "needs-you" || name == "list" || name == "whoami" {
 		err := factory.Read(ctx, actor, name, flags.Arg(0), name == "needs-you" && flags.Lookup("json").Value.String() == "true", out)
 		if err != nil {

@@ -15,6 +15,7 @@ func gitOutput(ctx context.Context, dir, input string, env []string, args ...str
 		args = append([]string{"-C", dir}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.WaitDelay = time.Second
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
