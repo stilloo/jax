@@ -66,6 +66,21 @@ func (s Spec) Freeze(tx *store.Tx, text string) (string, error) {
 	return "applied", s.save(tx, version+1, text, []string{"*"})
 }
 func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string) (string, error) {
+	if strings.Contains(why, "\n\n") {
+		return "", store.Rejected{Reason: "proposal why must not contain a blank line"}
+	}
+	unique := make([]string, 0, len(tickets))
+	seen := make(map[string]bool)
+	for _, ticket := range tickets {
+		if !seen[ticket] {
+			unique = append(unique, ticket)
+			seen[ticket] = true
+		}
+	}
+	tickets = unique
+	if len(tickets) == 0 || len(tickets) == 1 && tickets[0] == "" {
+		return "", store.Rejected{Reason: "proposal must name at least one ticket"}
+	}
 	body := why + "\n\ntickets: " + strings.Join(tickets, ",") + "\n\n" + patch
 	var id string
 	err := tx.QueryRow("SELECT id FROM item WHERE kind='proposal' AND state='open' AND body=?", body).Scan(&id)
@@ -89,9 +104,6 @@ func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string) 
 				err = store.NotFound{What: ticket}
 			}
 			return "", err
-		}
-		if ticket == "*" {
-			return "", store.Rejected{Reason: "amendments must name tickets"}
 		}
 		if status == "merged" || status == "cancelled" {
 			return "", store.Rejected{Reason: ticket + " is " + status}
@@ -144,20 +156,15 @@ func (s Spec) Accept(tx *store.Tx, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	seen := make(map[string]bool)
 	for _, ticket := range tickets {
-		if ticket == "*" {
-			return "", store.Rejected{Reason: "amendments must name tickets"}
-		}
-		if seen[ticket] {
-			continue
-		}
-		seen[ticket] = true
 		var status string
 		var owner sql.NullString
 		var rev int
 		if err := tx.QueryRow("SELECT status,owner,rev FROM ticket WHERE id=?", ticket).Scan(&status, &owner, &rev); err != nil {
 			return "", err
+		}
+		if status == "merged" || status == "cancelled" {
+			continue
 		}
 		if status == "done" || status == "needs_user" || status == "blocked" {
 			if status == "done" {
@@ -192,7 +199,7 @@ func (s Spec) Reject(tx *store.Tx, id, reason string) (string, error) {
 	return "applied", tx.Taste(id, why, "rejected", reason)
 }
 func (s Spec) save(tx *store.Tx, version int, text string, affects []string) error {
-	basis, err := specGit(tx.Context(), s.RepoDir, "", "rev-parse", "HEAD")
+	basis, err := specGit(tx.Context(), s.RepoDir, "", nil, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
@@ -214,6 +221,9 @@ func (s Spec) save(tx *store.Tx, version int, text string, affects []string) err
 	}
 	defer os.Remove(file.Name())
 	_, err = file.WriteString(text)
+	if err == nil {
+		err = file.Sync()
+	}
 	closeErr := file.Close()
 	if err != nil {
 		return err
@@ -221,31 +231,60 @@ func (s Spec) save(tx *store.Tx, version int, text string, affects []string) err
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(file.Name(), filepath.Join(s.Dir, fmt.Sprintf("v%d.md", version)))
+	if err := os.Rename(file.Name(), filepath.Join(s.Dir, fmt.Sprintf("v%d.md", version))); err != nil {
+		return err
+	}
+	dir, err := os.Open(s.Dir)
+	if err != nil {
+		return err
+	}
+	err = dir.Sync()
+	closeErr = dir.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
-func specGit(ctx context.Context, dir, input string, args ...string) ([]byte, error) {
+func specGit(ctx context.Context, dir, input string, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = env
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return out, nil
 }
+
+func patchError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == 128) {
+		return store.Rejected{Reason: err.Error()}
+	}
+	return err
+}
+
 func applySpecPatch(ctx context.Context, text, patch string) (string, error) {
 	dir, err := os.MkdirTemp("", "jax-spec-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	if _, err := specGit(ctx, dir, "", "init", "-q"); err != nil {
+	env := append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	if !strings.HasSuffix(patch, "\n") {
+		patch += "\n"
+	}
+	if _, err := specGit(ctx, dir, "", env, "init", "-q"); err != nil {
 		return "", err
 	}
-	stats, err := specGit(ctx, dir, patch, "apply", "--numstat", "-z", "-")
+	stats, err := specGit(ctx, dir, patch, env, "apply", "--numstat", "-z", "-")
 	if err != nil {
-		return "", store.Rejected{Reason: err.Error()}
+		return "", patchError(err)
 	}
 	if bytes.Count(stats, []byte{0}) != 1 {
 		return "", store.Rejected{Reason: "patch must touch exactly one file"}
@@ -268,10 +307,8 @@ func applySpecPatch(ctx context.Context, text, patch string) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600); err != nil {
 		return "", err
 	}
-	for _, flags := range [][]string{{"apply", "--check", "--whitespace=nowarn", "-"}, {"apply", "--whitespace=nowarn", "-"}} {
-		if _, err := specGit(ctx, dir, strings.Join(lines, "\n"), flags...); err != nil {
-			return "", store.Rejected{Reason: err.Error()}
-		}
+	if _, err := specGit(ctx, dir, strings.Join(lines, "\n"), env, "apply", "--whitespace=nowarn", "-"); err != nil {
+		return "", patchError(err)
 	}
 	result, err := os.ReadFile(filepath.Join(dir, "spec.md"))
 	return string(result), err

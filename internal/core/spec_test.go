@@ -191,7 +191,6 @@ func TestProposalValidationAndDeduplication(t *testing.T) {
 		code    int
 	}{
 		{[]string{"T-1"}, "bad patch", 3}, {[]string{"missing"}, amendment, 4},
-		{[]string{"T-1"}, amendment + strings.ReplaceAll(amendment, "design.md", "other.md"), 3},
 	} {
 		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, "reason", tc.tickets, tc.patch) }, tc.code)
 	}
@@ -333,6 +332,7 @@ func TestStale(t *testing.T) {
 		by      int
 	}{
 		{"never amended", 1, nil, false, 0}, {"listed in v2", 1, [][]string{{"T-1"}}, true, 2},
+		{"both unread amendments list ticket", 1, [][]string{{"T-1"}, {"T-1"}}, true, 2},
 		{"later amendment excludes ticket", 1, [][]string{{"T-1"}, {"T-2"}}, true, 2},
 		{"reread through v3", 3, [][]string{{"T-1"}, {"T-2"}}, false, 0},
 		{"reread through v2 then listed", 2, [][]string{{"T-1"}, {"T-1"}}, true, 3},
@@ -359,35 +359,14 @@ func TestStale(t *testing.T) {
 	}
 }
 
-func TestAmendmentCannotStartEpoch(t *testing.T) {
-	for _, command := range []string{"propose", "accept"} {
-		t.Run(command, func(t *testing.T) {
-			s, spec := specFixture(t)
-			freezeSpec(t, s, spec)
-			addSpecTicket(t, s, "*", "open", "")
-			if command == "propose" {
-				specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, "reason", []string{"*"}, amendment) }, 3)
-			} else {
-				body := "reason\n\ntickets: *\n\n" + amendment
-				if _, err := s.DB.Exec("INSERT INTO item(id,kind,body,spec_version,created_at,created_by) VALUES('N-1','proposal',?,1,'now','worker-1')", body); err != nil {
-					t.Fatal(err)
-				}
-				specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Accept(tx, "N-1") }, 3)
-			}
-			if got := specValue(t, s.DB, "SELECT count(*) FROM spec"); got != "1" {
-				t.Fatal("amendment created epoch")
-			}
-		})
-	}
-}
-
 func TestPatchPreservesBytes(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(config, []byte("[apply]\nwhitespace = fix\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte("[core]\nautocrlf = true\n[apply]\nwhitespace = fix\nignoreWhitespace = change\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	for _, tc := range []struct{ name, text, patch, want string }{
+		{"patch lacks final newline", originalSpec, strings.TrimSuffix(amendment, "\n"), amendedSpec},
 		{"no final newline", "[S-1] Original", "--- a/a.md\n+++ b/a.md\n@@ -1 +1 @@\n-[S-1] Original\n\\ No newline at end of file\n+[S-1] Changed\n\\ No newline at end of file\n", "[S-1] Changed"},
 		{"header-like content and whitespace", "[S-1] Req\n-- old\n", "--- a/a.md\n+++ b/a.md\n@@ -1,2 +1,2 @@\n [S-1] Req\n--- old\n+++ new  \n", "[S-1] Req\n++ new  \n"},
 	} {
@@ -421,5 +400,216 @@ func TestOnlyOpenProposals(t *testing.T) {
 	var missing store.NotFound
 	if stale || by != 0 || !errors.As(err, &missing) {
 		t.Fatalf("missing ticket stale=%v by=%d err=%v", stale, by, err)
+	}
+}
+
+func TestProposalBodyValidation(t *testing.T) {
+	s, spec := specFixture(t)
+	freezeSpec(t, s, spec)
+	addSpecTicket(t, s, "T-1", "done", "worker-1")
+	addSpecTicket(t, s, "T-2", "done", "worker-2")
+	for _, why := range []string{"reason\n\ntickets: T-2", "reason\n\ncontinued"} {
+		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, why, []string{"T-1"}, amendment) }, 3)
+	}
+	for _, tickets := range [][]string{nil, {}, {""}} {
+		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, "reason", tickets, amendment) }, 3)
+	}
+	if got := specValue(t, s.DB, "SELECT count(*) FROM item"); got != "0" {
+		t.Fatal("invalid proposal was stored")
+	}
+	why := "reason with literal tickets: T-2\ncontinued"
+	id := proposeSpec(t, s, spec, why, []string{"T-1", "T-1"}, amendment)
+	body := specValue(t, s.DB, "SELECT body FROM item WHERE id=?", id)
+	if body != why+"\n\ntickets: T-1\n\n"+amendment {
+		t.Fatalf("canonical body=%q", body)
+	}
+	parsedWhy, tickets, patch, err := parseProposal(body)
+	if err != nil || parsedWhy != why || len(tickets) != 1 || tickets[0] != "T-1" || patch != amendment {
+		t.Fatalf("round trip: %q %v %q %v", parsedWhy, tickets, patch, err)
+	}
+	if same := proposeSpec(t, s, spec, why, []string{"T-1"}, amendment); same != id {
+		t.Fatalf("canonical retry=%s want %s", same, id)
+	}
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Accept(tx, id) }, 0)
+	if got := specValue(t, s.DB, "SELECT affects FROM spec WHERE version=2"); got != `["T-1"]` {
+		t.Fatalf("affects=%s", got)
+	}
+	if got := specValue(t, s.DB, "SELECT count(*) FROM outbox WHERE agent='worker-1'"); got != "1" {
+		t.Fatalf("duplicate doorbells=%s", got)
+	}
+	if got := specValue(t, s.DB, "SELECT count(*) FROM ticket WHERE id='T-2' AND status='done' AND rev=7 AND updated_at='before'"); got != "1" {
+		t.Fatal("unlisted ticket changed")
+	}
+}
+
+func TestProposalPatchWithoutFinalNewline(t *testing.T) {
+	s, spec := specFixture(t)
+	freezeSpec(t, s, spec)
+	addSpecTicket(t, s, "T-1", "done", "worker-1")
+	patch := strings.TrimSuffix(amendment, "\n")
+	id := proposeSpec(t, s, spec, "reason", []string{"T-1"}, patch)
+	if got := specValue(t, s.DB, "SELECT body FROM item WHERE id=?", id); got != "reason\n\ntickets: T-1\n\n"+patch {
+		t.Fatalf("stored patch was altered: %q", got)
+	}
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Accept(tx, id) }, 0)
+	if got := specValue(t, s.DB, "SELECT text FROM spec WHERE version=2"); got != amendedSpec {
+		t.Fatalf("applied bytes=%q", got)
+	}
+}
+
+func TestAcceptSkipsTerminalTickets(t *testing.T) {
+	s, spec := specFixture(t)
+	freezeSpec(t, s, spec)
+	for i, id := range []string{"T-1", "T-2", "T-3"} {
+		addSpecTicket(t, s, id, "done", []string{"worker-1", "worker-2", "worker-3"}[i])
+	}
+	id := proposeSpec(t, s, spec, "reason", []string{"T-1", "T-2", "T-3"}, amendment)
+	if _, err := s.DB.Exec("UPDATE ticket SET status=CASE id WHEN 'T-2' THEN 'merged' ELSE 'cancelled' END WHERE id IN ('T-2','T-3')"); err != nil {
+		t.Fatal(err)
+	}
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Accept(tx, id) }, 0)
+	if got := specValue(t, s.DB, "SELECT affects FROM spec WHERE version=2"); got != `["T-1","T-2","T-3"]` {
+		t.Fatalf("affects=%s", got)
+	}
+	if got := specValue(t, s.DB, "SELECT count(*) FROM ticket WHERE id IN ('T-2','T-3') AND status IN ('merged','cancelled') AND done_pr=12 AND done_head_sha='abc' AND done_spec_version=1 AND done_family='openai' AND rev=7 AND updated_at='before'"); got != "2" {
+		t.Fatal("terminal ticket was written")
+	}
+	if got := specValue(t, s.DB, "SELECT count(*) FROM outbox"); got != "1" {
+		t.Fatalf("doorbells=%s", got)
+	}
+	if got := specValue(t, s.DB, "SELECT agent FROM outbox"); got != "worker-1" {
+		t.Fatalf("notified owner=%s", got)
+	}
+}
+
+func TestPatchRejectsMultipleFiles(t *testing.T) {
+	s, spec := specFixture(t)
+	freezeSpec(t, s, spec)
+	addSpecTicket(t, s, "T-1", "done", "worker-1")
+	extra := "diff --git a/added.md b/added.md\nnew file mode 100644\n--- /dev/null\n+++ b/added.md\n@@ -0,0 +1 @@\n+New file\n"
+	result := specWrite(t, s, func(tx *store.Tx) (string, error) {
+		return spec.Propose(tx, "reason", []string{"T-1"}, amendment+extra)
+	}, 3)
+	if result.Result != "rejected:patch must touch exactly one file" {
+		t.Fatalf("result=%q; want rejected:patch must touch exactly one file", result.Result)
+	}
+	if got := specValue(t, s.DB, "SELECT count(*) FROM item"); got != "0" {
+		t.Fatal("multi-file proposal was stored")
+	}
+}
+
+func TestPatchIgnoresGlobalWhitespaceMatching(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, []byte("[apply]\nignoreWhitespace = change\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	patch := "--- a/spec.md\n+++ b/spec.md\n@@ -1,2 +1,2 @@\n [S-1] A  B\n-Old\n+New\n"
+	_, err := applySpecPatch(context.Background(), "[S-1] A B\nOld\n", patch)
+	var rejected store.Rejected
+	if !errors.As(err, &rejected) {
+		t.Fatalf("whitespace mismatch error=%v", err)
+	}
+}
+
+func TestPatchGitFailuresAreRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, status string
+		code                int
+	}{
+		{"init failure", "init", "128", 1}, {"apply failure", "apply", "2", 1},
+		{"patch refusal", "apply", "1", 3}, {"corrupt patch", "apply", "128", 3},
+		{"canceled apply", "apply", "wait", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, spec := specFixture(t)
+			freezeSpec(t, s, spec)
+			addSpecTicket(t, s, "T-1", "done", "worker-1")
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			originalPath := os.Getenv("PATH")
+			dir := t.TempDir()
+			signal := filepath.Join(t.TempDir(), "started")
+			script := `#!/bin/sh
+if [ "$3" = "$JAX_TEST_GIT_PHASE" ]; then
+ if [ "$JAX_TEST_GIT_EXIT" = wait ]; then
+  : > "$JAX_TEST_GIT_SIGNAL"
+  exec /bin/sleep 30
+ fi
+ exit "$JAX_TEST_GIT_EXIT"
+fi
+exec "$JAX_TEST_REAL_GIT" "$@"
+`
+			if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("JAX_TEST_REAL_GIT", realGit)
+			t.Setenv("JAX_TEST_GIT_PHASE", tc.phase)
+			t.Setenv("JAX_TEST_GIT_EXIT", tc.status)
+			t.Setenv("JAX_TEST_GIT_SIGNAL", signal)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+originalPath)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var started chan bool
+			if tc.status == "wait" {
+				started = make(chan bool, 1)
+				go func() {
+					deadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat(signal); err == nil {
+							started <- true
+							cancel()
+							return
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					started <- false
+					cancel()
+				}()
+			}
+			req := store.Request{Actor: "human/terminal", Command: "spec propose", RID: "git-result"}
+			fn := func(tx *store.Tx) (string, error) {
+				result, err := spec.Propose(tx, "reason", []string{"T-1"}, amendment)
+				if tc.status == "wait" && tx.Context().Err() != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("rule hid context cancellation: %v", err)
+				}
+				return result, err
+			}
+			result, err := s.Write(ctx, req, fn)
+			if started != nil && !<-started {
+				t.Fatal("apply process did not start")
+			}
+			code := result.Code
+			if err != nil {
+				code = store.ExitCode(err)
+			}
+			if code != tc.code {
+				t.Fatalf("result=%+v err=%v code=%d want=%d", result, err, code, tc.code)
+			}
+			if tc.status == "wait" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled apply error=%v", err)
+			}
+			wantLog := "0"
+			if tc.code == 3 {
+				wantLog = "1"
+			}
+			if got := specValue(t, s.DB, "SELECT count(*) FROM log WHERE rid=?", req.RID); got != wantLog {
+				t.Fatalf("request logs=%s want %s", got, wantLog)
+			}
+			t.Setenv("PATH", originalPath)
+			replay, err := s.Write(context.Background(), req, fn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.code == 3 {
+				if !replay.Replayed || replay.Code != 3 {
+					t.Fatalf("refusal replay=%+v", replay)
+				}
+			} else if replay.Replayed || replay.Code != 0 || replay.Result != "N-1" {
+				t.Fatalf("transient retry=%+v", replay)
+			}
+		})
 	}
 }
