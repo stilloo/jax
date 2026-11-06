@@ -14,7 +14,7 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
-func executeWrite(name string, flags *flag.FlagSet, options []string, detail string, out, stderr io.Writer) int {
+func executeCommand(name string, flags *flag.FlagSet, options []string, detail string, out, stderr io.Writer) int {
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -38,6 +38,14 @@ func executeWrite(name string, flags *flag.FlagSet, options []string, detail str
 		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
 	}
+	factory := core.Factory{Store: s, Config: config}
+	if name == "needs-you" || name == "list" || name == "whoami" {
+		err := factory.Read(ctx, actor, name, flags.Arg(0), name == "needs-you" && flags.Lookup("json").Value.String() == "true", out)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+		return store.ExitCode(err)
+	}
 	values := make(map[string]string)
 	flags.VisitAll(func(f *flag.Flag) { values[f.Name] = f.Value.String() })
 	claim, _ := strconv.Atoi(values["claim"])
@@ -52,7 +60,6 @@ func executeWrite(name string, flags *flag.FlagSet, options []string, detail str
 	if isReq {
 		request.Claim = claim
 	}
-	factory := core.Factory{Store: s, Config: config}
 	var base core.AssignmentBase
 	if name == "assign" {
 		base, err = factory.PrepareAssign(ctx, flags.Arg(0))
@@ -67,7 +74,11 @@ func executeWrite(name string, flags *flag.FlagSet, options []string, detail str
 			}
 			permission = core.PermissionArgs{Owner: t.Owner, CurrentClaim: t.Claim, Claim: claim}
 		}
-		allowed, violation := core.Allowed(actor, name, permission)
+		// Answer checks item-dependent permissions inside its rule.
+		allowed, violation := true, false
+		if name != "answer" {
+			allowed, violation = core.Allowed(actor, name, permission)
+		}
 		if !allowed {
 			return "", store.Rejected{Reason: "not allowed for " + actor.Name}
 		}
@@ -100,6 +111,8 @@ func executeWrite(name string, flags *flag.FlagSet, options []string, detail str
 				return "", err
 			}
 			return factory.AddTickets(tx, data)
+		case "answer":
+			return factory.Answer(tx, actor, flags.Arg(0), flags.Arg(1), values["why"], values["source"])
 		case "assign":
 			return factory.Assign(tx, flags.Arg(0), flags.Arg(1), base)
 		default:

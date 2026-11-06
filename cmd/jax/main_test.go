@@ -32,7 +32,7 @@ var commandCases = []struct {
 
 func TestUnimplementedCommandsRecognized(t *testing.T) {
 	for _, tc := range commandCases {
-		if strings.HasPrefix(tc.name, "spec ") || strings.HasPrefix(tc.name, "req ") || tc.name == "assign" || tc.name == "ticket add" {
+		if strings.HasPrefix(tc.name, "spec ") || strings.HasPrefix(tc.name, "req ") || tc.name == "assign" || tc.name == "ticket add" || tc.name == "answer" || tc.name == "needs-you" || tc.name == "whoami" || tc.name == "list" {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,12 +88,5 @@ func TestWrongUsage(t *testing.T) {
 		if code := run(args, &out, &stderr); code != ExitUsage || !strings.Contains(stderr.String(), "Usage:") || strings.Contains(stderr.String(), "not implemented") {
 			t.Errorf("%v: code=%d stdout=%q stderr=%q", args, code, &out, &stderr)
 		}
-	}
-}
-
-func TestListWithoutTicket(t *testing.T) {
-	var out, stderr bytes.Buffer
-	if code := run([]string{"list"}, &out, &stderr); code != ExitUsage || stderr.String() != "not implemented: list\n" {
-		t.Fatalf("code=%d stderr=%q", code, &stderr)
 	}
 }
