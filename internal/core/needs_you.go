@@ -3,6 +3,7 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 )
 
@@ -31,8 +32,13 @@ type ReadyPR struct {
 }
 
 func (f Factory) NeedsYou(ctx context.Context) (NeedsYou, error) {
+	return needsYou(ctx, f.Store.DB)
+}
+func needsYou(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (NeedsYou, error) {
 	n := NeedsYou{Items: []NeedsYouItem{}, ReadyPRs: []ReadyPR{}, OrgChanges: []json.RawMessage{}}
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,kind,COALESCE(ticket,''),body,spec_version,urgent,created_at,created_by FROM item WHERE state='open' ORDER BY urgent DESC,created_at,CAST(substr(id,3) AS INTEGER)")
+	rows, err := q.QueryContext(ctx, "SELECT id,kind,COALESCE(ticket,''),body,spec_version,urgent,created_at,created_by FROM item WHERE state='open' ORDER BY urgent DESC,created_at,CAST(substr(id,3) AS INTEGER)")
 	if err != nil {
 		return n, err
 	}
@@ -48,7 +54,7 @@ func (f Factory) NeedsYou(ctx context.Context) (NeedsYou, error) {
 		return n, err
 	}
 	rows.Close()
-	rows, err = f.Store.DB.QueryContext(ctx, `SELECT t.id,t.done_pr,t.done_head_sha,g.at FROM ticket AS t JOIN log AS g ON g.id=(SELECT MAX(l.id) FROM log AS l WHERE l.kind='gate' AND l.ticket=t.id AND json_extract(l.detail,'$.pr')=t.done_pr) WHERE t.status='done' AND g.result='pass' AND json_extract(g.detail,'$.head')=t.done_head_sha ORDER BY t.id`)
+	rows, err = q.QueryContext(ctx, `SELECT t.id,t.done_pr,t.done_head_sha,g.at FROM ticket AS t JOIN log AS g ON g.id=(SELECT MAX(l.id) FROM log AS l WHERE l.kind='gate' AND l.ticket=t.id AND json_extract(l.detail,'$.pr')=t.done_pr) WHERE t.status='done' AND g.result='pass' AND json_extract(g.detail,'$.head')=t.done_head_sha ORDER BY t.id`)
 	if err != nil {
 		return n, err
 	}

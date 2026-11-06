@@ -1,4 +1,4 @@
-package export
+package core
 
 import (
 	"context"
@@ -6,17 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
-
-	"github.com/stilloo/jax/internal/store"
 )
 
-func Render(ctx context.Context, s *store.Store) error {
+func (f Factory) Export(ctx context.Context) error {
+	s := f.Store
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -115,13 +111,17 @@ func Render(ctx context.Context, s *store.Store) error {
 			return err
 		}
 	}
+	digest, err := needsYou(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if err := snapshot.Close(); err != nil {
 		return err
 	}
-	render := func(title string, records []map[string]any) []byte {
+	render := func(title string, records any) []byte {
 		b, _ := json.MarshalIndent(records, "", "  ")
 		return []byte("# " + title + "\n\n```json\n" + string(b) + "\n```\n")
 	}
@@ -138,51 +138,7 @@ func Render(ctx context.Context, s *store.Store) error {
 			return err
 		}
 	}
-	open := []map[string]any{}
-	for _, row := range data["item"] {
-		if row["state"] == "open" {
-			open = append(open, row)
-		}
-	}
-	sort.SliceStable(open, func(i, j int) bool {
-		a, b := open[i], open[j]
-		if a["urgent"] != b["urgent"] {
-			return a["urgent"].(int64) > b["urgent"].(int64)
-		}
-		if a["created_at"] != b["created_at"] {
-			return a["created_at"].(string) < b["created_at"].(string)
-		}
-		x, _ := strconv.Atoi(strings.TrimPrefix(a["id"].(string), "N-"))
-		y, _ := strconv.Atoi(strings.TrimPrefix(b["id"].(string), "N-"))
-		return x < y
-	})
-	digest := render("Needs-you", open)
-	for _, ticket := range data["ticket"] {
-		if ticket["status"] != "done" {
-			continue
-		}
-		var latest map[string]any
-		for _, row := range data["log"] {
-			if row["kind"] != "gate" || row["ticket"] != ticket["id"] {
-				continue
-			}
-			var gate struct {
-				PR   int
-				Head string
-			}
-			if json.Unmarshal([]byte(row["detail"].(string)), &gate) == nil && fmt.Sprint(gate.PR) == fmt.Sprint(ticket["done_pr"]) {
-				latest = row
-			}
-		}
-		if latest != nil && latest["result"] == "pass" {
-			var gate struct{ Head string }
-			json.Unmarshal([]byte(latest["detail"].(string)), &gate)
-			if gate.Head == ticket["done_head_sha"] {
-				digest = append(digest, []byte(fmt.Sprintf("\nReady to merge: %s PR #%v %s\n", ticket["id"], ticket["done_pr"], gate.Head))...)
-			}
-		}
-	}
-	if err := os.WriteFile(filepath.Join(root, "needs-you.md"), digest, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "needs-you.md"), render("Needs-you", digest), 0600); err != nil {
 		return err
 	}
 	taste := data["taste"]
@@ -203,21 +159,8 @@ func Render(ctx context.Context, s *store.Store) error {
 			return err
 		}
 	}
-	git := func(args ...string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_COMMITTER_NAME=jax", "GIT_COMMITTER_EMAIL=jax@localhost")
-		cmd.WaitDelay = time.Second
-		out, err := cmd.CombinedOutput()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if err != nil {
-			return out, fmt.Errorf("export git: %w: %s", err, out)
-		}
-		return out, nil
-	}
+	env := append(os.Environ(), "GIT_COMMITTER_NAME=jax", "GIT_COMMITTER_EMAIL=jax@localhost")
+	git := func(args ...string) ([]byte, error) { return gitOutput(ctx, root, "", env, args...) }
 	if err := os.Remove(filepath.Join(root, ".git", "index.lock")); err != nil && !os.IsNotExist(err) {
 		return err
 	}

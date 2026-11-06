@@ -34,16 +34,34 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	s.Clock = config.Clock()
 	ctx := context.Background()
 	factory := core.Factory{Store: s, Config: config}
+	actor, err := core.ResolveActor(ctx, s, cwd, os.Getenv("JAX_AGENT"), config)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return store.ExitCode(err)
+	}
 	if name == "pass" {
+		allowed, violation := core.Allowed(actor, "pass", core.PermissionArgs{Timer: actor.Name == "timer"})
+		request := store.Request{Actor: actor.Name, Command: "pass", Detail: detail}
+		if !allowed {
+			request.RID = flags.Lookup("rid").Value.String()
+			result, err := s.Write(ctx, request, func(*store.Tx) (string, error) { return "", store.Rejected{Reason: "not allowed for " + actor.Name} })
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return store.ExitCode(err)
+			}
+			fmt.Fprintln(out, result.Result)
+			return result.Code
+		}
+		if violation {
+			if err := s.Bookkeep(ctx, request, func(tx *store.Tx) error { return tx.Violation("human command") }); err != nil {
+				fmt.Fprintln(stderr, err)
+				return store.ExitCode(err)
+			}
+		}
 		err := factory.Pass(ctx, flags.Lookup("rid").Value.String(), out)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 		}
-		return store.ExitCode(err)
-	}
-	actor, err := core.ResolveActor(ctx, s, cwd, os.Getenv("JAX_AGENT"), config)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
 	}
 	if name == "needs-you" || name == "list" || name == "whoami" {

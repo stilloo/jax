@@ -1,14 +1,16 @@
-package export
+package core
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,7 +51,7 @@ func TestSnapshotIncludesNewerSchema(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(s.Path), "spec", "v1.md"), []byte("[S-1] Example"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Render(context.Background(), s); err != nil {
+	if err := (Factory{Store: s}).Export(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(filepath.Dir(s.Path), "export")
@@ -114,7 +116,7 @@ func TestSnapshotIncludesNewerSchema(t *testing.T) {
 	if _, err := s.DB.Exec("INSERT INTO future_table VALUES(8,'second row')"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Render(context.Background(), s); err != nil {
+	if err := (Factory{Store: s}).Export(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	out, err := exec.Command("git", "-C", root, "log", "-1", "--format=%an <%ae>").CombinedOutput()
@@ -140,6 +142,9 @@ func TestSnapshotIsConsistent(t *testing.T) {
 	if _, err := s.DB.Exec("CREATE TABLE aaa_marker(revision INTEGER,payload TEXT); CREATE TABLE zzz_marker(revision INTEGER); INSERT INTO aaa_marker VALUES(0,?); INSERT INTO zzz_marker VALUES(0)", strings.Repeat("x", 1<<20)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.DB.Exec("INSERT INTO item(id,kind,body,spec_version,created_at,created_by) VALUES('N-1','question','0',0,'2026-11-05T00:00:00Z','worker')"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -152,7 +157,7 @@ func TestSnapshotIsConsistent(t *testing.T) {
 				done <- err
 				return
 			}
-			if _, err = tx.ExecContext(ctx, "UPDATE aaa_marker SET revision=?; UPDATE zzz_marker SET revision=?", revision, revision); err == nil {
+			if _, err = tx.ExecContext(ctx, "UPDATE aaa_marker SET revision=?; UPDATE zzz_marker SET revision=?; UPDATE item SET body=? WHERE id='N-1'", revision, revision, revision); err == nil {
 				err = tx.Commit()
 			} else {
 				tx.Rollback()
@@ -186,7 +191,7 @@ func TestSnapshotIsConsistent(t *testing.T) {
 		t.Fatal("writer did not start")
 	}
 	for i := 0; i < 3; i++ {
-		if err := Render(context.Background(), s); err != nil {
+		if err := (Factory{Store: s}).Export(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		file, err := os.Open(filepath.Join(filepath.Dir(s.Path), "export", "snapshot.jsonl"))
@@ -194,7 +199,7 @@ func TestSnapshotIsConsistent(t *testing.T) {
 			t.Fatal(err)
 		}
 		decoder := json.NewDecoder(file)
-		var first, last any
+		var first, last, body any
 		for {
 			var record struct {
 				Table string         `json:"table"`
@@ -211,16 +216,65 @@ func TestSnapshotIsConsistent(t *testing.T) {
 			if record.Table == "aaa_marker" {
 				first = record.Row["revision"]
 			}
+			if record.Table == "item" {
+				body = record.Row["body"]
+			}
 			if record.Table == "zzz_marker" {
 				last = record.Row["revision"]
 			}
 		}
 		file.Close()
+		markdown, err := os.ReadFile(filepath.Join(filepath.Dir(s.Path), "export", "needs-you.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, payload, _ := strings.Cut(string(markdown), "```json\n")
+		payload, _, _ = strings.Cut(payload, "\n```")
+		var digest NeedsYou
+		if err := json.Unmarshal([]byte(payload), &digest); err != nil {
+			t.Fatal(err)
+		}
+		if len(digest.Items) != 1 || digest.Items[0].Body != body || fmt.Sprint(first) != body {
+			t.Fatalf("digest differs from snapshot: first=%v body=%v digest=%+v", first, body, digest.Items)
+		}
 		if first == nil || first != last {
 			t.Fatalf("mixed database snapshots: first=%v last=%v", first, last)
 		}
 	}
 	if writes.Load() < 2 {
 		t.Fatal("writer did not overlap exports")
+	}
+}
+
+func TestExportNeedsYou(t *testing.T) {
+	f := completedFactory(t)
+	for i := 1; i <= 11; i++ {
+		addAnswerItem(t, f, fmt.Sprintf("N-%d", i), "question")
+	}
+	if _, err := f.Store.DB.Exec("UPDATE item SET urgent=1 WHERE id='N-10'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []string{"pass", "fail"} {
+		gateRow(t, f, 17, "head", result, "2026-11-05T00:00:00Z")
+		want, err := f.NeedsYou(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Export(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		markdown, err := os.ReadFile(filepath.Join(filepath.Dir(f.Store.Path), "export", "needs-you.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, payload, _ := strings.Cut(string(markdown), "```json\n")
+		payload, _, _ = strings.Cut(payload, "\n```")
+		var got NeedsYou
+		if err := json.Unmarshal([]byte(payload), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("export needs-you=%+v want %+v", got, want)
+		}
 	}
 }

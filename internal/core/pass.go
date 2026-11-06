@@ -8,12 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/stilloo/jax/contract"
-	exporter "github.com/stilloo/jax/internal/export"
 	"github.com/stilloo/jax/internal/gh"
 	backend "github.com/stilloo/jax/internal/runtime"
 	"github.com/stilloo/jax/internal/store"
@@ -33,20 +31,6 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 		return err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	if rid != "" {
-		var result string
-		err := f.Store.DB.QueryRowContext(ctx, "SELECT result FROM log WHERE rid=?", rid).Scan(&result)
-		if err == nil {
-			fmt.Fprintln(out, "already applied:", result)
-			if strings.HasPrefix(result, "rejected:") {
-				return store.Rejected{Reason: strings.TrimPrefix(result, "rejected:")}
-			}
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-	}
 	if err := f.passMerges(ctx); err != nil {
 		return err
 	}
@@ -85,7 +69,7 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 	if err := f.passAssign(ctx); err != nil {
 		return err
 	}
-	if err := exporter.Render(ctx, f.Store); err != nil {
+	if err := f.Export(ctx); err != nil {
 		if err := f.passFailure(ctx, "export", err); err != nil {
 			return err
 		}
@@ -141,7 +125,6 @@ func (f Factory) passMerges(ctx context.Context) error {
 		if pr.State != "MERGED" {
 			continue
 		}
-		merged := false
 		req := store.Request{Actor: "pass", Command: "pass merge", Ticket: c.ticket, Claim: c.claim}
 		result, err := f.Store.Write(ctx, req, func(tx *store.Tx) (string, error) {
 			t, err := ReadTicket(tx, c.ticket)
@@ -202,36 +185,41 @@ func (f Factory) passMerges(ctx context.Context) error {
 			if err := others.Err(); err != nil {
 				return "", err
 			}
-			merged = true
 			return "applied", nil
 		})
 		if err != nil {
 			return err
 		}
 		f.AfterCommit(ctx, req, result.Effects)
-		if merged && worktreeExists(f.Worktree(c.ticket, c.claim)) {
-			if _, err := repoGit(ctx, f.Store.RepoPath, "worktree", "remove", f.Worktree(c.ticket, c.claim)); err != nil {
-				if err := f.passFailure(ctx, "worktree remove "+c.ticket, err); err != nil {
-					return err
-				}
-			}
-		}
+		f.passCrash("after-merge")
 	}
 	return nil
 }
 func (f Factory) passRepairs(ctx context.Context) error {
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT t.id,t.claim FROM ticket AS t JOIN assignment AS a ON a.ticket=t.id AND a.claim=t.claim WHERE t.status NOT IN ('merged','cancelled')")
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT t.id,a.claim,(a.pr_merged_seen=1 OR t.status='merged') FROM ticket AS t JOIN assignment AS a ON a.ticket=t.id WHERE a.pr_merged_seen=1 OR t.status='merged' OR (a.claim=t.claim AND t.status NOT IN ('merged','cancelled'))")
 	if err != nil {
 		return err
 	}
 	var effects []store.Effect
 	for rows.Next() {
 		e := store.Effect{Kind: "worktree"}
-		if err := rows.Scan(&e.Ticket, &e.Claim); err != nil {
+		var remove bool
+		if err := rows.Scan(&e.Ticket, &e.Claim, &remove); err != nil {
 			rows.Close()
 			return err
 		}
-		effects = append(effects, e)
+		if remove {
+			if worktreeExists(f.Worktree(e.Ticket, e.Claim)) {
+				if _, err := repoGit(ctx, f.Store.RepoPath, "worktree", "remove", f.Worktree(e.Ticket, e.Claim)); err != nil {
+					if err := f.passFailure(ctx, "worktree remove "+e.Ticket, err); err != nil {
+						rows.Close()
+						return err
+					}
+				}
+			}
+		} else {
+			effects = append(effects, e)
+		}
 	}
 	err = rows.Err()
 	rows.Close()

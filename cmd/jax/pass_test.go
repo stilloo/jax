@@ -56,17 +56,18 @@ func TestPassAssignmentOrder(t *testing.T) {
 	if _, err := db.Exec(`UPDATE ticket SET deps='["T-wait"]' WHERE id='T-1'; UPDATE ticket SET status='merged' WHERE id='T-2';
  INSERT INTO ticket(id,title,body,epoch,owns,status,owner,claim,spec_read,updated_at) VALUES
  ('T-wait','wait','',1,'[]','blocked',NULL,0,1,'2000-01-01T00:00:00Z'),
- ('T-20','old','',1,'[]','open',NULL,0,1,'2026-11-06T00:00:00Z'),
- ('T-3','new','',1,'[]','open',NULL,0,1,'2000-01-01T00:00:00Z'),
+ ('T-3','old','',1,'[]','open',NULL,0,1,'2026-11-06T00:00:00Z'),
+ ('T-20','new','',1,'[]','open',NULL,0,1,'2000-01-01T00:00:00Z'),
+ ('T-0','last','',1,'[]','open',NULL,0,1,'1900-01-01T00:00:00Z'),
  ('T-busy','busy','',1,'[]','assigned','worker-1',1,1,'2000-01-01T00:00:00Z');
- INSERT INTO assignment(ticket,claim,owner,base_sha,at) VALUES('T-busy',1,'worker-1',?,'2026-11-05T00:00:00Z')`, head); err != nil {
+ INSERT INTO assignment(ticket,claim,owner,base_sha,at) VALUES('T-busy',1,'worker-1',?,'2026-11-05T00:00:00Z'); CREATE INDEX ticket_open_order ON ticket(status,id)`, head); err != nil {
 		t.Fatal(err)
 	}
-	f.run(t, "dispatcher", 0, "pass")
-	if got := cliValue(t, db, "SELECT status||'/'||COALESCE(owner,'NULL')||'/'||claim FROM ticket WHERE id='T-20'"); got != "assigned/worker-2/1" {
+	f.run(t, "timer", 0, "pass")
+	if got := cliValue(t, db, "SELECT status||'/'||COALESCE(owner,'NULL')||'/'||claim FROM ticket WHERE id='T-3'"); got != "assigned/worker-2/1" {
 		t.Fatalf("oldest assignment=%s", got)
 	}
-	for _, id := range []string{"T-1", "T-3"} {
+	for _, id := range []string{"T-1", "T-20", "T-0"} {
 		if got := cliValue(t, db, "SELECT status FROM ticket WHERE id=?", id); got != "open" {
 			t.Fatalf("%s assigned unexpectedly: %s", id, got)
 		}
@@ -74,7 +75,7 @@ func TestPassAssignmentOrder(t *testing.T) {
 	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND actor='pass'"); got != "0" {
 		t.Fatal("pass recorded a human violation")
 	}
-	if got := cliValue(t, db, "SELECT base_sha FROM assignment WHERE ticket='T-20'"); got != head {
+	if got := cliValue(t, db, "SELECT base_sha FROM assignment WHERE ticket='T-3'"); got != head {
 		t.Fatalf("base=%s", got)
 	}
 	if got := cliValue(t, db, "SELECT value FROM kv WHERE key='last_pass_at'"); got != "2026-11-05T00:00:00Z" {
@@ -493,42 +494,87 @@ exec "$JAX_TEST_GIT_REAL" "$@"
 	f.run(t, "", 0, "pass")
 }
 
-func TestPassRequestID(t *testing.T) {
-	f := passFixture(t)
-	f.run(t, "", 0, "pass", "--rid", "pass-once")
-	db := f.database(t)
-	before := cliValue(t, db, "SELECT count(*) FROM log")
-	f.env = append(f.env, "JAX_TEST_NOW=2026-11-05T00:20:00Z")
-	if got := f.run(t, "", 0, "pass", "--rid", "pass-once"); got != "already applied: applied" {
-		t.Fatalf("replay=%s", got)
-	}
-	if got := cliValue(t, db, "SELECT count(*) FROM log"); got != before {
-		t.Fatal("replay wrote logs")
-	}
-	if got := cliValue(t, db, "SELECT value FROM kv WHERE key='last_pass_at'"); got != "2026-11-05T00:00:00Z" {
-		t.Fatalf("replay changed time=%s", got)
+func TestPassCrashAfterMerge(t *testing.T) {
+	for _, kind := range []string{"current", "old", "unmerged-old"} {
+		t.Run(kind, func(t *testing.T) {
+			f := passFixture(t)
+			head := doneCLI(t, f, "T-1", "worker-1", 17)
+			if kind != "current" {
+				f.run(t, "", 0, "assign", "T-1", "worker-2")
+			}
+			if kind == "unmerged-old" {
+				f.run(t, "worker-2", 0, "req", "start", "T-1", "--claim", "2")
+				f.run(t, "worker-2", 0, "req", "done", "T-1", "--claim", "2", "--pr", "18", "--sha", head)
+				gitCLI(t, f.repo, "push", "-q", "origin", head+":refs/heads/jax/T-1-c2")
+				ghState(t, f, `{"17":{"branch":"jax/T-1-c1","state":"OPEN"},"18":{"branch":"jax/T-1-c2","state":"MERGED"}}`)
+			} else {
+				ghState(t, f, `{"17":{"branch":"jax/T-1-c1","state":"MERGED"}}`)
+			}
+			crashed := f
+			crashed.env = append(append([]string{}, f.env...), "JAX_TEST_CRASH=after-merge")
+			crashed.run(t, "timer", 86, "pass")
+			db := f.database(t)
+			paths, _ := filepath.Glob(filepath.Join(f.home, "stores", "*", "jax.db"))
+			root := filepath.Join(f.home, "worktrees", filepath.Base(filepath.Dir(paths[0])))
+			for _, claim := range []string{"1", "2"} {
+				if claim == "2" && kind == "current" {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(root, "T-1-c"+claim, ".git")); err != nil {
+					t.Fatalf("worktree was removed before crash: %v", err)
+				}
+			}
+			if got := cliValue(t, db, "SELECT count(*) FROM kv WHERE key='last_pass_at'"); got != "0" {
+				t.Fatal("crashed pass marked complete")
+			}
+			if got := cliValue(t, db, "SELECT count(*) FROM assignment WHERE ticket='T-1' AND pr_merged_seen=1"); got != "1" {
+				t.Fatalf("merge lost on crash=%s", got)
+			}
+			f.run(t, "timer", 0, "pass")
+			for _, claim := range []string{"1", "2"} {
+				if claim == "2" && (kind == "current" || kind == "old") {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(root, "T-1-c"+claim)); !os.IsNotExist(err) {
+					t.Fatalf("merged worktree c%s not repaired: %v", claim, err)
+				}
+			}
+			if kind == "old" {
+				if _, err := os.Stat(filepath.Join(root, "T-1-c2", ".git")); err != nil {
+					t.Fatalf("live current worktree removed: %v", err)
+				}
+				if got := cliValue(t, db, "SELECT count(*) FROM item WHERE kind='old_claim_merged'"); got != "1" {
+					t.Fatalf("merge repeated=%s", got)
+				}
+			} else if got := cliValue(t, db, "SELECT count(*) FROM log WHERE result='merged_ungated'"); got != "1" {
+				t.Fatalf("merge repeated=%s", got)
+			}
+			if got := cliValue(t, db, "SELECT status||'/'||owner FROM ticket WHERE id='T-2'"); got != "assigned/worker-1" {
+				t.Fatalf("remaining pass not completed=%s", got)
+			}
+		})
 	}
 }
-
-func TestPassCrashAfterMerge(t *testing.T) {
+func TestPassCallerPermissions(t *testing.T) {
 	f := passFixture(t)
-	doneCLI(t, f, "T-1", "worker-1", 17)
-	ghState(t, f, `{"17":{"branch":"jax/T-1-c1","state":"MERGED"}}`)
-	crashed := f
-	crashed.env = append(append([]string{}, f.env...), "JAX_TEST_CRASH=after-repairs")
-	crashed.run(t, "", 86, "pass")
 	db := f.database(t)
-	if got := cliValue(t, db, "SELECT status||'/'||pr_merged_seen FROM ticket JOIN assignment ON assignment.ticket=ticket.id WHERE ticket.id='T-1'"); got != "merged/1" {
-		t.Fatalf("merge lost on crash=%s", got)
+	for _, actor := range []string{"worker-1", "dispatcher"} {
+		if got := f.run(t, actor, 3, "pass"); got != "rejected:not allowed for "+actor {
+			t.Fatalf("rejection=%s", got)
+		}
 	}
 	if got := cliValue(t, db, "SELECT count(*) FROM kv WHERE key='last_pass_at'"); got != "0" {
-		t.Fatal("crashed pass marked complete")
+		t.Fatal("refused caller ran pass")
 	}
 	f.run(t, "", 0, "pass")
-	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE result='merged_ungated'"); got != "1" {
-		t.Fatalf("merge repeated=%s", got)
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND command='pass' AND actor='human/terminal'"); got != "1" {
+		t.Fatalf("human pass violations=%s", got)
 	}
-	if got := cliValue(t, db, "SELECT status||'/'||owner FROM ticket WHERE id='T-2'"); got != "assigned/worker-1" {
-		t.Fatalf("remaining pass not completed=%s", got)
+	f.run(t, "timer", 0, "pass")
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND command='pass'"); got != "1" {
+		t.Fatalf("timer added violation=%s", got)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='request' AND command='pass' AND actor='pass'"); got != "2" {
+		t.Fatalf("internal pass actor=%s", got)
 	}
 }
