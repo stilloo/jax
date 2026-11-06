@@ -1,0 +1,46 @@
+package drills
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestDrill4ForcedStall(t *testing.T) {
+	for _, kind := range []string{"plateau", "recurrence"} {
+		t.Run(kind, func(t *testing.T) {
+			h := staffedHarness(t)
+			h.scenario(startWorkers)
+			h.assign("T-1", "worker-1")
+			head := h.done("T-1", 1, 17)
+			open := finding("F-1", "open") + finding("F-2", "open")
+			rounds := []string{open, open, open}
+			wantCounts := "2,2,2"
+			if kind == "recurrence" {
+				rounds = []string{finding("F-1", "fixed") + finding("F-2", "open"), finding("F-1", "open") + finding("F-2", "fixed")}
+				wantCounts = "1,1"
+			}
+			for i, findings := range rounds {
+				out := h.review(i+1, 1, head, findings, 0)
+				if i == len(rounds)-1 {
+					if out != "stalled" {
+						t.Fatalf("last verdict=%s", out)
+					}
+				} else if !strings.HasPrefix(out, "continue;") {
+					t.Fatalf("premature stall at round %d: %s", i+1, out)
+				}
+			}
+			h.want(wantCounts, "SELECT group_concat(unresolved,',') FROM (SELECT unresolved FROM review_round WHERE ticket='T-1' AND claim=1 ORDER BY round)")
+			h.want("blocked/17/"+head, "SELECT status||'/'||done_pr||'/'||done_head_sha FROM ticket WHERE id='T-1'")
+			h.want("1", "SELECT count(*) FROM item WHERE kind='stalled' AND ticket='T-1' AND state='open'")
+			h.want("1", "SELECT count(*) FROM outbox WHERE agent='worker-1' AND text='review of T-1 stalled; stop work on T-1' AND delivered_at IS NOT NULL")
+			n := h.digest()
+			if len(n.Items) != 1 || n.Items[0].Kind != "stalled" || n.Items[0].Ticket != "T-1" {
+				t.Fatalf("stall missing from needs-you: %+v", n.Items)
+			}
+			if out := h.review(4, 1, head, open, 3); out != "rejected:review requires done ticket and current claim" {
+				t.Fatalf("review after block=%s", out)
+			}
+			h.want("1", "SELECT count(*) FROM review_round WHERE verdict='stalled'")
+		})
+	}
+}

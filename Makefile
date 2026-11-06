@@ -1,4 +1,4 @@
-.PHONY: build test lines
+.PHONY: build test drills lines
 
 build:
 	go build -o bin/jax ./cmd/jax
@@ -7,6 +7,9 @@ build:
 test:
 	go vet ./...
 	go test ./...
+
+drills:
+	go test -count=1 ./drills/...
 
 lines:
 	@find cmd internal contract -name '*.go' ! -name '*_test.go' -exec cat {} + | wc -l
