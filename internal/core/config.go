@@ -28,6 +28,15 @@ type AgentConfig struct {
 
 func (c Config) Clock() clock.Clock { return clock.Environment{TestClock: c.TestClock} }
 
+func (c Config) Agent(name string) (AgentConfig, bool) {
+	for _, a := range c.Agents {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return AgentConfig{Name: name}, false
+}
+
 func LoadConfig() (Config, error) {
 	var config Config
 	home, err := store.Home()

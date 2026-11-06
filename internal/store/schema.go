@@ -13,11 +13,6 @@ var Schema string
 //go:embed all:migrations
 var Migrations embed.FS
 
-// MigrationNames returns the embedded SQL files in application order.
-func MigrationNames() []string {
-	return migrationNames(Migrations)
-}
-
 func migrationNames(files fs.FS) []string {
 	names, _ := fs.Glob(files, "migrations/*.sql")
 	sort.Strings(names)

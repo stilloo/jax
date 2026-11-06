@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -35,6 +36,21 @@ func dsn(path string) string {
 	u := url.URL{Scheme: "file", Path: path}
 	return u.String() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 }
+
+// RelativeWithin returns a relative path inside root, including ".", or "" outside it.
+func RelativeWithin(root, path string) string {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return rel
+}
 func Open(repoDir string) (*Store, error) { return open(repoDir, Migrations) }
 func open(repoDir string, migrations fs.FS) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -51,10 +67,8 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	canonicalHome, _ := filepath.EvalSymlinks(home)
 	for _, kind := range []string{"homes", "worktrees"} {
-		rel, err := filepath.Rel(filepath.Join(canonicalHome, kind), cwd)
-		if canonicalHome != "" && err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel := RelativeWithin(filepath.Join(home, kind), cwd); rel != "" && rel != "." {
 			key := strings.Split(rel, string(filepath.Separator))[0]
 			return openExisting(ctx, home, key, "", migrations)
 		}
@@ -118,13 +132,8 @@ func publish(ctx context.Context, path, repoPath string, migrations fs.FS) error
 	if err != nil {
 		return err
 	}
-	err = create(ctx, db, repoPath, migrations)
-	closeErr := db.Close()
-	if err != nil {
+	if err := errors.Join(create(ctx, db, repoPath, migrations), db.Close()); err != nil {
 		return databaseError(err)
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	if err := os.Link(temp, path); err != nil && !os.IsExist(err) {
 		return err

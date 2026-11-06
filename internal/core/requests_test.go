@@ -132,7 +132,9 @@ func TestRequestNeedsUser(t *testing.T) {
 			amendTicket(t, f)
 			args := RequestArgs{Claim: 1, Question: "Which option?", Urgent: true, Options: []string{"A", "B"}}
 			req := store.Request{Actor: "worker-1", Command: "req needs-user", RID: "question-request"}
-			fn := func(tx *store.Tx) (string, error) { return f.Request(tx, "needs-user", "T-1", args) }
+			fn := func(tx *store.Tx) (string, error) {
+				return f.Request(tx, Actor{"worker-1", "worker"}, "needs-user", "T-1", args)
+			}
 			first, err := f.Store.Write(context.Background(), req, fn)
 			if err != nil || first.Code != 0 {
 				t.Fatalf("question=%+v, %v", first, err)

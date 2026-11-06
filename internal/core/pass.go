@@ -42,24 +42,11 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 		return err
 	}
 	if err := f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass"}, func(tx *store.Tx) error {
-		rows, err := tx.Query("SELECT name,stop_for FROM agent WHERE stop_for IS NOT NULL")
-		if err != nil {
+		if _, err := tx.Exec("INSERT INTO log(at,actor,command,kind,result,detail) SELECT ?,'pass','pass','stop','applied',stop_for FROM agent WHERE stop_for IS NOT NULL ORDER BY name", tx.At()); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var name, stop string
-			if err := rows.Scan(&name, &stop); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("UPDATE agent SET stop_for=NULL WHERE name=?", name); err != nil {
-				return err
-			}
-			if err := tx.Log("stop", "applied", stop); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
+		_, err := tx.Exec("UPDATE agent SET stop_for=NULL WHERE stop_for IS NOT NULL")
+		return err
 	}); err != nil {
 		return err
 	}
@@ -92,26 +79,18 @@ func (f Factory) passFailure(ctx context.Context, detail string, cause error) er
 	return f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass"}, func(tx *store.Tx) error { return tx.Log("side_effect", "failed:"+cause.Error(), detail) })
 }
 func (f Factory) passMerges(ctx context.Context) error {
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT a.ticket,a.claim,a.pr FROM assignment AS a JOIN ticket AS t ON t.id=a.ticket WHERE a.pr IS NOT NULL AND a.pr_merged_seen=0 AND t.status NOT IN ('merged','cancelled') ORDER BY a.ticket,a.claim")
-	if err != nil {
-		return err
-	}
 	type claimPR struct {
 		ticket    string
 		claim, pr int
 	}
 	var claims []claimPR
-	for rows.Next() {
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT a.ticket,a.claim,a.pr FROM assignment AS a JOIN ticket AS t ON t.id=a.ticket WHERE a.pr IS NOT NULL AND a.pr_merged_seen=0 AND t.status NOT IN ('merged','cancelled') ORDER BY a.ticket,a.claim")
+	if err := eachRow(rows, err, func() error {
 		var c claimPR
-		if err := rows.Scan(&c.ticket, &c.claim, &c.pr); err != nil {
-			rows.Close()
-			return err
-		}
+		err := rows.Scan(&c.ticket, &c.claim, &c.pr)
 		claims = append(claims, c)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+		return err
+	}); err != nil {
 		return err
 	}
 	for _, c := range claims {
@@ -156,11 +135,7 @@ func (f Factory) passMerges(ctx context.Context) error {
 				if err := tx.Log("violation", "old_claim_merged", detail); err != nil {
 					return "", err
 				}
-				version, _, err := currentSpec(tx)
-				if err != nil {
-					return "", err
-				}
-				if _, err := tx.Exec("INSERT INTO item(id,kind,ticket,body,spec_version,created_at,created_by) SELECT 'N-'||(COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1),'old_claim_merged',?,?,?,?,? FROM item", c.ticket, detail, version, tx.At(), tx.Actor()); err != nil {
+				if _, err := addItem(tx, "old_claim_merged", c.ticket, detail, false); err != nil {
 					return "", err
 				}
 			}
@@ -168,24 +143,14 @@ func (f Factory) passMerges(ctx context.Context) error {
 				return "", err
 			}
 			others, err := tx.Query("SELECT id,owner,claim FROM ticket WHERE status='done' AND owner IS NOT NULL AND owner<>'' AND id<>?", c.ticket)
-			if err != nil {
-				return "", err
-			}
-			defer others.Close()
-			for others.Next() {
+			return "applied", eachRow(others, err, func() error {
 				var id, owner string
 				var claim int
 				if err := others.Scan(&id, &owner, &claim); err != nil {
-					return "", err
+					return err
 				}
-				if err := tx.Outbox(owner, fmt.Sprintf("%s: %s merged, merge main and resubmit", id, c.ticket), fmt.Sprintf("%s/c%d", id, claim)); err != nil {
-					return "", err
-				}
-			}
-			if err := others.Err(); err != nil {
-				return "", err
-			}
-			return "applied", nil
+				return tx.Outbox(owner, fmt.Sprintf("%s: %s merged, merge main and resubmit", id, c.ticket), fmt.Sprintf("%s/c%d", id, claim))
+			})
 		})
 		if err != nil {
 			return err
@@ -196,51 +161,29 @@ func (f Factory) passMerges(ctx context.Context) error {
 	return nil
 }
 func (f Factory) passRepairs(ctx context.Context) error {
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT t.id,a.claim,(a.pr_merged_seen=1 OR t.status='merged') FROM ticket AS t JOIN assignment AS a ON a.ticket=t.id WHERE a.pr_merged_seen=1 OR t.status='merged' OR (a.claim=t.claim AND t.status NOT IN ('merged','cancelled'))")
-	if err != nil {
-		return err
-	}
+	rows, err := f.Store.DB.QueryContext(ctx, `SELECT 'worktree' AS kind,t.id,a.claim,0 AS outbox_id,(a.pr_merged_seen=1 OR t.status='merged')
+        FROM ticket AS t JOIN assignment AS a ON a.ticket=t.id
+        WHERE a.pr_merged_seen=1 OR t.status='merged' OR (a.claim=t.claim AND t.status NOT IN ('merged','cancelled'))
+        UNION ALL SELECT 'outbox','',0,id,0 FROM outbox WHERE delivered_at IS NULL AND attempts<5
+        ORDER BY kind DESC,outbox_id`)
 	var effects []store.Effect
-	for rows.Next() {
-		e := store.Effect{Kind: "worktree"}
+	if err := eachRow(rows, err, func() error {
+		var e store.Effect
 		var remove bool
-		if err := rows.Scan(&e.Ticket, &e.Claim, &remove); err != nil {
-			rows.Close()
+		if err := rows.Scan(&e.Kind, &e.Ticket, &e.Claim, &e.OutboxID, &remove); err != nil {
 			return err
 		}
-		if remove {
-			if worktreeExists(f.Worktree(e.Ticket, e.Claim)) {
-				if _, err := repoGit(ctx, f.Store.RepoPath, "worktree", "remove", f.Worktree(e.Ticket, e.Claim)); err != nil {
-					if err := f.passFailure(ctx, "worktree remove "+e.Ticket, err); err != nil {
-						rows.Close()
-						return err
-					}
-				}
-			}
-		} else {
+		if !remove {
 			effects = append(effects, e)
+			return nil
 		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	rows, err = f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE delivered_at IS NULL AND attempts<5 ORDER BY id")
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		e := store.Effect{Kind: "outbox"}
-		if err := rows.Scan(&e.OutboxID); err != nil {
-			rows.Close()
-			return err
+		if worktreeExists(f.Worktree(e.Ticket, e.Claim)) {
+			if _, err := repoGit(ctx, f.Store.RepoPath, "worktree", "remove", f.Worktree(e.Ticket, e.Claim)); err != nil {
+				return f.passFailure(ctx, "worktree remove "+e.Ticket, err)
+			}
 		}
-		effects = append(effects, e)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
 	f.AfterCommit(ctx, store.Request{Actor: "pass", Command: "pass repair"}, effects)
@@ -341,41 +284,30 @@ func (f Factory) passNudges(ctx context.Context) error {
 					return "no-op", nil
 				}
 			}
-			rows, err := tx.Query("SELECT id,claim,status FROM ticket WHERE owner=? AND status IN ('assigned','in_progress') ORDER BY rowid", a.Name)
+			var id, status string
+			var claim, version int
+			err := tx.QueryRow(`SELECT t.id,t.claim,t.status,(SELECT COALESCE(MAX(version),0) FROM spec)
+                FROM ticket AS t WHERE t.owner=? AND (t.status='assigned' OR (t.status='in_progress' AND EXISTS(
+                    SELECT 1 FROM spec AS s WHERE s.version>t.spec_read AND EXISTS(
+                        SELECT 1 FROM json_each(s.affects) WHERE value IN (t.id,'*')))))
+                ORDER BY t.rowid LIMIT 1`, a.Name).Scan(&id, &claim, &status, &version)
+			if errors.Is(err, sql.ErrNoRows) {
+				return "no-op", nil
+			}
 			if err != nil {
 				return "", err
 			}
-			defer rows.Close()
-			for rows.Next() {
-				var id, status string
-				var claim int
-				if err := rows.Scan(&id, &claim, &status); err != nil {
-					return "", err
-				}
-				text := fmt.Sprintf("%s assigned, claim %d; run jax whoami", id, claim)
-				gate := fmt.Sprintf("%s/c%d", id, claim)
-				if status == "in_progress" {
-					stale, _, err := Stale(tx, id)
-					if err != nil {
-						return "", err
-					}
-					if !stale {
-						continue
-					}
-					version, _, err := currentSpec(tx)
-					if err != nil {
-						return "", err
-					}
-					text = fmt.Sprintf("%s: spec v%d, reread", id, version)
-					gate = ""
-				}
-				if err := tx.Outbox(a.Name, text, gate); err != nil {
-					return "", err
-				}
-				_, err := tx.Exec("UPDATE agent SET nudged_at=? WHERE name=?", tx.At(), a.Name)
-				return "applied", err
+			text := fmt.Sprintf("%s assigned, claim %d; run jax whoami", id, claim)
+			gate := fmt.Sprintf("%s/c%d", id, claim)
+			if status == "in_progress" {
+				text = fmt.Sprintf("%s: spec v%d, reread", id, version)
+				gate = ""
 			}
-			return "no-op", rows.Err()
+			if err := tx.Outbox(a.Name, text, gate); err != nil {
+				return "", err
+			}
+			_, err = tx.Exec("UPDATE agent SET nudged_at=? WHERE name=?", tx.At(), a.Name)
+			return "applied", err
 		})
 		if err != nil {
 			return err
@@ -389,15 +321,8 @@ func (f Factory) passAssign(ctx context.Context) error {
 		if a.Role != "worker" {
 			continue
 		}
-		var available bool
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT desired='running' AND COALESCE(stop_for,'')='' AND NOT EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status IN ('assigned','in_progress')) FROM agent WHERE name=?", a.Name, a.Name).Scan(&available); err != nil {
-			return err
-		}
-		if !available {
-			continue
-		}
 		var id string
-		err := f.Store.DB.QueryRowContext(ctx, "SELECT t.id FROM ticket AS t WHERE t.status='open' AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) AS d LEFT JOIN ticket AS dep ON dep.id=d.value WHERE COALESCE(dep.status,'')<>'merged') ORDER BY t.rowid LIMIT 1").Scan(&id)
+		err := f.Store.DB.QueryRowContext(ctx, "SELECT t.id FROM ticket AS t JOIN agent ON agent.name=? WHERE "+availableSQL+" AND t.status='open' AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) AS d LEFT JOIN ticket AS dep ON dep.id=d.value WHERE COALESCE(dep.status,'')<>'merged') ORDER BY t.rowid LIMIT 1", a.Name, true, true).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

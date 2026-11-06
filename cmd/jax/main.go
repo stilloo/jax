@@ -12,11 +12,8 @@ import (
 )
 
 const (
-	ExitApplied  = 0
-	ExitRejected = 3
-	ExitNotFound = 4
-	ExitUsage    = 5
-	ExitOther    = 1
+	ExitApplied = 0
+	ExitUsage   = 5
 )
 
 type command struct {
@@ -130,14 +127,35 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	if c.name == "req needs-user" {
 		fs.Func("option", "suggested answer (repeatable)", func(s string) error { options = append(options, s); return nil })
 	}
-	if err := fs.Parse(interspersed(fs, args)); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			io.Copy(out, &parsed)
-			return ExitApplied
+	// Parse one flag at a time so -- terminates flags even after positional arguments.
+	var positional []string
+	detail := strings.Join(args, " ")
+	for len(args) > 0 {
+		arg := args[0]
+		if arg == "--" {
+			positional = append(positional, args[1:]...)
+			break
 		}
-		io.Copy(stderr, &parsed)
-		return ExitUsage
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positional, args = append(positional, arg), args[1:]
+			continue
+		}
+		n := 1
+		name, _, inline := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !inline && strings.Contains(","+c.strings+","+c.ints+",rid,option,", ","+name+",") {
+			n = min(2, len(args))
+		}
+		if err := fs.Parse(args[:n]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				io.Copy(out, &parsed)
+				return ExitApplied
+			}
+			io.Copy(stderr, &parsed)
+			return ExitUsage
+		}
+		args = args[n:]
 	}
+	fs.Parse(append([]string{"--"}, positional...))
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
@@ -161,40 +179,5 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 			return ExitUsage
 		}
 	}
-	if strings.HasPrefix(c.name, "spec ") || strings.HasPrefix(c.name, "req ") || c.name == "assign" || c.name == "ticket add" || c.name == "answer" || c.name == "pass" || c.name == "review" || !c.write {
-		return executeCommand(c.name, fs, options, strings.Join(args, " "), out, stderr)
-	}
-	fmt.Fprintf(stderr, "not implemented: %s\n", c.name)
-	return ExitUsage
-}
-
-// interspersed preserves flag values while allowing flags after positional arguments.
-func interspersed(fs *flag.FlagSet, args []string) []string {
-	var flags, positional []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			positional = append(positional, args[i+1:]...)
-			break
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			positional = append(positional, arg)
-			continue
-		}
-		flags = append(flags, arg)
-		name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		f := fs.Lookup(name)
-		if f == nil || hasValue {
-			continue
-		}
-		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
-			continue
-		}
-		if i+1 == len(args) {
-			return flags
-		}
-		i++
-		flags = append(flags, args[i])
-	}
-	return append(append(flags, "--"), positional...)
+	return executeCommand(c.name, fs, options, detail, out, stderr)
 }

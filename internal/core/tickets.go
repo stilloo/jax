@@ -81,36 +81,22 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte) (string, error) {
 	}
 	graph := make(map[string][]string)
 	owners := make(map[string]string)
-	rows, err := tx.Query("SELECT id,deps,owns,epoch,status FROM ticket")
-	if err != nil {
-		return "", err
-	}
-	for rows.Next() {
-		var id, deps, owns, status string
-		var e int
-		if err := rows.Scan(&id, &deps, &owns, &e, &status); err != nil {
-			rows.Close()
-			return "", err
-		}
+	rows, err := tx.Query("SELECT id,deps,CASE WHEN epoch=? AND status<>'cancelled' THEN owns ELSE '[]' END FROM ticket", epoch)
+	if err := eachRow(rows, err, func() error {
+		var id, deps, owns string
 		var dependencies, items []string
-		if err := json.Unmarshal([]byte(deps), &dependencies); err != nil {
-			rows.Close()
-			return "", err
+		if err := rows.Scan(&id, &deps, &owns); err != nil {
+			return err
 		}
-		if err := json.Unmarshal([]byte(owns), &items); err != nil {
-			rows.Close()
-			return "", err
+		if err := errors.Join(json.Unmarshal([]byte(deps), &dependencies), json.Unmarshal([]byte(owns), &items)); err != nil {
+			return err
 		}
 		graph[id] = dependencies
-		if e == epoch && status != "cancelled" {
-			for _, item := range items {
-				owners[item] = id
-			}
+		for _, item := range items {
+			owners[item] = id
 		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+		return nil
+	}); err != nil {
 		return "", err
 	}
 	known := make(map[string]bool)
@@ -244,30 +230,16 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	if err := f.EnsureAgents(tx); err != nil {
 		return "", err
 	}
-	worker := false
-	found := false
-	for _, a := range f.Config.Agents {
-		if a.Name == target {
-			found = true
-			worker = a.Role == "worker"
-		}
-	}
+	a, found := f.Config.Agent(target)
 	if !found {
 		return "", store.NotFound{What: target}
 	}
-	if !worker {
+	if a.Role != "worker" {
 		return "", store.Rejected{Reason: "agent is not a worker"}
 	}
-	var desired string
-	var stopped sql.NullString
-	var busy int
-	if err := tx.QueryRow("SELECT desired,stop_for FROM agent WHERE name=?", target).Scan(&desired, &stopped); err != nil {
+	if ok, err := available(tx, target, true); err != nil {
 		return "", err
-	}
-	if err := tx.QueryRow("SELECT count(*) FROM ticket WHERE owner=? AND status IN ('assigned','in_progress')", target).Scan(&busy); err != nil {
-		return "", err
-	}
-	if desired != "running" || stopped.String != "" || busy > 0 {
+	} else if !ok {
 		return "", store.Rejected{Reason: "worker is not available: " + target}
 	}
 	version, _, err := currentSpec(tx)

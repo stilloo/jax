@@ -185,3 +185,26 @@ func TestSpecCLIRequestIDPositions(t *testing.T) {
 		t.Fatalf("request logs=%s", got)
 	}
 }
+
+func TestCommandFlagTerminator(t *testing.T) {
+	f := newCLIFixture(t)
+	text := "[S-1] Preserve flag-like arguments\n"
+	if err := os.WriteFile(filepath.Join(f.repo, "--help"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.run(t, "", 0, "spec", "freeze", "--rid", "terminator-freeze", "--", "--help"); out != "applied" {
+		t.Fatalf("flag-like file was not frozen: %s", out)
+	}
+	f.run(t, "", 1, "spec", "freeze", "")
+	db := f.database(t)
+	if got := cliValue(t, db, "SELECT text FROM spec WHERE version=1"); got != text {
+		t.Fatalf("frozen text=%q", got)
+	}
+	if _, err := db.Exec("INSERT INTO item(id,kind,body,spec_version,created_at,created_by) VALUES('N-1','question','ask',1,'now','worker-1')"); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, "", 0, "answer", "--source", "--", "--", "N-1", "--why")
+	if got := cliValue(t, db, "SELECT answer||'/'||answer_source FROM item WHERE id='N-1'"); got != "--why/--" {
+		t.Fatalf("flag value and positional arguments=%q", got)
+	}
+}

@@ -18,22 +18,12 @@ func (f Factory) Export(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-	if err != nil {
-		return err
-	}
 	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		tables = append(tables, name)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+	if err := eachRow(rows, err, func() error {
+		tables = append(tables, "")
+		return rows.Scan(&tables[len(tables)-1])
+	}); err != nil {
 		return err
 	}
 	root := filepath.Join(filepath.Dir(s.Path), "export")
@@ -54,42 +44,24 @@ func (f Factory) Export(ctx context.Context) error {
 	data := map[string][]map[string]any{}
 	quote := func(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 	for _, table := range tables {
-		rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+quote(table)+")")
-		if err != nil {
+		var columns, names []string
+		rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_table_info(?) ORDER BY cid", table)
+		if err := eachRow(rows, err, func() error {
+			columns = append(columns, "")
+			err := rows.Scan(&columns[len(columns)-1])
+			names = append(names, quote(columns[len(columns)-1]))
 			return err
-		}
-		var columns []string
-		for rows.Next() {
-			var cid, notnull, pk int
-			var name, typ string
-			var def any
-			if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
-				rows.Close()
-				return err
-			}
-			columns = append(columns, name)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		}); err != nil {
 			return err
-		}
-		names := make([]string, len(columns))
-		for i, c := range columns {
-			names[i] = quote(c)
 		}
 		rows, err = tx.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+quote(table)+" ORDER BY rowid")
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
+		if err := eachRow(rows, err, func() error {
 			values := make([]any, len(columns))
 			refs := make([]any, len(columns))
 			for i := range refs {
 				refs[i] = &values[i]
 			}
 			if err := rows.Scan(refs...); err != nil {
-				rows.Close()
 				return err
 			}
 			row := map[string]any{}
@@ -97,17 +69,11 @@ func (f Factory) Export(ctx context.Context) error {
 				row[c] = values[i]
 			}
 			data[table] = append(data[table], row)
-			if err := encoder.Encode(struct {
+			return encoder.Encode(struct {
 				Table string         `json:"table"`
 				Row   map[string]any `json:"row"`
-			}{table, row}); err != nil {
-				rows.Close()
-				return err
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+			}{table, row})
+		}); err != nil {
 			return err
 		}
 	}

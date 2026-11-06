@@ -15,13 +15,13 @@ type RequestArgs struct {
 	Options            []string
 }
 
-func (f Factory) Request(tx *store.Tx, op, id string, args RequestArgs) (string, error) {
+func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestArgs) (string, error) {
 	t, err := ReadTicket(tx, id)
 	if err != nil {
 		return "", err
 	}
-	if t.Owner != tx.Actor() || t.Claim != args.Claim {
-		return "", store.Rejected{Reason: "not current owner or claim"}
+	if ok, _ := Allowed(actor, "req "+op, PermissionArgs{Owner: t.Owner, Claim: args.Claim, CurrentClaim: t.Claim}); !ok {
+		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
 	}
 	if op == "start" && t.Status == "in_progress" || op == "done" && t.Status == "done" && t.DonePR.Valid && int(t.DonePR.Int64) == args.PR && t.DoneSHA.Valid && t.DoneSHA.String == args.SHA || op == "reread" && t.SpecRead == args.Version {
 		return "no-op", nil
@@ -49,15 +49,9 @@ func (f Factory) Request(tx *store.Tx, op, id string, args RequestArgs) (string,
 		if t.Status != "assigned" {
 			return "", store.Rejected{Reason: "ticket is not assigned"}
 		}
-		var busy int
-		var stop sql.NullString
-		if err := tx.QueryRow("SELECT count(*) FROM ticket WHERE owner=? AND status='in_progress' AND id<>?", t.Owner, id).Scan(&busy); err != nil {
+		if ok, err := available(tx, t.Owner, false); err != nil {
 			return "", err
-		}
-		if err := tx.QueryRow("SELECT stop_for FROM agent WHERE name=?", t.Owner).Scan(&stop); err != nil {
-			return "", err
-		}
-		if busy > 0 || stop.String != "" {
+		} else if !ok {
 			return "", store.Rejected{Reason: "worker has other work or a pending stop"}
 		}
 		fields = "status='in_progress', started_at=?"
@@ -82,15 +76,11 @@ func (f Factory) Request(tx *store.Tx, op, id string, args RequestArgs) (string,
 		if t.Status != "in_progress" && t.Status != "done" {
 			return "", store.Rejected{Reason: "ticket is not in progress or done"}
 		}
-		var next int
-		if err := tx.QueryRow("SELECT COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1 FROM item").Scan(&next); err != nil {
-			return "", err
-		}
 		body := args.Question
 		for i, option := range args.Options {
 			body += fmt.Sprintf("\n%d. %s", i+1, option)
 		}
-		if _, err := tx.Exec("INSERT INTO item(id,kind,ticket,body,spec_version,urgent,created_at,created_by) VALUES(?,'question',?,?,?,?,?,?)", fmt.Sprintf("N-%d", next), id, body, version, args.Urgent, tx.At(), tx.Actor()); err != nil {
+		if _, err := addItem(tx, "question", id, body, args.Urgent); err != nil {
 			return "", err
 		}
 		fields = "status='needs_user'"

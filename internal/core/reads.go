@@ -68,11 +68,7 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 		}
 	}
 	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,status,COALESCE(owner,''),claim FROM ticket WHERE (?='' OR (owner=? AND status NOT IN ('merged','cancelled'))) ORDER BY id", owner, owner)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
+	if err := eachRow(rows, err, func() error {
 		var id, status, assigned string
 		var claim int
 		if err := rows.Scan(&id, &status, &assigned, &claim); err != nil {
@@ -87,11 +83,10 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 		} else {
 			fmt.Fprintf(out, "%s status=%s owner=%s claim=%d stale=%t by=v%d\n", id, status, assigned, claim, stale, by)
 		}
-	}
-	if err := rows.Err(); err != nil {
+		return err
+	}); err != nil {
 		return err
 	}
-	rows.Close()
 	if name == "whoami" {
 		return f.brief(ctx, out)
 	}
@@ -120,15 +115,12 @@ func (f Factory) brief(ctx context.Context, out io.Writer) error {
 }
 func (f Factory) ticketRecord(ctx context.Context, id string, out io.Writer) error {
 	rows, err := f.Store.DB.QueryContext(ctx, "SELECT * FROM ticket WHERE id=?", id)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	columns, err := rows.Columns()
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
+	found := false
+	err = eachRow(rows, err, func() error {
+		columns, err := rows.Columns()
+		if err != nil {
+			return err
+		}
 		values := make([]any, len(columns))
 		refs := make([]any, len(columns))
 		for i := range refs {
@@ -143,9 +135,10 @@ func (f Factory) ticketRecord(ctx context.Context, id string, out io.Writer) err
 			}
 			fmt.Fprintf(out, "%s: %v\n", name, values[i])
 		}
+		found = true
 		return nil
-	}
-	if err := rows.Err(); err != nil {
+	})
+	if err != nil || found {
 		return err
 	}
 	return store.NotFound{What: id}

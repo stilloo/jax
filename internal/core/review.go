@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -46,27 +46,21 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 		return "", err
 	}
 	rows, err := tx.Query("SELECT claim,round,finding,severity,state,COALESCE(evidence,''),COALESCE(reason,''),touches_spec FROM finding WHERE ticket=? ORDER BY rowid", id)
-	if err != nil {
-		return "", err
-	}
 	latest := map[string]reviewFinding{}
 	prior := map[string]bool{}
 	fixed := map[string]bool{}
 	seen := map[string]bool{}
 	var saved []reviewFinding
 	highest := 0
-	for rows.Next() {
+	if err := eachRow(rows, err, func() error {
 		var c, r int
 		var item reviewFinding
 		if err := rows.Scan(&c, &r, &item.ID, &item.Severity, &item.State, &item.Evidence, &item.Reason, &item.TouchesSpec); err != nil {
-			rows.Close()
-			return "", err
+			return err
 		}
 		latest[item.ID] = item
 		n, _ := strconv.Atoi(strings.TrimPrefix(item.ID, "F-"))
-		if n > highest {
-			highest = n
-		}
+		highest = max(highest, n)
 		if c == claim {
 			if r < round {
 				seen[item.ID] = true
@@ -81,10 +75,8 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 				saved = append(saved, item)
 			}
 		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+		return nil
+	}); err != nil {
 		return "", err
 	}
 	reserved := map[string]bool{}
@@ -168,13 +160,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			return "", err
 		}
 	}
-	same := exists && savedHead == head && savedVersion == version && savedFamilies == stringArray(input.Families) && len(saved) == len(input.Finding)
-	for i := range saved {
-		if i >= len(input.Finding) || saved[i] != input.Finding[i] {
-			same = false
-		}
-	}
-	if same {
+	if exists && savedHead == head && savedVersion == version && savedFamilies == stringArray(input.Families) && slices.Equal(saved, input.Finding) {
 		return "no-op", nil
 	}
 	if t.Status != "done" {
@@ -241,11 +227,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 		if err := tx.CAS(id, t.Rev, "status='blocked', updated_at=?", tx.At()); err != nil {
 			return "", err
 		}
-		current, _, err := currentSpec(tx)
-		if err != nil {
-			return "", err
-		}
-		if _, err := tx.Exec("INSERT INTO item(id,kind,ticket,body,spec_version,created_at,created_by) SELECT 'N-'||(COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1),'stalled',?,?,?,?,? FROM item", id, fmt.Sprintf("review of %s stalled at round %d", id, round), current, tx.At(), tx.Actor()); err != nil {
+		if _, err := addItem(tx, "stalled", id, fmt.Sprintf("review of %s stalled at round %d", id, round), false); err != nil {
 			return "", err
 		}
 		if t.Owner != "" {
@@ -259,20 +241,9 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			if err := tx.QueryRow("SELECT last_hook_cwd FROM agent WHERE name=?", t.Owner).Scan(&hook); err != nil {
 				return "", err
 			}
-			root := f.Worktree(id, claim)
-			if hook.Valid && hook.String != "" {
-				cwd := hook.String
-				if real, err := filepath.EvalSymlinks(cwd); err == nil {
-					cwd = real
-				}
-				if real, err := filepath.EvalSymlinks(root); err == nil {
-					root = real
-				}
-				rel, err := filepath.Rel(root, cwd)
-				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-					if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", fmt.Sprintf("%s/c%d:stall", id, claim), t.Owner); err != nil {
-						return "", err
-					}
+			if hook.Valid && hook.String != "" && store.RelativeWithin(f.Worktree(id, claim), hook.String) != "" {
+				if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", fmt.Sprintf("%s/c%d:stall", id, claim), t.Owner); err != nil {
+					return "", err
 				}
 			}
 		}

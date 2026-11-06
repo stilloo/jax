@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -97,27 +96,16 @@ func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string) 
 		return "", store.NotFound{What: "spec"}
 	}
 	for _, ticket := range tickets {
-		var status string
-		if err := tx.QueryRow("SELECT status FROM ticket WHERE id=?", ticket).Scan(&status); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				err = store.NotFound{What: ticket}
-			}
+		if t, err := ReadTicket(tx, ticket); err != nil {
 			return "", err
-		}
-		if status == "merged" || status == "cancelled" {
-			return "", store.Rejected{Reason: ticket + " is " + status}
+		} else if t.Status == "merged" || t.Status == "cancelled" {
+			return "", store.Rejected{Reason: ticket + " is " + t.Status}
 		}
 	}
 	if _, err := applySpecPatch(tx.Context(), text, patch); err != nil {
 		return "", err
 	}
-	var next int
-	if err := tx.QueryRow("SELECT COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1 FROM item").Scan(&next); err != nil {
-		return "", err
-	}
-	id = fmt.Sprintf("N-%d", next)
-	_, err = tx.Exec("INSERT INTO item(id,kind,body,spec_version,created_at,created_by) VALUES(?,'proposal',?,?,?,?)", id, body, version, tx.At(), tx.Actor())
-	return id, err
+	return addItem(tx, "proposal", "", body, false)
 }
 
 // parseProposal is the single reader of the proposal body's stored format.
@@ -156,25 +144,20 @@ func (s Spec) Accept(tx *store.Tx, id string) (string, error) {
 		return "", err
 	}
 	for _, ticket := range tickets {
-		var status string
-		var owner sql.NullString
-		var rev int
-		if err := tx.QueryRow("SELECT status,owner,rev FROM ticket WHERE id=?", ticket).Scan(&status, &owner, &rev); err != nil {
+		t, err := ReadTicket(tx, ticket)
+		if err != nil {
 			return "", err
 		}
-		if status == "merged" || status == "cancelled" {
+		if t.Status == "merged" || t.Status == "cancelled" {
 			continue
 		}
-		if status == "done" || status == "needs_user" || status == "blocked" {
-			if status == "done" {
-				status = "assigned"
-			}
-			if err := tx.CAS(ticket, rev, "status=?, done_pr=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", status, tx.At()); err != nil {
+		if status := map[string]string{"done": "assigned", "needs_user": "needs_user", "blocked": "blocked"}[t.Status]; status != "" {
+			if err := tx.CAS(ticket, t.Rev, "status=?, done_pr=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", status, tx.At()); err != nil {
 				return "", err
 			}
 		}
-		if owner.Valid && owner.String != "" {
-			if err := tx.Outbox(owner.String, fmt.Sprintf("spec v%d, reread", version+1), ""); err != nil {
+		if t.Owner != "" {
+			if err := tx.Outbox(t.Owner, fmt.Sprintf("spec v%d, reread", version+1), ""); err != nil {
 				return "", err
 			}
 		}
@@ -203,46 +186,24 @@ func (s Spec) save(tx *store.Tx, version int, text string, affects []string) err
 		return err
 	}
 	reserved := reservedLine.FindAllString(text, -1)
-	if reserved == nil {
-		reserved = []string{}
-	}
-	reservedJSON, _ := json.Marshal(reserved)
-	affectsJSON, _ := json.Marshal(affects)
-	if _, err := tx.Exec("INSERT INTO spec(version,text,basis_commit,affects,reserved,created_at,actor) VALUES(?,?,?,?,?,?,?)", version, text, strings.TrimSpace(string(basis)), string(affectsJSON), string(reservedJSON), tx.At(), tx.Actor()); err != nil {
+	if _, err := tx.Exec("INSERT INTO spec(version,text,basis_commit,affects,reserved,created_at,actor) VALUES(?,?,?,?,?,?,?)", version, text, strings.TrimSpace(string(basis)), stringArray(affects), stringArray(reserved), tx.At(), tx.Actor()); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(s.Dir, ".spec-*")
+	// Store write transactions serialize publication through the fixed temporary path.
+	path := filepath.Join(s.Dir, fmt.Sprintf("v%d.md", version))
+	file, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer os.Remove(path + ".tmp")
 	_, err = file.WriteString(text)
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
+	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(file.Name(), filepath.Join(s.Dir, fmt.Sprintf("v%d.md", version))); err != nil {
-		return err
-	}
-	dir, err := os.Open(s.Dir)
-	if err != nil {
-		return err
-	}
-	err = dir.Sync()
-	closeErr = dir.Close()
-	if err != nil {
-		return err
-	}
-	return closeErr
+	return os.Rename(path+".tmp", path)
 }
 
 func patchError(err error) error {

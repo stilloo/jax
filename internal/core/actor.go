@@ -20,20 +20,12 @@ func ResolveActor(ctx context.Context, s *store.Store, cwd, env string, config C
 		return Actor{}, err
 	}
 	actor := func(name string) (Actor, bool) {
-		for _, agent := range config.Agents {
-			if agent.Name == name {
-				return Actor{name, agent.Role}, true
-			}
-		}
-		return Actor{name, ""}, false
+		a, ok := config.Agent(name)
+		return Actor{a.Name, a.Role}, ok
 	}
 	below := func(root string) string {
-		root, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			return ""
-		}
-		rel, err := filepath.Rel(root, cwd)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		rel := store.RelativeWithin(root, cwd)
+		if rel == "" || rel == "." {
 			return ""
 		}
 		return strings.Split(rel, string(filepath.Separator))[0]
@@ -72,9 +64,9 @@ func ResolveActor(ctx context.Context, s *store.Store, cwd, env string, config C
 }
 
 type PermissionArgs struct {
-	Owner, TicketStatus, ItemKind, Source, Rule                      string
-	Claim, CurrentClaim                                              int
-	Clarification, ReviewNeedsHuman, HumanWaiverOnly, FirstUp, Timer bool
+	Owner, TicketStatus, ItemKind, Source string
+	Claim, CurrentClaim                   int
+	ReviewNeedsHuman, HumanWaiverOnly     bool
 }
 type permission struct {
 	roles          string
@@ -82,13 +74,10 @@ type permission struct {
 }
 
 var permissions = map[string]permission{
-	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human dispatcher", false},
+	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human", false},
 	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher", true}, "assign": {"human dispatcher pass", true},
 	"req start": {"agent", false}, "req done": {"agent", false}, "req needs-user": {"agent", false}, "req reread": {"agent", false},
-	"answer": {"human dispatcher", false}, "review": {"human dispatcher", true}, "pass": {"human timer pass", true},
-	"stop": {"human", false}, "start": {"human", true}, "up": {"human", true}, "down": {"human", true},
-	"needs-you": {"human dispatcher agent timer pass", false}, "list": {"human dispatcher agent timer pass", false},
-	"whoami": {"human dispatcher agent timer pass", false}, "ready": {"human dispatcher agent timer pass", false},
+	"answer": {"human dispatcher", false}, "review": {"human dispatcher", true}, "pass": {"human timer", true},
 }
 
 func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bool) {
@@ -101,8 +90,6 @@ func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bo
 		return false, false
 	}
 	switch {
-	case command == "spec accept" && actor.Role == "dispatcher":
-		ok = args.Clarification
 	case command == "assign" && actor.Role == "pass":
 		ok = args.TicketStatus == "open"
 	case strings.HasPrefix(command, "req "):
@@ -110,18 +97,13 @@ func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bo
 	case command == "answer":
 		ok = args.ItemKind != "proposal" && (args.ItemKind != "clarified" || actor.Role == "human")
 		if args.ItemKind == "question" && actor.Role == "dispatcher" {
-			ok = args.Source != "" || args.Rule != ""
+			ok = args.Source != ""
 		}
 	case command == "review" && actor.Role == "dispatcher":
 		ok = !args.ReviewNeedsHuman && !args.HumanWaiverOnly
-	case command == "pass" && actor.Role == "pass":
-		ok = args.Timer
 	default:
 		ok = true
 	}
 	violation = ok && actor.Role == "human" && p.humanViolation
-	if command == "review" && args.HumanWaiverOnly || command == "up" && args.FirstUp {
-		violation = false
-	}
-	return ok, violation
+	return ok, violation && !(command == "review" && args.HumanWaiverOnly)
 }

@@ -36,27 +36,8 @@ type DoorbellReq struct {
 	Text   string `json:"text"`
 }
 
-type CaptureReq struct {
-	Handle string `json:"handle"`
-	Lines  int    `json:"lines"`
-}
-
-type CaptureResp struct {
-	Text string `json:"text"`
-}
-
 type StopReq struct {
 	Handle string `json:"handle"`
-}
-
-type WaitReq struct {
-	Handle   string `json:"handle"`
-	TimeoutS int    `json:"timeout_s"`
-}
-
-type WaitResp struct {
-	Exited bool `json:"exited"`
-	Code   int  `json:"code"`
 }
 
 type StatusReq struct {

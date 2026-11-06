@@ -161,7 +161,7 @@ func TestReviewPermissions(t *testing.T) {
 	}
 }
 func TestReviewStallEffects(t *testing.T) {
-	for _, where := range []string{"none", "inside", "elsewhere", "sibling", "alias", "parent"} {
+	for _, where := range []string{"none", "inside", "elsewhere", "sibling", "alias", "parent", "root"} {
 		t.Run(where, func(t *testing.T) {
 			f := completedFactory(t)
 			path := f.Worktree("T-1", 1)
@@ -172,6 +172,8 @@ func TestReviewStallEffects(t *testing.T) {
 			switch where {
 			case "inside":
 				cwd = filepath.Join(path, "src")
+			case "root":
+				cwd = path
 			case "elsewhere":
 				cwd = t.TempDir()
 			case "parent":
@@ -205,7 +207,7 @@ func TestReviewStallEffects(t *testing.T) {
 				t.Fatalf("stall outbox=%s", got)
 			}
 			want := "NULL"
-			if where == "inside" || where == "alias" {
+			if where == "inside" || where == "alias" || where == "root" {
 				want = "T-1/c1:stall"
 			}
 			if got := specValue(t, f.Store.DB, "SELECT COALESCE(stop_for,'NULL') FROM agent WHERE name='worker-1'"); got != want {

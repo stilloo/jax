@@ -56,7 +56,7 @@ func assignTicket(t *testing.T, f Factory, id, agent string) store.Result {
 }
 func request(t *testing.T, f Factory, op string, args RequestArgs, want int) store.Result {
 	t.Helper()
-	return ticketWrite(t, f, "worker-1", "req "+op, func(tx *store.Tx) (string, error) { return f.Request(tx, op, "T-1", args) }, want)
+	return ticketWrite(t, f, "worker-1", "req "+op, func(tx *store.Tx) (string, error) { return f.Request(tx, Actor{"worker-1", "worker"}, op, "T-1", args) }, want)
 }
 func assignedFixture(t *testing.T) Factory {
 	t.Helper()

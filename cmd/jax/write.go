@@ -15,20 +15,21 @@ import (
 )
 
 func executeCommand(name string, flags *flag.FlagSet, options []string, detail string, out, stderr io.Writer) int {
-	cwd, err := os.Getwd()
-	if err != nil {
+	fail := func(err error) int {
 		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fail(err)
 	}
 	config, err := core.LoadConfig()
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return store.ExitCode(err)
+		return fail(err)
 	}
 	s, err := store.Open(cwd)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return store.ExitCode(err)
+		return fail(err)
 	}
 	defer s.Close()
 	s.Clock = config.Clock()
@@ -36,11 +37,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	factory := core.Factory{Store: s, Config: config}
 	actor, err := core.ResolveActor(ctx, s, cwd, os.Getenv("JAX_AGENT"), config)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return store.ExitCode(err)
+		return fail(err)
 	}
 	if name == "pass" {
-		allowed, violation := core.Allowed(actor, "pass", core.PermissionArgs{Timer: actor.Name == "timer"})
+		allowed, violation := core.Allowed(actor, "pass", core.PermissionArgs{})
 		request := store.Request{Actor: actor.Name, Command: "pass", Detail: detail}
 		if !allowed {
 			request.RID = flags.Lookup("rid").Value.String()
@@ -54,8 +54,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		}
 		if violation {
 			if err := s.Bookkeep(ctx, request, func(tx *store.Tx) error { return tx.Violation("human command") }); err != nil {
-				fmt.Fprintln(stderr, err)
-				return store.ExitCode(err)
+				return fail(err)
 			}
 		}
 		err := factory.Pass(ctx, flags.Lookup("rid").Value.String(), out)
@@ -68,8 +67,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		number, _ := strconv.Atoi(flags.Arg(0))
 		code, err := factory.Ready(ctx, actor, number, out, stderr)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return store.ExitCode(err)
+			return fail(err)
 		}
 		return code
 	}
@@ -100,18 +98,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		base.Err = err
 	}
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
-		permission := core.PermissionArgs{}
-		if isReq {
-			t, err := core.ReadTicket(tx, flags.Arg(0))
-			if err != nil {
-				return "", err
-			}
-			permission = core.PermissionArgs{Owner: t.Owner, CurrentClaim: t.Claim, Claim: claim}
-		}
-		// Answer and review check state-dependent permissions inside their rules.
+		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false
-		if name != "answer" && name != "review" {
-			allowed, violation = core.Allowed(actor, name, permission)
+		if name != "answer" && name != "review" && !isReq {
+			allowed, violation = core.Allowed(actor, name, core.PermissionArgs{})
 		}
 		if !allowed {
 			return "", store.Rejected{Reason: "not allowed for " + actor.Name}
@@ -121,35 +111,25 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 				return "", err
 			}
 		}
+		var data []byte
+		if path, read := map[string]string{"spec freeze": flags.Arg(0), "ticket add": flags.Arg(0), "spec propose": values["patch"], "review": values["file"]}[name]; read {
+			if data, err = os.ReadFile(path); err != nil {
+				return "", err
+			}
+		}
 		spec := core.Spec{GitDir: s.RepoPath, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
 		switch name {
 		case "spec freeze":
-			data, err := os.ReadFile(flags.Arg(0))
-			if err != nil {
-				return "", err
-			}
 			return spec.Freeze(tx, string(data))
 		case "spec propose":
-			data, err := os.ReadFile(values["patch"])
-			if err != nil {
-				return "", err
-			}
 			return spec.Propose(tx, flags.Arg(0), strings.Split(values["tickets"], ","), string(data))
 		case "spec accept":
 			return spec.Accept(tx, flags.Arg(0))
 		case "spec reject":
 			return spec.Reject(tx, flags.Arg(0), flags.Arg(1))
 		case "ticket add":
-			data, err := os.ReadFile(flags.Arg(0))
-			if err != nil {
-				return "", err
-			}
 			return factory.AddTickets(tx, data)
 		case "review":
-			data, err := os.ReadFile(values["file"])
-			if err != nil {
-				return "", err
-			}
 			version, _ := strconv.Atoi(values["spec-version"])
 			round, _ := strconv.Atoi(values["round"])
 			return factory.Review(tx, actor, flags.Arg(0), claim, version, round, values["head"], data)
@@ -158,12 +138,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		case "assign":
 			return factory.Assign(tx, flags.Arg(0), flags.Arg(1), base)
 		default:
-			return factory.Request(tx, strings.TrimPrefix(name, "req "), flags.Arg(0), args)
+			return factory.Request(tx, actor, strings.TrimPrefix(name, "req "), flags.Arg(0), args)
 		}
 	})
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return store.ExitCode(err)
+		return fail(err)
 	}
 	if result.Replayed {
 		fmt.Fprint(out, "already applied: ")
@@ -172,8 +151,5 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	for _, warning := range factory.AfterCommit(ctx, request, result.Effects) {
 		fmt.Fprintln(stderr, "warning:", strings.Join(strings.Fields(warning.Error()), " "))
 	}
-	if result.Code == ExitRejected {
-		return store.ExitCode(store.Rejected{Reason: strings.TrimPrefix(result.Result, "rejected:")})
-	}
-	return store.ExitCode(nil)
+	return result.Code
 }
