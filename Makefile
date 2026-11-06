@@ -2,6 +2,7 @@
 
 build:
 	go build -o bin/jax ./cmd/jax
+	go build -o bin/jax-runtime-fake ./cmd/jax-runtime-fake
 
 test:
 	go vet ./...

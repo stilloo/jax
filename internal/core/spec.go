@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/stilloo/jax/internal/store"
 )
@@ -199,7 +198,7 @@ func (s Spec) Reject(tx *store.Tx, id, reason string) (string, error) {
 	return "applied", tx.Taste(id, why, "rejected", reason)
 }
 func (s Spec) save(tx *store.Tx, version int, text string, affects []string) error {
-	basis, err := specGit(tx.Context(), s.RepoDir, "", nil, "rev-parse", "HEAD")
+	basis, err := gitOutput(tx.Context(), s.RepoDir, "", nil, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
@@ -245,21 +244,6 @@ func (s Spec) save(tx *store.Tx, version int, text string, affects []string) err
 	}
 	return closeErr
 }
-func specGit(ctx context.Context, dir, input string, env []string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = env
-	cmd.Stdin = strings.NewReader(input)
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
-	}
-	return out, nil
-}
 
 func patchError(err error) error {
 	var exit *exec.ExitError
@@ -279,10 +263,10 @@ func applySpecPatch(ctx context.Context, text, patch string) (string, error) {
 	if !strings.HasSuffix(patch, "\n") {
 		patch += "\n"
 	}
-	if _, err := specGit(ctx, dir, "", env, "init", "-q"); err != nil {
+	if _, err := gitOutput(ctx, dir, "", env, "init", "-q"); err != nil {
 		return "", err
 	}
-	stats, err := specGit(ctx, dir, patch, env, "apply", "--numstat", "-z", "-")
+	stats, err := gitOutput(ctx, dir, patch, env, "apply", "--numstat", "-z", "-")
 	if err != nil {
 		return "", patchError(err)
 	}
@@ -307,7 +291,7 @@ func applySpecPatch(ctx context.Context, text, patch string) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600); err != nil {
 		return "", err
 	}
-	if _, err := specGit(ctx, dir, strings.Join(lines, "\n"), env, "apply", "--whitespace=nowarn", "-"); err != nil {
+	if _, err := gitOutput(ctx, dir, strings.Join(lines, "\n"), env, "apply", "--whitespace=nowarn", "-"); err != nil {
 		return "", patchError(err)
 	}
 	result, err := os.ReadFile(filepath.Join(dir, "spec.md"))

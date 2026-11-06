@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stilloo/jax/internal/core"
 	"github.com/stilloo/jax/internal/store"
@@ -47,9 +49,15 @@ func newCLIFixture(t *testing.T) cliFixture {
 	return f
 }
 func (f cliFixture) run(t *testing.T, actor string, code int, args ...string) string {
+	return f.runAt(t, f.repo, actor, code, args...)
+}
+func (f cliFixture) runAt(t *testing.T, cwd, actor string, code int, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(f.binary, args...)
-	cmd.Dir = f.repo
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.binary, args...)
+	cmd.WaitDelay = time.Second
+	cmd.Dir = cwd
 	cmd.Env = append(append([]string{}, f.env...), "JAX_AGENT="+actor)
 	out, err := cmd.CombinedOutput()
 	got := 0
@@ -188,18 +196,18 @@ func TestWriteCommandViolation(t *testing.T) {
 	t.Setenv("JAX_AGENT", "")
 	var out, stderr bytes.Buffer
 	factsRead := false
-	code := writeCommand(f.repo, store.Request{Actor: "spoof", Command: "assign", Ticket: "T-9", Claim: 2, RID: "violation-request", Detail: "test"}, func(tx *store.Tx) (core.PermissionArgs, error) {
+	code := writeCommand(f.repo, writeAction{Request: store.Request{Actor: "spoof", Command: "assign", Ticket: "T-9", Claim: 2, RID: "violation-request", Detail: "test"}, Facts: func(tx *store.Tx) (core.PermissionArgs, error) {
 		var version int
 		err := tx.QueryRow("SELECT value FROM kv WHERE key='schema_version'").Scan(&version)
 		factsRead = err == nil && version == 1
 		return core.PermissionArgs{}, err
-	}, func(tx *store.Tx, _ *store.Store) (string, error) {
+	}, Rule: func(tx *store.Tx, _ *store.Store, _ core.Config) (string, error) {
 		if !factsRead {
 			t.Fatal("rule ran before permission facts were read")
 		}
 		_, err := tx.Exec("INSERT INTO kv(key,value) VALUES('rule','applied')")
 		return "applied", err
-	}, &out, &stderr)
+	}}, &out, &stderr)
 	if code != 0 || out.String() != "applied\n" || stderr.Len() != 0 {
 		t.Fatalf("write code=%d out=%q stderr=%q", code, &out, &stderr)
 	}

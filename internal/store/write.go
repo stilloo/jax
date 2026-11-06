@@ -19,6 +19,7 @@ type Request struct {
 type Effect struct {
 	Kind, Ticket string
 	OutboxID     int64
+	Claim        int
 }
 type Result struct {
 	Result   string
@@ -60,15 +61,10 @@ func (s *Store) Write(ctx context.Context, req Request, fn func(*Tx) (string, er
 			return result, err
 		}
 	}
-	c := s.Clock
-	if c == nil {
-		c = clock.Real{}
-	}
-	now, err := c.Now()
+	tx, err := s.newTx(ctx, conn, req)
 	if err != nil {
 		return result, err
 	}
-	tx := &Tx{conn: conn, ctx: ctx, request: req, at: now.UTC().Format(time.RFC3339)}
 	if _, err = conn.ExecContext(ctx, "SAVEPOINT rule"); err != nil {
 		return result, err
 	}
@@ -151,3 +147,38 @@ func (tx *Tx) CAS(ticket string, rev int, assignments string, args ...any) error
 func (tx *Tx) At() string               { return tx.at }
 func (tx *Tx) Actor() string            { return tx.request.Actor }
 func (tx *Tx) Context() context.Context { return tx.ctx }
+
+func (s *Store) newTx(ctx context.Context, conn *sql.Conn, req Request) (*Tx, error) {
+	c := s.Clock
+	if c == nil {
+		c = clock.Real{}
+	}
+	now, err := c.Now()
+	if err != nil {
+		return nil, err
+	}
+	return &Tx{conn: conn, ctx: ctx, request: req, at: now.UTC().Format(time.RFC3339)}, nil
+}
+
+// Bookkeep serializes side-effect metadata without adding a request log row.
+func (s *Store) Bookkeep(ctx context.Context, req Request, fn func(*Tx) error) (err error) {
+	defer func() { err = databaseError(err) }()
+	conn, err := s.DB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	tx, err := s.newTx(ctx, conn, req)
+	if err != nil {
+		return err
+	}
+	if err = fn(tx); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}

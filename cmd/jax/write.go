@@ -13,7 +13,14 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
-func writeCommand(cwd string, request store.Request, facts func(*store.Tx) (core.PermissionArgs, error), rule func(*store.Tx, *store.Store) (string, error), out, stderr io.Writer) int {
+type writeAction struct {
+	Request store.Request
+	Prepare func(context.Context, *store.Store, core.Config, core.Actor) error
+	Facts   func(*store.Tx) (core.PermissionArgs, error)
+	Rule    func(*store.Tx, *store.Store, core.Config) (string, error)
+}
+
+func writeCommand(cwd string, action writeAction, out, stderr io.Writer) int {
 	config, err := core.LoadConfig()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -32,12 +39,28 @@ func writeCommand(cwd string, request store.Request, facts func(*store.Tx) (core
 		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
 	}
+	request := action.Request
 	request.Actor = actor.Name
+	if action.Prepare != nil {
+		replay := false
+		if request.RID != "" {
+			if err := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM log WHERE rid=?)", request.RID).Scan(&replay); err != nil {
+				fmt.Fprintln(stderr, err)
+				return store.ExitCode(err)
+			}
+		}
+		if !replay {
+			if err := action.Prepare(ctx, s, config, actor); err != nil {
+				fmt.Fprintln(stderr, err)
+				return store.ExitCode(err)
+			}
+		}
+	}
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
 		permission := core.PermissionArgs{}
-		if facts != nil {
+		if action.Facts != nil {
 			var err error
-			permission, err = facts(tx)
+			permission, err = action.Facts(tx)
 			if err != nil {
 				return "", err
 			}
@@ -51,7 +74,7 @@ func writeCommand(cwd string, request store.Request, facts func(*store.Tx) (core
 				return "", err
 			}
 		}
-		return rule(tx, s)
+		return action.Rule(tx, s, config)
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -61,6 +84,10 @@ func writeCommand(cwd string, request store.Request, facts func(*store.Tx) (core
 		fmt.Fprint(out, "already applied: ")
 	}
 	fmt.Fprintln(out, result.Result)
+	factory := core.Factory{Store: s, Config: config, RepoDir: cwd}
+	for _, warning := range factory.AfterCommit(ctx, request, result.Effects) {
+		fmt.Fprintln(stderr, "warning:", strings.Join(strings.Fields(warning.Error()), " "))
+	}
 	if result.Code == ExitRejected {
 		return store.ExitCode(store.Rejected{Reason: strings.TrimPrefix(result.Result, "rejected:")})
 	}
@@ -72,7 +99,7 @@ func executeSpec(name string, flags *flag.FlagSet, detail string, out, stderr io
 		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
 	}
-	return writeCommand(cwd, store.Request{Command: name, RID: flags.Lookup("rid").Value.String(), Detail: detail}, nil, func(tx *store.Tx, s *store.Store) (string, error) {
+	return writeCommand(cwd, writeAction{Request: store.Request{Command: name, RID: flags.Lookup("rid").Value.String(), Detail: detail}, Rule: func(tx *store.Tx, s *store.Store, _ core.Config) (string, error) {
 		spec := core.Spec{RepoDir: cwd, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
 		switch name {
 		case "spec freeze":
@@ -92,5 +119,5 @@ func executeSpec(name string, flags *flag.FlagSet, detail string, out, stderr io
 		default:
 			return spec.Reject(tx, flags.Arg(0), flags.Arg(1))
 		}
-	}, out, stderr)
+	}}, out, stderr)
 }

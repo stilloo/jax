@@ -173,3 +173,35 @@ func TestTxHasNoConnectionMethods(t *testing.T) {
 		}
 	}
 }
+
+func TestBookkeepRollbackAndNoRequestLog(t *testing.T) {
+	s, _ := fixture(t)
+	ctx := context.Background()
+	req := Request{Actor: "pass", Command: "delivery"}
+	err := s.Bookkeep(ctx, req, func(tx *Tx) error {
+		if _, err := tx.Exec("INSERT INTO kv(key,value) VALUES('temporary','discard')"); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE kv SET value=NULL WHERE key='schema_version'")
+		return err
+	})
+	var sqliteErr interface{ Code() int }
+	if !errors.As(err, &sqliteErr) || sqliteErr.Code() != 1299 {
+		t.Fatalf("expected SQLITE_CONSTRAINT_NOTNULL: %v", err)
+	}
+	if got := scalar(t, s.DB, "SELECT count(*) FROM kv WHERE key='temporary'"); got != "0" {
+		t.Fatal("bookkeeping error committed partial changes")
+	}
+	if got := scalar(t, s.DB, "SELECT count(*) FROM log"); got != "0" {
+		t.Fatal("bookkeeping error added a log")
+	}
+	if err := s.Bookkeep(ctx, req, func(tx *Tx) error { return tx.Log("side_effect", "ok", "delivered") }); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar(t, s.DB, "SELECT count(*) FROM log WHERE kind='side_effect' AND result='ok' AND actor='pass'"); got != "1" {
+		t.Fatal("missing bookkeeping log")
+	}
+	if got := scalar(t, s.DB, "SELECT count(*) FROM log WHERE kind='request'"); got != "0" {
+		t.Fatal("bookkeeping created a request log")
+	}
+}

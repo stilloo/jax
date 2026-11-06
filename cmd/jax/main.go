@@ -155,6 +155,9 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	if strings.HasPrefix(c.name, "spec ") {
 		return executeSpec(c.name, fs, strings.Join(args, " "), out, stderr)
 	}
+	if c.name == "ticket add" || c.name == "assign" || strings.HasPrefix(c.name, "req ") {
+		return executeFactory(c.name, fs, options, strings.Join(args, " "), out, stderr)
+	}
 	fmt.Fprintf(stderr, "not implemented: %s\n", c.name)
 	return ExitUsage
 }
