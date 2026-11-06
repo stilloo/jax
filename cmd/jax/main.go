@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -40,7 +41,7 @@ var commands = []command{
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source", "", "", true},
 	{"review", "<ticket> --claim n --spec-version v --head S --round r --file F", 1, 1, "head,file", "claim,spec-version,round", "", true},
-	{"ready", "<pr>", 1, 1, "", "", "", true},
+	{"ready", "<pr>", 1, 1, "", "", "", false},
 	{"whoami", "", 0, 0, "", "", "", false},
 	{"list", "[<ticket>]", 0, 1, "", "", "", false},
 }
@@ -152,7 +153,15 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		fs.Usage()
 		return ExitUsage
 	}
-	if strings.HasPrefix(c.name, "spec ") || strings.HasPrefix(c.name, "req ") || c.name == "assign" || c.name == "ticket add" || c.name == "answer" || c.name == "pass" || !c.write {
+	if c.name == "ready" {
+		if _, err := strconv.Atoi(fs.Arg(0)); err != nil {
+			fmt.Fprintln(stderr, "invalid PR:", err)
+			fs.SetOutput(stderr)
+			fs.Usage()
+			return ExitUsage
+		}
+	}
+	if strings.HasPrefix(c.name, "spec ") || strings.HasPrefix(c.name, "req ") || c.name == "assign" || c.name == "ticket add" || c.name == "answer" || c.name == "pass" || c.name == "review" || !c.write {
 		return executeCommand(c.name, fs, options, strings.Join(args, " "), out, stderr)
 	}
 	fmt.Fprintf(stderr, "not implemented: %s\n", c.name)

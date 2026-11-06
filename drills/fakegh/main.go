@@ -55,7 +55,24 @@ func run(args []string) error {
 				return fmt.Errorf("head: %w: %s", err, out)
 			}
 			pr["headRefOid"] = strings.TrimSpace(string(out))
-			pr["statusCheckRollup"] = []any{map[string]any{"status": "COMPLETED", "conclusion": pr["checks"]}}
+			if _, ok := pr["statusCheckRollup"]; !ok {
+				pr["statusCheckRollup"] = []any{map[string]any{"status": "COMPLETED", "conclusion": pr["checks"]}}
+			}
+			if sequence, ok := pr["mergeable_sequence"].([]any); ok && len(sequence) > 0 {
+				pr["mergeable"] = sequence[0]
+				pr["mergeable_sequence"] = sequence[1:]
+				state[args[2]], err = json.Marshal(pr)
+				if err != nil {
+					return err
+				}
+				saved, err := json.Marshal(state)
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(path, saved, 0600); err != nil {
+					return err
+				}
+			}
 			return json.NewEncoder(os.Stdout).Encode(pr)
 		case "edit":
 			if len(args) != 5 || args[3] != "--body" {

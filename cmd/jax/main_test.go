@@ -30,21 +30,6 @@ var commandCases = []struct {
 	{"list", []string{"list", "T-1"}, nil},
 }
 
-func TestUnimplementedCommandsRecognized(t *testing.T) {
-	for _, tc := range commandCases {
-		if strings.HasPrefix(tc.name, "spec ") || strings.HasPrefix(tc.name, "req ") || tc.name == "assign" || tc.name == "ticket add" || tc.name == "answer" || tc.name == "pass" || tc.name == "needs-you" || tc.name == "whoami" || tc.name == "list" {
-			continue
-		}
-		t.Run(tc.name, func(t *testing.T) {
-			var out, stderr bytes.Buffer
-			code := run(tc.args, &out, &stderr)
-			if code != ExitUsage || stderr.String() != "not implemented: "+tc.name+"\n" {
-				t.Fatalf("code=%d stdout=%q stderr=%q", code, &out, &stderr)
-			}
-		})
-	}
-}
-
 func TestHelp(t *testing.T) {
 	var out, stderr bytes.Buffer
 	if code := run([]string{"--help"}, &out, &stderr); code != ExitApplied {
@@ -71,7 +56,7 @@ func TestHelp(t *testing.T) {
 
 func TestWrongUsage(t *testing.T) {
 	cases := [][]string{
-		nil, {"unknown"}, {"spec"}, {"req", "blocked"}, {"whoami", "extra"},
+		nil, {"unknown"}, {"ready", "17", "--rid", "x"}, {"--rid", "x", "ready", "17"}, {"ready", "bad"}, {"spec"}, {"req", "blocked"}, {"whoami", "extra"},
 		{"list", "T-1", "T-2"}, {"pass", "--unknown"}, {"assign", "T-1"},
 		{"spec", "propose", "--patch", "p", "reason"},
 		{"req", "start", "T-1"}, {"req", "start", "T-1", "--claim", "bad"},

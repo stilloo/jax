@@ -64,6 +64,15 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		}
 		return store.ExitCode(err)
 	}
+	if name == "ready" {
+		number, _ := strconv.Atoi(flags.Arg(0))
+		code, err := factory.Ready(ctx, actor, number, out, stderr)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return store.ExitCode(err)
+		}
+		return code
+	}
 	if name == "needs-you" || name == "list" || name == "whoami" {
 		err := factory.Read(ctx, actor, name, flags.Arg(0), name == "needs-you" && flags.Lookup("json").Value.String() == "true", out)
 		if err != nil {
@@ -79,10 +88,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	args := core.RequestArgs{Claim: claim, PR: pr, Version: version, SHA: values["sha"], Question: flags.Arg(1), Urgent: values["urgent"] == "true", Options: options}
 	request := store.Request{Actor: actor.Name, Command: name, RID: values["rid"], Detail: detail}
 	isReq := strings.HasPrefix(name, "req ")
-	if name == "assign" || isReq {
+	if name == "assign" || isReq || name == "review" {
 		request.Ticket = flags.Arg(0)
 	}
-	if isReq {
+	if isReq || name == "review" {
 		request.Claim = claim
 	}
 	var base core.AssignmentBase
@@ -99,9 +108,9 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			}
 			permission = core.PermissionArgs{Owner: t.Owner, CurrentClaim: t.Claim, Claim: claim}
 		}
-		// Answer checks item-dependent permissions inside its rule.
+		// Answer and review check state-dependent permissions inside their rules.
 		allowed, violation := true, false
-		if name != "answer" {
+		if name != "answer" && name != "review" {
 			allowed, violation = core.Allowed(actor, name, permission)
 		}
 		if !allowed {
@@ -136,6 +145,14 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 				return "", err
 			}
 			return factory.AddTickets(tx, data)
+		case "review":
+			data, err := os.ReadFile(values["file"])
+			if err != nil {
+				return "", err
+			}
+			version, _ := strconv.Atoi(values["spec-version"])
+			round, _ := strconv.Atoi(values["round"])
+			return factory.Review(tx, actor, flags.Arg(0), claim, version, round, values["head"], data)
 		case "answer":
 			return factory.Answer(tx, actor, flags.Arg(0), flags.Arg(1), values["why"], values["source"])
 		case "assign":
