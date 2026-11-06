@@ -22,6 +22,7 @@ type agent struct {
 	Env       map[string]string `json:"env"`
 	State     string            `json:"state"`
 	Cursor    int               `json:"cursor"`
+	Failure   string            `json:"failure,omitempty"`
 	Doorbells []string          `json:"doorbells"`
 }
 type step struct {
@@ -78,20 +79,40 @@ func appendLog(dir string, e event) error {
 	return closeErr
 }
 func save(dir string, state map[string]*agent) error {
-	file, err := os.CreateTemp(dir, ".state-*")
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(state)
-	closeErr := file.Close()
+	return os.WriteFile(filepath.Join(dir, "state.json"), data, 0600)
+}
+func load(dir string) (map[string]*agent, error) {
+	state := make(map[string]*agent)
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &state)
+	} else if os.IsNotExist(err) {
+		err = nil
+	}
+	return state, err
+}
+func failStep(dir, name string, number int, cause error) error {
+	unlock, err := lock(dir)
 	if err != nil {
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
+	defer unlock()
+	state, err := load(dir)
+	if err != nil {
+		return err
 	}
-	return os.Rename(file.Name(), filepath.Join(dir, "state.json"))
+	a := state[name]
+	if a.Failure == "" {
+		a.Failure = fmt.Sprintf("scenario failed at step %d: %v", number, cause)
+	}
+	if err := save(dir, state); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s", a.Failure)
 }
 
 var generation = regexp.MustCompile(`-g[0-9]+$`)
@@ -133,13 +154,8 @@ func run(args []string, input io.Reader, output io.Writer) error {
 			unlock()
 		}
 	}()
-	state := make(map[string]*agent)
-	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if err == nil {
-		if err = json.Unmarshal(data, &state); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
+	state, err := load(dir)
+	if err != nil {
 		return err
 	}
 	var resp any = struct{}{}
@@ -172,6 +188,12 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		if selected == nil {
 			return fmt.Errorf("unknown handle: %s", req.Handle)
 		}
+		if selected.Failure != "" {
+			return fmt.Errorf("%s", selected.Failure)
+		}
+		if selected.State == contract.StateExited {
+			return fmt.Errorf("handle exited: %s", req.Handle)
+		}
 		selected.Doorbells = append(selected.Doorbells, req.Text)
 		var plan scenario
 		if _, err := toml.DecodeFile(filepath.Join(dir, "scenario.toml"), &plan); err != nil && !os.IsNotExist(err) {
@@ -183,10 +205,6 @@ func run(args []string, input io.Reader, output io.Writer) error {
 			candidate := steps[selected.Cursor]
 			if !strings.Contains(req.Text, candidate.On) {
 				failure = fmt.Errorf("doorbell %q does not match next step %q", req.Text, candidate.On)
-				break
-			}
-			if len(candidate.Exit) > 0 && len(candidate.Exit) != len(candidate.Run) {
-				failure = fmt.Errorf("exit list must match run entries")
 				break
 			}
 			selected.Cursor++
@@ -211,22 +229,20 @@ func run(args []string, input io.Reader, output io.Writer) error {
 				cwd = filepath.Join(os.Getenv("JAX_HOME"), "worktrees", os.Getenv("JAX_FAKE_KEY"), match[1]+"-c"+match[2])
 			}
 		}
-		env := make(map[string]string)
+		var entries []string
 		for _, entry := range os.Environ() {
-			key, value, _ := strings.Cut(entry, "=")
-			env[key] = value
+			if !strings.HasPrefix(entry, "JAX_AGENT=") {
+				entries = append(entries, entry)
+			}
 		}
 		for key, value := range selected.Env {
-			env[key] = value
-		}
-		delete(env, "JAX_AGENT")
-		var entries []string
-		for key, value := range env {
-			entries = append(entries, key+"="+value)
+			if key != "JAX_AGENT" {
+				entries = append(entries, key+"="+value)
+			}
 		}
 		for i, argv := range next.Run {
 			if len(argv) == 0 {
-				return fmt.Errorf("empty run entry")
+				return failStep(dir, req.Handle, selected.Cursor, fmt.Errorf("empty run entry"))
 			}
 			cmd := exec.Command(argv[0], argv[1:]...)
 			cmd.Dir = cwd
@@ -239,21 +255,15 @@ func run(args []string, input io.Reader, output io.Writer) error {
 					code = exit.ExitCode()
 				}
 			}
-			release, lockErr := lock(dir)
-			if lockErr != nil {
-				return lockErr
-			}
-			logErr := appendLog(dir, event{Op: "run", Name: req.Handle, Cwd: cwd, Argv: argv, Code: code, Output: string(out)})
-			release()
-			if logErr != nil {
-				return logErr
+			if err := appendLog(dir, event{Op: "run", Name: req.Handle, Cwd: cwd, Argv: argv, Code: code, Output: string(out)}); err != nil {
+				return err
 			}
 			want := 0
-			if len(next.Exit) > 0 {
+			if i < len(next.Exit) {
 				want = next.Exit[i]
 			}
 			if code != want {
-				return fmt.Errorf("run %v exited %d, expected %d: %s", argv, code, want, out)
+				return failStep(dir, req.Handle, selected.Cursor, fmt.Errorf("run %v exited %d, expected %d: %s", argv, code, want, out))
 			}
 		}
 	}

@@ -230,3 +230,57 @@ exit=[0]
 		t.Fatalf("run records=%d", found)
 	}
 }
+
+func TestDoorbellExitedAndTerminalFailure(t *testing.T) {
+	f := newFakeFixture(t)
+	f.scenario(t, `[[agent.worker-1.step]]
+on='first'
+run=[['/bin/sh','-c','printf failure; exit 2']]
+[[agent.worker-1.step]]
+on='later'
+run=[['/bin/sh','-c','printf must-not-run']]
+`)
+	req := contract.SpawnReq{Name: "worker-1", Cwd: f.home}
+	f.call(t, "spawn", req, &contract.SpawnResp{}, false)
+	f.call(t, "stop", contract.StopReq{Handle: "worker-1"}, &struct{}{}, false)
+	var exited contract.ErrorResp
+	f.call(t, "doorbell", contract.DoorbellReq{Handle: "worker-1", Text: "first"}, &exited, true)
+	if !strings.Contains(exited.Error.Message, "exited") {
+		t.Fatalf("exited failure=%s", exited.Error.Message)
+	}
+	f.call(t, "spawn", req, &contract.SpawnResp{}, false)
+	var first contract.ErrorResp
+	f.call(t, "doorbell", contract.DoorbellReq{Handle: "worker-1", Text: "first"}, &first, true)
+	if !strings.Contains(first.Error.Message, "scenario failed at step 1:") {
+		t.Fatalf("first failure=%s", first.Error.Message)
+	}
+	f.call(t, "spawn", req, &contract.SpawnResp{}, false)
+	var later contract.ErrorResp
+	f.call(t, "doorbell", contract.DoorbellReq{Handle: "worker-1", Text: "later"}, &later, true)
+	if later.Error.Message != first.Error.Message {
+		t.Fatalf("failure changed: %s -> %s", first.Error.Message, later.Error.Message)
+	}
+	f.call(t, "stop", contract.StopReq{Handle: "worker-1"}, &struct{}{}, false)
+	f.call(t, "doorbell", contract.DoorbellReq{Handle: "worker-1", Text: "first"}, &later, true)
+	if later.Error.Message != first.Error.Message {
+		t.Fatalf("stopped failure changed: %s -> %s", first.Error.Message, later.Error.Message)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states map[string]struct {
+		Failure string `json:"failure"`
+		Cursor  int    `json:"cursor"`
+	}
+	if err := json.Unmarshal(data, &states); err != nil {
+		t.Fatal(err)
+	}
+	if states["worker-1"].Failure != first.Error.Message || states["worker-1"].Cursor != 1 {
+		t.Fatalf("failed scenario state=%s", data)
+	}
+	log, err := os.ReadFile(filepath.Join(f.dir, "log.jsonl"))
+	if err != nil || bytes.Contains(log, []byte("must-not-run")) {
+		t.Fatalf("later step ran: %s, %v", log, err)
+	}
+}

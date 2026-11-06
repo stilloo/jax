@@ -80,7 +80,16 @@ func TestRequestDoneAndResubmit(t *testing.T) {
 	}
 	args.PR = 18
 	args.SHA = "new-head"
-	request(t, f, "done", args, 3)
+	if _, err := f.Store.DB.Exec("UPDATE agent SET family='claude' WHERE name='worker-1'"); err != nil {
+		t.Fatal(err)
+	}
+	beforeDone := domainSnapshot(t, f.Store)
+	if result := request(t, f, "done", args, 3); result.Result != "rejected:ticket is stale" {
+		t.Fatalf("stale done=%+v", result)
+	}
+	if got := domainSnapshot(t, f.Store); got != beforeDone {
+		t.Fatal("stale done changed records")
+	}
 	request(t, f, "reread", RequestArgs{Claim: 1, Version: 2}, 0)
 	if _, err := f.Store.DB.Exec("UPDATE agent SET family='claude' WHERE name='worker-1'"); err != nil {
 		t.Fatal(err)

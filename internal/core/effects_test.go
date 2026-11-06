@@ -2,10 +2,14 @@ package core
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stilloo/jax/internal/store"
 )
@@ -15,9 +19,9 @@ func remoteFactory(t *testing.T) Factory {
 	f := ticketFixture(t)
 	origin := t.TempDir()
 	gitSpec(t, origin, "init", "--bare", "-q")
-	gitSpec(t, f.RepoDir, "remote", "add", "origin", origin)
-	branch := gitSpec(t, f.RepoDir, "symbolic-ref", "--short", "HEAD")
-	gitSpec(t, f.RepoDir, "push", "-qu", "origin", "HEAD")
+	gitSpec(t, filepath.Dir(f.Store.RepoPath), "remote", "add", "origin", origin)
+	branch := gitSpec(t, filepath.Dir(f.Store.RepoPath), "symbolic-ref", "--short", "HEAD")
+	gitSpec(t, filepath.Dir(f.Store.RepoPath), "push", "-qu", "origin", "HEAD")
 	gitSpec(t, origin, "symbolic-ref", "HEAD", "refs/heads/"+branch)
 	addTickets(t, f)
 	return f
@@ -47,7 +51,7 @@ printf '{}'
 func TestAfterCommitWorktreeBeforeDoorbell(t *testing.T) {
 	f := remoteFactory(t)
 	calls := runtimeProbe(t)
-	base, err := f.PrepareAssign(context.Background(), "T-1", "worker-1")
+	base, err := f.PrepareAssign(context.Background(), "T-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +65,7 @@ func TestAfterCommitWorktreeBeforeDoorbell(t *testing.T) {
 		t.Fatalf("worktree existed before effects: %v", err)
 	}
 	before := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='request'")
-	effects := []store.Effect{result.Effects[1], result.Effects[0]}
+	effects := result.Effects
 	warnings := f.AfterCommit(context.Background(), store.Request{Actor: "human/terminal", Command: "assign", Ticket: "T-1", Claim: 1}, effects)
 	if len(warnings) != 0 {
 		t.Fatalf("warnings=%v", warnings)
@@ -83,7 +87,7 @@ func TestAfterCommitWorktreeBeforeDoorbell(t *testing.T) {
 func TestWorktreeFailureKeepsAssignmentQueued(t *testing.T) {
 	f := remoteFactory(t)
 	runtimeProbe(t)
-	base, err := f.PrepareAssign(context.Background(), "T-1", "worker-1")
+	base, err := f.PrepareAssign(context.Background(), "T-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +114,18 @@ func TestWorktreeFailureKeepsAssignmentQueued(t *testing.T) {
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%'"); got != "1" {
 		t.Fatalf("failure logs=%s", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if warnings := f.AfterCommit(context.Background(), store.Request{Actor: "pass", Command: "repair"}, result.Effects); len(warnings) != 0 {
+		t.Fatalf("repair warnings=%v", warnings)
+	}
+	if got := gitSpec(t, path, "rev-parse", "HEAD"); got != base.SHA {
+		t.Fatalf("repaired head=%s want %s", got, base.SHA)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NOT NULL"); got != "1" {
+		t.Fatal("repair did not deliver queued doorbell")
 	}
 }
 func TestOutboxSkipsAndGivesUp(t *testing.T) {
@@ -166,5 +182,118 @@ func TestOutboxSkipsAndGivesUp(t *testing.T) {
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='request'"); got != before {
 		t.Fatal("delivery bookkeeping used request writes")
+	}
+}
+
+func TestConcurrentOutboxDelivery(t *testing.T) {
+	if os.Getenv("JAX_TEST_DELIVERY_PROBE") == "1" {
+		fail := func(message string) { fmt.Printf(`{"error":{"code":"probe","message":%q}}`, message); os.Exit(1) }
+		db, err := sql.Open("sqlite", os.Getenv("JAX_TEST_DELIVERY_DB"))
+		if err != nil {
+			fail(err.Error())
+		}
+		var delivered sql.NullString
+		if err := db.QueryRow("SELECT delivered_at FROM outbox WHERE id=?", os.Getenv("JAX_TEST_DELIVERY_ID")).Scan(&delivered); err != nil {
+			fail(err.Error())
+		}
+		if delivered.Valid {
+			fail("row was marked delivered before runtime reply")
+		}
+		file, err := os.OpenFile(os.Getenv("JAX_TEST_DELIVERY_CALLS"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			fail(err.Error())
+		}
+		file.WriteString("doorbell\n")
+		file.Close()
+		if err := os.WriteFile(os.Getenv("JAX_TEST_DELIVERY_STARTED"), nil, 0600); err != nil {
+			fail(err.Error())
+		}
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			if _, err := os.Stat(os.Getenv("JAX_TEST_DELIVERY_RELEASE")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				fail("probe release timed out")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		fmt.Print(`{}`)
+		os.Exit(0)
+	}
+	f := assignedFixture(t)
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	calls := filepath.Join(dir, "calls")
+	t.Setenv("JAX_TEST_DELIVERY_PROBE", "1")
+	t.Setenv("JAX_TEST_DELIVERY_DB", f.Store.Path)
+	t.Setenv("JAX_TEST_DELIVERY_CALLS", calls)
+	t.Setenv("JAX_TEST_DELIVERY_STARTED", started)
+	t.Setenv("JAX_TEST_DELIVERY_RELEASE", release)
+	t.Setenv("JAX_TEST_DELIVERY_BINARY", os.Args[0])
+	script := "#!/bin/sh\nexec \"$JAX_TEST_DELIVERY_BINARY\" -test.run=^TestConcurrentOutboxDelivery$\n"
+	if err := os.WriteFile(filepath.Join(dir, "jax-runtime-probe"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var id int64
+	if err := f.Store.DB.QueryRow("SELECT id FROM outbox LIMIT 1").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAX_TEST_DELIVERY_ID", strconv.FormatInt(id, 10))
+	if _, err := f.Store.DB.Exec("UPDATE outbox SET needs_worktree=NULL; UPDATE agent SET handle='h1' WHERE name='worker-1'"); err != nil {
+		t.Fatal(err)
+	}
+	effects := []store.Effect{{Kind: "outbox", OutboxID: id}}
+	req := store.Request{Actor: "pass", Command: "delivery"}
+	defer os.WriteFile(release, nil, 0600)
+	first := make(chan []error, 1)
+	go func() { first <- f.AfterCommit(context.Background(), req, effects) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		select {
+		case warnings := <-first:
+			t.Fatalf("doorbell probe failed before release: %v", warnings)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("probe did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	second := make(chan []error, 1)
+	go func() { second <- f.AfterCommit(context.Background(), req, effects) }()
+	select {
+	case warnings := <-second:
+		if len(warnings) != 0 {
+			t.Fatal(warnings)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("concurrent deliverer did not skip held row")
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case warnings := <-first:
+		if len(warnings) != 0 {
+			t.Fatal(warnings)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first deliverer did not finish")
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil || string(data) != "doorbell\n" {
+		t.Fatalf("duplicate doorbells: %q, %v", data, err)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NOT NULL AND attempts=0"); got != "1" {
+		t.Fatalf("delivered rows=%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(f.Store.Path), "outbox-locks", strconv.FormatInt(id, 10))); !os.IsNotExist(err) {
+		t.Fatalf("successful delivery left lock file: %v", err)
 	}
 }

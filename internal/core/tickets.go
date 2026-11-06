@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -14,9 +15,8 @@ import (
 )
 
 type Factory struct {
-	Store   *store.Store
-	Config  Config
-	RepoDir string
+	Store  *store.Store
+	Config Config
 }
 type Ticket struct {
 	ID, Status, Owner    string
@@ -53,6 +53,8 @@ func stringArray(values []string) string {
 	data, _ := json.Marshal(values)
 	return string(data)
 }
+
+var ticketID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 type ticketInput struct {
 	ID, Title, Body string
@@ -116,6 +118,9 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte) (string, error) {
 		known[strings.Trim(item, "[]")] = true
 	}
 	for _, t := range input.Ticket {
+		if !ticketID.MatchString(t.ID) {
+			return "", store.Rejected{Reason: "invalid ticket id: " + t.ID}
+		}
 		if _, exists := graph[t.ID]; exists {
 			return "", store.Rejected{Reason: "duplicate ticket: " + t.ID}
 		}
@@ -184,23 +189,21 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte) (string, error) {
 type AssignmentBase struct {
 	Claim, Rev int
 	SHA        string
+	Err        error
 }
 
-func (f Factory) PrepareAssign(ctx context.Context, id, target string) (AssignmentBase, error) {
+func (f Factory) PrepareAssign(ctx context.Context, id string) (AssignmentBase, error) {
 	t, err := ReadTicket(f.Store.DB, id)
 	if err != nil {
 		return AssignmentBase{}, err
 	}
 	base := AssignmentBase{Claim: t.Claim, Rev: t.Rev}
-	if t.Owner == target {
-		return base, nil
-	}
-	out, err := gitOutput(ctx, f.RepoDir, "", nil, "ls-remote", "origin", fmt.Sprintf("refs/heads/jax/%s-c%d", id, t.Claim))
+	out, err := repoGit(ctx, f.Store.RepoPath, "ls-remote", "origin", fmt.Sprintf("refs/heads/jax/%s-c%d", id, t.Claim))
 	if err != nil {
 		return base, err
 	}
 	if len(strings.Fields(string(out))) == 0 {
-		out, err = gitOutput(ctx, f.RepoDir, "", nil, "ls-remote", "origin", "HEAD")
+		out, err = repoGit(ctx, f.Store.RepoPath, "ls-remote", "origin", "HEAD")
 		if err != nil {
 			return base, err
 		}
@@ -219,6 +222,9 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	}
 	if t.Owner == target {
 		return "no-op", nil
+	}
+	if base.Err != nil {
+		return "", base.Err
 	}
 	if t.Claim != base.Claim || t.Rev != base.Rev {
 		return "", store.Retry{}
@@ -267,9 +273,6 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	version, _, err := currentSpec(tx)
 	if err != nil {
 		return "", err
-	}
-	if version == 0 {
-		return "", store.NotFound{What: "spec"}
 	}
 	status := "assigned"
 	if t.Status == "needs_user" || t.Status == "blocked" {

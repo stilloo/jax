@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func ticketFixture(t *testing.T) Factory {
 	t.Helper()
 	s, spec := specFixture(t)
 	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] One\n[S-2] Two\n") }, 0)
-	return Factory{Store: s, RepoDir: spec.RepoDir, Config: Config{Runtime: "probe", Agents: []AgentConfig{{Name: "worker-1", Role: "worker", Family: "openai"}, {Name: "worker-2", Role: "worker", Family: "openai"}, {Name: "dispatcher", Role: "dispatcher"}}}}
+	return Factory{Store: s, Config: Config{Runtime: "probe", Agents: []AgentConfig{{Name: "worker-1", Role: "worker", Family: "openai"}, {Name: "worker-2", Role: "worker", Family: "openai"}, {Name: "dispatcher", Role: "dispatcher"}}}}
 }
 func ticketWrite(t *testing.T, f Factory, actor, command string, fn func(*store.Tx) (string, error), want int) store.Result {
 	t.Helper()
@@ -50,7 +51,7 @@ func assignTicket(t *testing.T, f Factory, id, agent string) store.Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := AssignmentBase{Claim: ticket.Claim, Rev: ticket.Rev, SHA: gitSpec(t, f.RepoDir, "rev-parse", "HEAD")}
+	base := AssignmentBase{Claim: ticket.Claim, Rev: ticket.Rev, SHA: gitSpec(t, filepath.Dir(f.Store.RepoPath), "rev-parse", "HEAD")}
 	return ticketWrite(t, f, "human/terminal", "assign", func(tx *store.Tx) (string, error) { return f.Assign(tx, id, agent, base) }, 0)
 }
 func request(t *testing.T, f Factory, op string, args RequestArgs, want int) store.Result {
@@ -89,7 +90,7 @@ func TestTicketAdd(t *testing.T) {
 	if _, err := f.Store.DB.Exec("UPDATE ticket SET status='merged'"); err != nil {
 		t.Fatal(err)
 	}
-	spec := Spec{RepoDir: f.RepoDir, Dir: fmt.Sprintf("%s/spec", strings.TrimSuffix(f.Store.Path, "/jax.db"))}
+	spec := Spec{GitDir: f.Store.RepoPath, Dir: fmt.Sprintf("%s/spec", strings.TrimSuffix(f.Store.Path, "/jax.db"))}
 	specWrite(t, f.Store, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] Next feature\n") }, 0)
 	ticketWrite(t, f, "human/terminal", "ticket add", func(tx *store.Tx) (string, error) {
 		return f.AddTickets(tx, []byte("[[ticket]]\nid='T-4'\nowns=['S-1']\n"))
@@ -122,7 +123,7 @@ func TestTicketValidation(t *testing.T) {
 }
 func TestTicketRequiresSpecAndRollsBack(t *testing.T) {
 	s, spec := specFixture(t)
-	f := Factory{Store: s, RepoDir: spec.RepoDir}
+	f := Factory{Store: s}
 	ticketWrite(t, f, "human/terminal", "ticket add", func(tx *store.Tx) (string, error) { return f.AddTickets(tx, []byte(ticketsTOML)) }, 4)
 	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] One\n[S-2] Two\n") }, 0)
 	if _, err := s.DB.Exec("CREATE TRIGGER fail_ticket BEFORE INSERT ON ticket WHEN NEW.id='T-2' BEGIN SELECT RAISE(ABORT,'ticket failure'); END"); err != nil {
@@ -237,10 +238,8 @@ func TestAssignNoOpAnyStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := specValue(t, f.Store.DB, "SELECT rev FROM ticket WHERE id='T-1'")
-			base, err := f.PrepareAssign(context.Background(), "T-1", "worker-1")
-			if err != nil {
-				t.Fatal(err)
-			}
+			base, err := f.PrepareAssign(context.Background(), "T-1")
+			base.Err = err
 			result := ticketWrite(t, f, "human/terminal", "assign", func(tx *store.Tx) (string, error) {
 				return f.Assign(tx, "T-1", "worker-1", base)
 			}, 0)

@@ -453,3 +453,32 @@ func TestWritersSerialize(t *testing.T) {
 		s.DB.Exec("DELETE FROM log")
 	}
 }
+
+func TestOpenAgentPaths(t *testing.T) {
+	s, _ := fixture(t)
+	for _, kind := range []string{"homes", "worktrees"} {
+		cwd := filepath.Join(s.Home, kind, s.Key, "agent", "nested")
+		if err := os.MkdirAll(cwd, 0700); err != nil {
+			t.Fatal(err)
+		}
+		opened, err := Open(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opened.Path != s.Path || opened.RepoPath != s.RepoPath || opened.Key != s.Key {
+			t.Fatalf("%s opened wrong store: %+v", kind, opened)
+		}
+		opened.Close()
+	}
+	cwd := filepath.Join(s.Home, "homes", "missing", "agent")
+	if err := os.MkdirAll(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := Open(cwd); err == nil {
+		opened.Close()
+		t.Fatal("missing store was created from an agent home")
+	}
+	if _, err := os.Stat(filepath.Join(s.Home, "stores", "missing", "jax.db")); !os.IsNotExist(err) {
+		t.Fatalf("missing store path: %v", err)
+	}
+}

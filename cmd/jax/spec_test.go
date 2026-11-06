@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -11,9 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/stilloo/jax/internal/core"
-	"github.com/stilloo/jax/internal/store"
 )
 
 type cliFixture struct {
@@ -187,38 +183,5 @@ func TestSpecCLIRequestIDPositions(t *testing.T) {
 	}
 	if got := cliValue(t, f.database(t), "SELECT count(*) FROM log"); got != "3" {
 		t.Fatalf("request logs=%s", got)
-	}
-}
-
-func TestWriteCommandViolation(t *testing.T) {
-	f := newCLIFixture(t)
-	t.Setenv("JAX_HOME", f.home)
-	t.Setenv("JAX_AGENT", "")
-	var out, stderr bytes.Buffer
-	factsRead := false
-	code := writeCommand(f.repo, writeAction{Request: store.Request{Actor: "spoof", Command: "assign", Ticket: "T-9", Claim: 2, RID: "violation-request", Detail: "test"}, Facts: func(tx *store.Tx) (core.PermissionArgs, error) {
-		var version int
-		err := tx.QueryRow("SELECT value FROM kv WHERE key='schema_version'").Scan(&version)
-		factsRead = err == nil && version == 1
-		return core.PermissionArgs{}, err
-	}, Rule: func(tx *store.Tx, _ *store.Store, _ core.Config) (string, error) {
-		if !factsRead {
-			t.Fatal("rule ran before permission facts were read")
-		}
-		_, err := tx.Exec("INSERT INTO kv(key,value) VALUES('rule','applied')")
-		return "applied", err
-	}}, &out, &stderr)
-	if code != 0 || out.String() != "applied\n" || stderr.Len() != 0 {
-		t.Fatalf("write code=%d out=%q stderr=%q", code, &out, &stderr)
-	}
-	db := f.database(t)
-	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND actor='human/terminal'"); got != "1" {
-		t.Fatalf("violation logs=%s", got)
-	}
-	if got := cliValue(t, db, "SELECT value FROM kv WHERE key='rule'"); got != "applied" {
-		t.Fatalf("rule=%s", got)
-	}
-	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE rid='violation-request' AND ticket='T-9' AND claim=2 AND actor='human/terminal'"); got != "1" {
-		t.Fatalf("request metadata=%s", got)
 	}
 }

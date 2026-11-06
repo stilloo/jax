@@ -37,66 +37,59 @@ type Tx struct {
 
 // Write commits a request or rejection once and returns effects in execution order.
 func (s *Store) Write(ctx context.Context, req Request, fn func(*Tx) (string, error)) (result Result, err error) {
-	defer func() { err = databaseError(err) }()
-	conn, err := s.DB.Conn(ctx)
-	if err != nil {
-		return result, err
-	}
-	defer conn.Close()
-	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return result, err
-	}
-	defer conn.ExecContext(context.Background(), "ROLLBACK")
-	if req.RID != "" {
-		err = conn.QueryRowContext(ctx, "SELECT result FROM log WHERE rid=?", req.RID).Scan(&result.Result)
-		if err == nil {
-			result.Replayed = true
-			if strings.HasPrefix(result.Result, "rejected:") {
-				result.Code = 3
+	err = s.immediate(ctx, func(conn *sql.Conn) error {
+		if req.RID != "" {
+			err = conn.QueryRowContext(ctx, "SELECT result FROM log WHERE rid=?", req.RID).Scan(&result.Result)
+			if err == nil {
+				result.Replayed = true
+				if strings.HasPrefix(result.Result, "rejected:") {
+					result.Code = 3
+				}
+				return nil
 			}
-			_, err = conn.ExecContext(ctx, "COMMIT")
-			return result, err
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return result, err
+		tx, err := s.newTx(ctx, conn, req)
+		if err != nil {
+			return err
 		}
-	}
-	tx, err := s.newTx(ctx, conn, req)
+		if _, err = conn.ExecContext(ctx, "SAVEPOINT rule"); err != nil {
+			return err
+		}
+		result.Result, err = fn(tx)
+		var rejected codedError
+		if errors.As(err, &rejected) && rejected.exitCode() == 3 {
+			if _, err = conn.ExecContext(ctx, "ROLLBACK TO rule"); err != nil {
+				return err
+			}
+			tx.effects = nil
+			result.Result = rejected.Error()
+			result.Code = 3
+		} else if err != nil {
+			return err
+		}
+		if result.Result == "" {
+			result.Result = "applied"
+		}
+		if _, err = conn.ExecContext(ctx, "RELEASE rule"); err != nil {
+			return err
+		}
+		if _, err = conn.ExecContext(ctx, "INSERT INTO log(at,rid,actor,command,ticket,claim,kind,result,detail) VALUES(?,NULLIF(?,''),?,?,NULLIF(?,''),NULLIF(?,0),'request',?,?)", tx.at, req.RID, req.Actor, req.Command, req.Ticket, req.Claim, result.Result, req.Detail); err != nil {
+			return err
+		}
+		result.Effects = tx.effects
+		return nil
+	})
 	if err != nil {
-		return result, err
-	}
-	if _, err = conn.ExecContext(ctx, "SAVEPOINT rule"); err != nil {
-		return result, err
-	}
-	result.Result, err = fn(tx)
-	var rejected codedError
-	if errors.As(err, &rejected) && rejected.exitCode() == 3 {
-		if _, err = conn.ExecContext(ctx, "ROLLBACK TO rule"); err != nil {
-			return Result{}, err
-		}
-		tx.effects = nil
-		result.Result = rejected.Error()
-		result.Code = 3
-	} else if err != nil {
 		return Result{}, err
 	}
-	if result.Result == "" {
-		result.Result = "applied"
-	}
-	if _, err = conn.ExecContext(ctx, "RELEASE rule"); err != nil {
-		return Result{}, err
-	}
-	if _, err = conn.ExecContext(ctx, "INSERT INTO log(at,rid,actor,command,ticket,claim,kind,result,detail) VALUES(?,NULLIF(?,''),?,?,NULLIF(?,''),NULLIF(?,0),'request',?,?)", tx.at, req.RID, req.Actor, req.Command, req.Ticket, req.Claim, result.Result, req.Detail); err != nil {
-		return Result{}, err
-	}
-	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return Result{}, err
-	}
-	result.Effects = tx.effects
 	order := map[string]int{"worktree": 0, "outbox": 1, "github": 2}
 	sort.SliceStable(result.Effects, func(i, j int) bool { return order[result.Effects[i].Kind] < order[result.Effects[j].Kind] })
 	return result, nil
 }
+
 func (tx *Tx) AddEffect(effect Effect) { tx.effects = append(tx.effects, effect) }
 
 func (tx *Tx) Exec(query string, args ...any) (sql.Result, error) {
@@ -161,7 +154,16 @@ func (s *Store) newTx(ctx context.Context, conn *sql.Conn, req Request) (*Tx, er
 }
 
 // Bookkeep serializes side-effect metadata without adding a request log row.
-func (s *Store) Bookkeep(ctx context.Context, req Request, fn func(*Tx) error) (err error) {
+func (s *Store) Bookkeep(ctx context.Context, req Request, fn func(*Tx) error) error {
+	return s.immediate(ctx, func(conn *sql.Conn) error {
+		tx, err := s.newTx(ctx, conn, req)
+		if err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+func (s *Store) immediate(ctx context.Context, fn func(*sql.Conn) error) (err error) {
 	defer func() { err = databaseError(err) }()
 	conn, err := s.DB.Conn(ctx)
 	if err != nil {
@@ -172,11 +174,7 @@ func (s *Store) Bookkeep(ctx context.Context, req Request, fn func(*Tx) error) (
 		return err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
-	tx, err := s.newTx(ctx, conn, req)
-	if err != nil {
-		return err
-	}
-	if err = fn(tx); err != nil {
+	if err = fn(conn); err != nil {
 		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")

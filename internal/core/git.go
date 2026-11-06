@@ -11,7 +11,10 @@ import (
 func gitOutput(ctx context.Context, dir, input string, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	if dir != "" {
+		args = append([]string{"-C", dir}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
@@ -22,4 +25,8 @@ func gitOutput(ctx context.Context, dir, input string, env []string, args ...str
 		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return out, nil
+}
+
+func repoGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return gitOutput(ctx, "", "", nil, append([]string{"--git-dir=" + dir}, args...)...)
 }

@@ -75,16 +75,8 @@ func (f Factory) Request(tx *store.Tx, op, id string, args RequestArgs) (string,
 		}
 		fields = "status='done', done_pr=?, done_head_sha=?, done_spec_version=?, done_family=?"
 		values = []any{args.PR, args.SHA, version, family.String}
-		result, err := tx.Exec("UPDATE assignment SET pr=? WHERE ticket=? AND claim=?", args.PR, id, args.Claim)
-		if err != nil {
+		if _, err := tx.Exec("UPDATE assignment SET pr=? WHERE ticket=? AND claim=?", args.PR, id, args.Claim); err != nil {
 			return "", err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return "", err
-		}
-		if n != 1 {
-			return "", store.NotFound{What: "assignment"}
 		}
 	case "needs-user":
 		if t.Status != "in_progress" && t.Status != "done" {
@@ -108,8 +100,6 @@ func (f Factory) Request(tx *store.Tx, op, id string, args RequestArgs) (string,
 		}
 		fields = "spec_read=?"
 		values = []any{args.Version}
-	default:
-		return "", store.Rejected{Reason: "unknown request: " + op}
 	}
 	values = append(values, tx.At())
 	return "applied", tx.CAS(id, t.Rev, strings.Join([]string{fields, "updated_at=?"}, ", "), values...)

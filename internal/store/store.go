@@ -39,21 +39,32 @@ func Open(repoDir string) (*Store, error) { return open(repoDir, Migrations) }
 func open(repoDir string, migrations fs.FS) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	home, err := Home()
+	if err != nil {
+		return nil, err
+	}
+	cwd, err := filepath.Abs(repoDir)
+	if err != nil {
+		return nil, err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, err
+	}
+	canonicalHome, _ := filepath.EvalSymlinks(home)
+	for _, kind := range []string{"homes", "worktrees"} {
+		rel, err := filepath.Rel(filepath.Join(canonicalHome, kind), cwd)
+		if canonicalHome != "" && err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			key := strings.Split(rel, string(filepath.Separator))[0]
+			return openExisting(ctx, home, key, "", migrations)
+		}
+	}
 	output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return nil, fmt.Errorf("resolve git common directory: %w", err)
 	}
 	common := filepath.Clean(strings.TrimSpace(string(output)))
-	home, err := Home()
-	if err != nil {
-		return nil, err
-	}
-	base := common
-	if filepath.Base(base) == ".git" {
-		base = filepath.Dir(base)
-	}
-	hash := sha256.Sum256([]byte(common))
-	key := fmt.Sprintf("%s-%x", filepath.Base(base), hash[:4])
+	key := repoKey(common)
 	path := filepath.Join(home, "stores", key, "jax.db")
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -64,18 +75,30 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn(path))
+	return openExisting(ctx, home, key, common, migrations)
+}
+func repoKey(common string) string {
+	base := common
+	if filepath.Base(base) == ".git" {
+		base = filepath.Dir(base)
+	}
+	hash := sha256.Sum256([]byte(common))
+	return fmt.Sprintf("%s-%x", filepath.Base(base), hash[:4])
+}
+func openExisting(ctx context.Context, home, key, common string, migrations fs.FS) (*Store, error) {
+	path := filepath.Join(home, "stores", key, "jax.db")
+	db, err := sql.Open("sqlite", dsn(path)+"&mode=rw")
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{DB: db, Home: home, Key: key, RepoPath: common, Path: path, Clock: clock.Real{}}
-	err = s.check(ctx, expectedVersion(migrations))
-	if err != nil {
+	if err = s.check(ctx, expectedVersion(migrations)); err != nil {
 		db.Close()
 		return nil, databaseError(err)
 	}
 	return s, nil
 }
+
 func (s *Store) Close() error { return s.DB.Close() }
 
 // publish exposes only a complete, closed database, keeping an existing winner.
@@ -120,6 +143,12 @@ func (s *Store) check(ctx context.Context, expected int) error {
 	var path, version string
 	if err := s.DB.QueryRowContext(ctx, "SELECT value FROM kv WHERE key='repo_path'").Scan(&path); err != nil {
 		return err
+	}
+	if s.RepoPath == "" {
+		if !filepath.IsAbs(path) || repoKey(path) != s.Key {
+			return fmt.Errorf("repo_path mismatch for store %s: %q", s.Key, path)
+		}
+		s.RepoPath = path
 	}
 	if path != s.RepoPath {
 		return fmt.Errorf("repo_path mismatch: stored %q, current %q", path, s.RepoPath)

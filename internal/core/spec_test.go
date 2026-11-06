@@ -41,7 +41,7 @@ func specFixture(t *testing.T) (*store.Store, Spec) {
 	}
 	s.Clock = Config{TestClock: true}.Clock()
 	t.Cleanup(func() { s.Close() })
-	return s, Spec{RepoDir: repo, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
+	return s, Spec{GitDir: s.RepoPath, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
 }
 func commitSpec(t *testing.T, repo string) {
 	t.Helper()
@@ -108,7 +108,7 @@ func TestFreezeSpec(t *testing.T) {
 	if got := specValue(t, s.DB, "SELECT affects FROM spec WHERE version=1"); got != `["*"]` {
 		t.Fatalf("affects=%s", got)
 	}
-	if got := specValue(t, s.DB, "SELECT basis_commit FROM spec WHERE version=1"); got != gitSpec(t, spec.RepoDir, "rev-parse", "HEAD") {
+	if got := specValue(t, s.DB, "SELECT basis_commit FROM spec WHERE version=1"); got != gitSpec(t, filepath.Dir(spec.GitDir), "rev-parse", "HEAD") {
 		t.Fatalf("basis=%s", got)
 	}
 	if got := specValue(t, s.DB, "SELECT created_at||'/'||actor FROM spec WHERE version=1"); got != "2026-11-05T00:00:00Z/human/terminal" {
@@ -136,7 +136,7 @@ func TestFreezeSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	addSpecTicket(t, s, "T-2", "cancelled", "")
-	commitSpec(t, spec.RepoDir)
+	commitSpec(t, filepath.Dir(spec.GitDir))
 	if err := os.WriteFile(filepath.Join(spec.Dir, "v2.md"), []byte("orphan"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestFreezeSpec(t *testing.T) {
 	if err != nil || epoch != 2 {
 		t.Fatalf("epoch=%d, %v", epoch, err)
 	}
-	if got := specValue(t, s.DB, "SELECT basis_commit FROM spec WHERE version=2"); got != gitSpec(t, spec.RepoDir, "rev-parse", "HEAD") {
+	if got := specValue(t, s.DB, "SELECT basis_commit FROM spec WHERE version=2"); got != gitSpec(t, filepath.Dir(spec.GitDir), "rev-parse", "HEAD") {
 		t.Fatalf("basis=%s", got)
 	}
 }
@@ -235,7 +235,7 @@ func TestAcceptSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := proposeSpec(t, s, spec, "change requirements", []string{"T-1", "T-2", "T-3", "T-4", "T-6"}, amendment)
-	commitSpec(t, spec.RepoDir)
+	commitSpec(t, filepath.Dir(spec.GitDir))
 	t.Setenv("JAX_TEST_NOW", "2026-11-06T00:00:00Z")
 	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Accept(tx, id) }, 0)
 	if data, err := os.ReadFile(filepath.Join(spec.Dir, "v2.md")); err != nil || string(data) != amendedSpec {
@@ -250,7 +250,7 @@ func TestAcceptSpec(t *testing.T) {
 	if got := specValue(t, s.DB, "SELECT affects FROM spec WHERE version=2"); got != `["T-1","T-2","T-3","T-4","T-6"]` {
 		t.Fatalf("affects=%s", got)
 	}
-	if got := specValue(t, s.DB, "SELECT basis_commit FROM spec WHERE version=2"); got != gitSpec(t, spec.RepoDir, "rev-parse", "HEAD") {
+	if got := specValue(t, s.DB, "SELECT basis_commit FROM spec WHERE version=2"); got != gitSpec(t, filepath.Dir(spec.GitDir), "rev-parse", "HEAD") {
 		t.Fatalf("basis=%s", got)
 	}
 	if epoch, err := Epoch(s.DB); err != nil || epoch != 1 {

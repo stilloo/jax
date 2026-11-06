@@ -16,7 +16,7 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
-type Spec struct{ RepoDir, Dir string }
+type Spec struct{ GitDir, Dir string }
 type SpecReader interface{ QueryRow(string, ...any) *sql.Row }
 
 var requirementLine = regexp.MustCompile(`(?m)^\[S-[0-9]+\]`)
@@ -198,7 +198,7 @@ func (s Spec) Reject(tx *store.Tx, id, reason string) (string, error) {
 	return "applied", tx.Taste(id, why, "rejected", reason)
 }
 func (s Spec) save(tx *store.Tx, version int, text string, affects []string) error {
-	basis, err := gitOutput(tx.Context(), s.RepoDir, "", nil, "rev-parse", "HEAD")
+	basis, err := repoGit(tx.Context(), s.GitDir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}

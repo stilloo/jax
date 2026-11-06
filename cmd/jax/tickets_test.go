@@ -220,3 +220,29 @@ func TestAssignmentSideEffectWarningsCLI(t *testing.T) {
 		t.Fatal("failed doorbell was not kept pending")
 	}
 }
+
+func TestAgentHomeCLI(t *testing.T) {
+	f, key := liveCLIFixture(t)
+	dispatcherHome := filepath.Join(f.home, "homes", key, "dispatcher")
+	if err := os.MkdirAll(dispatcherHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	scenario := `[[agent.worker-1.step]]
+on='T-1 assigned'
+run=[['jax','req','start','T-1','--claim','1'],['jax','req','needs-user','T-1','--claim','1','Question from home']]
+`
+	if err := os.WriteFile(filepath.Join(fakeDirCLI(f), "scenario.toml"), []byte(scenario), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.runAt(t, dispatcherHome, "worker-2", 0, "assign", "T-1", "worker-1")
+	db := f.database(t)
+	if got := cliValue(t, db, "SELECT status FROM ticket WHERE id='T-1'"); got != "needs_user" {
+		t.Fatalf("home scenario status=%s", got)
+	}
+	if got := cliValue(t, db, "SELECT created_by FROM item WHERE body='Question from home'"); got != "worker-1" {
+		t.Fatalf("home actor=%s", got)
+	}
+	if got := cliValue(t, db, "SELECT actor FROM log WHERE command='assign' AND kind='request'"); got != "dispatcher" {
+		t.Fatalf("dispatcher-home actor=%s", got)
+	}
+}
