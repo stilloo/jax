@@ -38,6 +38,15 @@ run=[['jax','req','start','T-1','--claim','2']]
 	if late == first || h.git(secondTree, "rev-parse", "HEAD") != first {
 		t.Fatal("new claim did not stay at the first pushed head")
 	}
+	h.git(h.repo, "worktree", "remove", secondTree)
+	if _, err := os.Stat(secondTree); !os.IsNotExist(err) {
+		t.Fatalf("worktree was not removed: %v", err)
+	}
+	h.pass()
+	if got := h.git(secondTree, "rev-parse", "HEAD"); got != first {
+		t.Fatalf("repaired head=%s want recorded base %s", got, first)
+	}
+	h.want(first, "SELECT base_sha FROM assignment WHERE ticket='T-1' AND claim=2")
 	if data, err := os.ReadFile(filepath.Join(secondTree, "first.txt")); err != nil || string(data) != "first push\n" {
 		t.Fatalf("new claim lost first push: %q, %v", data, err)
 	}
@@ -54,4 +63,28 @@ run=[['jax','req','start','T-1','--claim','2']]
 	h.want("1", "SELECT count(*) FROM agent WHERE name='worker-1' AND stop_for IS NULL")
 	h.want("1", "SELECT count(*) FROM log WHERE kind='stop' AND result='applied' AND actor='pass' AND detail='T-1/c1:lost'")
 	h.want("1", "SELECT count(*) FROM log WHERE kind='request' AND actor='worker-1' AND command='req done' AND claim=1 AND result LIKE 'rejected:%'")
+
+	// Finish the other assignment so worker-1 can own a new claim of T-1.
+	h.run(h.worktree("T-2", 1), 0, "req", "start", "T-2", "--claim", "1")
+	h.done("T-2", 1, 19)
+	h.assign("T-1", "worker-1")
+	thirdTree := h.worktree("T-1", 3)
+	h.run(thirdTree, 0, "req", "start", "T-1", "--claim", "3")
+	h.want("in_progress/worker-1/3", "SELECT status||'/'||owner||'/'||claim FROM ticket WHERE id='T-1'")
+	ticketQuery := "SELECT * FROM ticket WHERE id='T-1'"
+	assignmentQuery := "SELECT * FROM assignment WHERE ticket='T-1' ORDER BY claim"
+	ticketBefore, assignmentsBefore := h.snapshot(ticketQuery), h.snapshot(assignmentQuery)
+	if out := h.run(firstTree, 3, "req", "done", "T-1", "--claim", "1", "--sha", late, "--pr", "17"); out != "rejected:not allowed for worker-1" {
+		t.Fatalf("same owner stale claim=%s", out)
+	}
+	if got := h.snapshot(ticketQuery); got != ticketBefore {
+		t.Fatalf("stale claim changed ticket: before=%s after=%s", ticketBefore, got)
+	}
+	if got := h.snapshot(assignmentQuery); got != assignmentsBefore {
+		t.Fatalf("stale claim changed assignments: before=%s after=%s", assignmentsBefore, got)
+	}
+	h.done("T-1", 3, 20)
+	h.want("done/worker-1/3/20/claude", "SELECT status||'/'||owner||'/'||claim||'/'||done_pr||'/'||done_family FROM ticket WHERE id='T-1'")
+	h.want("20", "SELECT pr FROM assignment WHERE ticket='T-1' AND claim=3")
+	h.want("2", "SELECT count(*) FROM log WHERE kind='request' AND actor='worker-1' AND command='req done' AND claim=1 AND result LIKE 'rejected:%'")
 }

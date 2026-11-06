@@ -201,7 +201,7 @@ func (h *harness) agentHome(name string) string {
 func (h *harness) worktree(ticket string, claim int) string {
 	return filepath.Join(h.home, "worktrees", h.key, fmt.Sprintf("%s-c%d", ticket, claim))
 }
-func (h *harness) addTickets() {
+func (h *harness) addTickets(extra ...string) {
 	h.t.Helper()
 	path := h.write(filepath.Join(h.root, "tickets.toml"), `[[ticket]]
 id='T-1'
@@ -213,7 +213,7 @@ id='T-2'
 title='Second'
 body='Second task'
 owns=['S-2']
-`)
+`+strings.Join(extra, "\n"))
 	h.run(h.agentHome("dispatcher"), 0, "ticket", "add", path)
 }
 func (h *harness) scenario(text string) {
@@ -369,4 +369,36 @@ func (h *harness) ready(pr int, head string) {
 	if len(n.Ready) != 1 || n.Ready[0].Ticket != "T-1" || n.Ready[0].PR != pr || n.Ready[0].Head != head {
 		h.t.Fatalf("ready_prs=%+v", n.Ready)
 	}
+}
+
+func (h *harness) snapshot(query string, args ...any) string {
+	h.t.Helper()
+	rows, err := h.db.Query(query, args...)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var records [][]any
+	for rows.Next() {
+		values, refs := make([]any, len(columns)), make([]any, len(columns))
+		for i := range refs {
+			refs[i] = &values[i]
+		}
+		if err := rows.Scan(refs...); err != nil {
+			h.t.Fatal(err)
+		}
+		records = append(records, values)
+	}
+	if err := rows.Err(); err != nil {
+		h.t.Fatal(err)
+	}
+	data, err := json.Marshal(records)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return string(data)
 }

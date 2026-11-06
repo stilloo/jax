@@ -35,14 +35,23 @@ Test: `TestDrill2ReplacedClaim`.
    `stop_for = T-1/c1:lost`.
 4. From the replaced claim's worktree, attempt `req done --claim 1` and
    require exit 3. Commit and push `late.txt` on the old branch afterward.
-5. Verify claim 2 remains at the first pushed head, contains `first.txt`,
-   and does not contain `late.txt`. Complete claim 2 with PR 18.
+5. Remove claim 2's worktree through `git worktree remove` from the clone,
+   then run the timer pass to repair it. Verify the recreated worktree's
+   HEAD equals the recorded first pushed head, contains `first.txt`, and
+   does not contain `late.txt`. Complete claim 2 with PR 18.
 6. Run `ready 17` and require exit 3 with check 1 failing. Run the timer pass
    and verify the old stop flag was cleared with one applied stop log row.
+7. Finish worker-1's other assignment, then reassign T-1 back to worker-1
+   as claim 3 and start it from the new worktree. From its claim-1 worktree,
+   attempt `req done --claim 1` again. Require exit 3 and compare complete
+   ticket/assignment snapshots to verify neither changed.
+8. Complete T-1 from the claim-3 worktree with PR 20. Require success and
+   verify both current completion and the claim-3 assignment record PR 20.
 
-**Pass:** the obsolete request and PR are refused, the late push cannot
-change claim 2's base or worktree, current completion is PR 18, and the
-stop flag is cleared and logged. All checks must hold.
+**Pass:** obsolete-owner and same-owner stale-claim requests are refused;
+claim 2 repairs from its recorded base after a late push; the old PR fails
+check 1; the stop flag is cleared and logged; current claim 3 completes
+successfully. All checks must hold.
 
 ## Drill 3: needs-user round trip
 
@@ -70,6 +79,10 @@ successfully by the doorbell scenario with no intervening human command.
 ## Drill 4: forced stall
 
 Test: `TestDrill4ForcedStall`, with independent plateau and recurrence cases.
+
+Under the design's unresolved-count rule (§9), the plateau stalls at round
+3 and round 4 is refused. The recurrence variant stalls at round 2 and
+meets the framing's “two rounds” wording.
 
 1. Spawn agents, create tickets, and assign T-1. Its doorbell starts work;
    complete the claim and prepare its PR.
@@ -117,8 +130,8 @@ is detected without a violation.
 
 Test: `TestUnattendedPass`.
 
-1. Start with a fresh store containing a frozen spec, two open tickets in
-   creation order T-1 then T-2, and no runtime handles. The dispatcher
+1. Start with a fresh store containing a frozen spec, three open tickets in
+   creation order T-1, T-2, T-3, and no runtime handles. The dispatcher
    creates the tickets from its home.
 2. Configure a fake assignment-doorbell step for each worker that changes
    to its claim worktree and runs `req start`.
@@ -128,8 +141,11 @@ Test: `TestUnattendedPass`.
 4. Verify both worktrees exist, both assignment doorbells were delivered,
    and both scripted starts ran successfully from those worktrees.
 5. Verify both tickets are `in_progress`, exactly two assignments exist,
-   and exactly one timer pass completed.
+   and exactly one timer pass completed. T-3 must still be open.
+6. Run a second timer pass while both workers remain in progress. T-3 must
+   stay open with no assignment, and the assignment count must remain two.
 
-**Pass:** one timer pass creates all handles, assigns both available workers
-in order, creates their worktrees before the scenario commands, and leaves
-both tickets in progress without human intervention.
+**Pass:** the first timer pass creates all handles, assigns both available
+workers in order, creates their worktrees before the scenario commands,
+and leaves both tickets in progress. The second pass skips both busy
+workers and leaves T-3 queued, without human intervention.
