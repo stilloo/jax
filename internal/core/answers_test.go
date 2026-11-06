@@ -173,7 +173,11 @@ func TestAnswerPermissionsAndTerminalTickets(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := specValue(t, f.Store.DB, "SELECT status||'/'||rev||'/'||done_head_sha FROM ticket WHERE id='T-1'")
-			answerItem(t, f, Actor{"human/terminal", "human"}, "N-1", "yes", "", "", 0)
+			outbox := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox")
+			result := answerItem(t, f, Actor{"human/terminal", "human"}, "N-1", "yes", "", "", 0)
+			if len(result.Effects) != 0 || specValue(t, f.Store.DB, "SELECT count(*) FROM outbox") != outbox {
+				t.Fatal("terminal answer queued a doorbell")
+			}
 			if got := specValue(t, f.Store.DB, "SELECT status||'/'||rev||'/'||done_head_sha FROM ticket WHERE id='T-1'"); got != before {
 				t.Fatal("terminal ticket changed")
 			}

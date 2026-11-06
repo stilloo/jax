@@ -3,12 +3,18 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
 
 func TestEmptyNeedsYouJSON(t *testing.T) {
-	data, err := json.Marshal(NeedsYou{})
+	s, _ := specFixture(t)
+	n, err := (Factory{Store: s}).NeedsYou(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(n)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,5 +120,24 @@ func TestNeedsYouOpenOrdering(t *testing.T) {
 	}
 	if domainSnapshot(t, f.Store) != before || specValue(t, f.Store.DB, "SELECT count(*) FROM log") != logs {
 		t.Fatal("needs-you wrote state")
+	}
+}
+
+func TestNeedsYouSameTimestampOrder(t *testing.T) {
+	f := assignedFixture(t)
+	for i := 1; i <= 11; i++ {
+		addAnswerItem(t, f, fmt.Sprintf("N-%d", i), "question")
+	}
+	n, err := f.NeedsYou(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(n.Items) != 11 {
+		t.Fatalf("item count=%d", len(n.Items))
+	}
+	for i, item := range n.Items {
+		if want := fmt.Sprintf("N-%d", i+1); item.ID != want {
+			t.Fatalf("item %d=%s want %s", i, item.ID, want)
+		}
 	}
 }

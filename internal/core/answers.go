@@ -63,7 +63,7 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string)
 				return "", err
 			}
 		}
-		if t.Owner != "" {
+		if t.Owner != "" && t.Status != "merged" && t.Status != "cancelled" {
 			if err := tx.Outbox(t.Owner, fmt.Sprintf("%s answered for %s: %s", id, ticket, text), ""); err != nil {
 				return "", err
 			}

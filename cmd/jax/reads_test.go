@@ -86,7 +86,8 @@ func TestReadCommandsCLI(t *testing.T) {
 	db := f.database(t)
 	if _, err := db.Exec(`INSERT INTO spec SELECT 2,text,basis_commit,'["T-1"]','[]',created_at,actor FROM spec WHERE version=1;
  INSERT INTO spec SELECT 3,text,basis_commit,'["T-2"]','["[R-9] Reserved choice"]',created_at,actor FROM spec WHERE version=1;
- UPDATE agent SET stop_for='T-1/c1:stall' WHERE name='worker-1';
+ INSERT INTO ticket(id,title,body,epoch,owns,status,owner,claim,spec_read,updated_at) VALUES('T-merged','Merged','merged',1,'[]','merged','worker-1',1,1,'2026-11-05T00:00:00Z');
+ INSERT INTO assignment(ticket,claim,owner,base_sha,at) SELECT 'T-merged',claim,owner,base_sha,at FROM assignment WHERE ticket='T-1';
  UPDATE agent SET desired='stopped',stop_for='T-0/c1:lost',last_state='exited' WHERE name='worker-2';
  INSERT INTO item(id,kind,ticket,body,spec_version,urgent,created_at,created_by) VALUES
  ('N-1','question','T-1','Older normal',3,0,'2026-11-04T00:00:00Z','worker-1'),
@@ -106,7 +107,7 @@ func TestReadCommandsCLI(t *testing.T) {
 	logs := cliValue(t, db, "SELECT count(*) FROM log")
 	agents := cliValue(t, db, "SELECT count(*) FROM agent")
 	listed := f.run(t, "", 0, "list")
-	for _, part := range []string{"worker-3 role=worker family=openai desired=running busy=false available=true", "worker-1 role=worker family=claude desired=running busy=true available=false", "worker-2 role=worker family=claude desired=stopped busy=true available=false", "last_state=exited stop_for=T-0/c1:lost", "T-1 status=assigned owner=worker-1 claim=1 stale=true by=v2"} {
+	for _, part := range []string{"dispatcher role=dispatcher family= desired=running busy=false available=false", "worker-3 role=worker family=openai desired=running busy=false available=true", "worker-1 role=worker family=claude desired=running busy=true available=false", "worker-2 role=worker family=claude desired=stopped busy=true available=false", "last_state=exited stop_for=T-0/c1:lost", "T-1 status=assigned owner=worker-1 claim=1 stale=true by=v2"} {
 		if !strings.Contains(listed, part) {
 			t.Fatalf("registry missing %q:\n%s", part, listed)
 		}
@@ -118,9 +119,15 @@ func TestReadCommandsCLI(t *testing.T) {
 		}
 	}
 	f.run(t, "", 4, "list", "missing")
+	if _, err := db.Exec("UPDATE agent SET stop_for='T-1/c1:stall' WHERE name='worker-1'"); err != nil {
+		t.Fatal(err)
+	}
 	specPath := filepath.Join(f.home, "stores", key, "spec", "v3.md")
 	for _, cwd := range []string{filepath.Join(f.home, "homes", key, "worker-1"), filepath.Join(f.home, "worktrees", key, "T-1-c1")} {
 		got := f.runAt(t, cwd, "dispatcher", 0, "whoami")
+		if strings.Contains(got, "T-merged") {
+			t.Fatalf("whoami listed a merged ticket:\n%s", got)
+		}
 		for _, part := range []string{"worker-1", "T-1 claim=1 status=assigned", "stale=true by=v2", filepath.Join(f.home, "worktrees", key, "T-1-c1"), "spec v3", specPath, "stop_for: T-1/c1:stall", "[R-9] Reserved choice"} {
 			if !strings.Contains(got, part) {
 				t.Fatalf("whoami missing %q:\n%s", part, got)

@@ -30,24 +30,9 @@ type ReadyPR struct {
 	At     string `json:"at"`
 }
 
-// MarshalJSON keeps empty collections as arrays, including for the zero value.
-func (n NeedsYou) MarshalJSON() ([]byte, error) {
-	type plain NeedsYou
-	if n.Items == nil {
-		n.Items = []NeedsYouItem{}
-	}
-	if n.ReadyPRs == nil {
-		n.ReadyPRs = []ReadyPR{}
-	}
-	if n.OrgChanges == nil {
-		n.OrgChanges = []json.RawMessage{}
-	}
-	return json.Marshal(plain(n))
-}
-
 func (f Factory) NeedsYou(ctx context.Context) (NeedsYou, error) {
-	var n NeedsYou
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,kind,COALESCE(ticket,''),body,spec_version,urgent,created_at,created_by FROM item WHERE state='open' ORDER BY urgent DESC,created_at,id")
+	n := NeedsYou{Items: []NeedsYouItem{}, ReadyPRs: []ReadyPR{}, OrgChanges: []json.RawMessage{}}
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,kind,COALESCE(ticket,''),body,spec_version,urgent,created_at,created_by FROM item WHERE state='open' ORDER BY urgent DESC,created_at,CAST(substr(id,3) AS INTEGER)")
 	if err != nil {
 		return n, err
 	}
