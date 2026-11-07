@@ -83,16 +83,16 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 		return err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	var handle, text, gate sql.NullString
+	var handle, state, text, gate sql.NullString
 	var attempts int
-	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,o.text,o.needs_worktree,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL AND o.attempts<5", id).Scan(&handle, &text, &gate, &attempts)
+	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL AND o.attempts<5", id).Scan(&handle, &state, &text, &gate, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("outbox %d: %w", id, err)
 	}
-	if !handle.Valid || handle.String == "" {
+	if !handle.Valid || handle.String == "" || state.String == contract.StateExited {
 		return nil
 	}
 	if gate.Valid && gate.String != "" && !worktreeExists(filepath.Join(f.Store.Home, "worktrees", f.Store.Key, strings.Replace(gate.String, "/c", "-c", 1))) {

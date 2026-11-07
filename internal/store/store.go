@@ -53,6 +53,9 @@ func RelativeWithin(root, path string) string {
 }
 func Open(repoDir string) (*Store, error) { return open(repoDir, Migrations) }
 func open(repoDir string, migrations fs.FS) (*Store, error) {
+	if _, err := migrationNames(migrations); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	home, err := Home()
@@ -170,11 +173,19 @@ func (s *Store) check(ctx context.Context, expected int) error {
 		return fmt.Errorf("invalid schema version %q: %w", version, err)
 	}
 	if n < expected {
-		return fmt.Errorf("schema version %d is older than expected %d", n, expected)
+		action := fmt.Sprintf("apply internal/store/migrations/%03d.sql by hand", n)
+		if n < 1 {
+			action = fmt.Sprintf("store incomplete: delete %s and run again", s.Path)
+		}
+		return fmt.Errorf("store is version %d, binary expects %d: %s", n, expected, action)
 	}
 	return nil
 }
 func create(ctx context.Context, db *sql.DB, repoPath string, migrations fs.FS) error {
+	names, err := migrationNames(migrations)
+	if err != nil {
+		return err
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -193,7 +204,7 @@ func create(ctx context.Context, db *sql.DB, repoPath string, migrations fs.FS) 
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
 	}
-	for _, name := range migrationNames(migrations) {
+	for _, name := range names {
 		data, err := fs.ReadFile(migrations, name)
 		if err != nil {
 			return err

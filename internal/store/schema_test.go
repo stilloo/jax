@@ -1,10 +1,13 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"io/fs"
 	"path/filepath"
-	"reflect"
+	"slices"
+	"strconv"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -16,7 +19,7 @@ func TestSchemaMatchesDesign(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(Schema); err != nil {
+	if err := create(context.Background(), db, "/repo/.git", Migrations); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
@@ -69,15 +72,19 @@ func TestSchemaMatchesDesign(t *testing.T) {
 		}
 		rows.Close()
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("schema columns = %#v; want %#v", got, want)
+	for table, columns := range want {
+		for _, column := range columns {
+			if !slices.Contains(got[table], column) {
+				t.Errorf("base column %s.%s missing from %v", table, column, got[table])
+			}
+		}
 	}
 	var version string
 	if err := db.QueryRow("SELECT value FROM kv WHERE key = 'schema_version'").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "1" {
-		t.Fatalf("schema version = %q; want 1", version)
+	if version != strconv.Itoa(ExpectedVersion()) {
+		t.Fatalf("schema version = %q; want %d", version, ExpectedVersion())
 	}
 }
 
@@ -86,10 +93,12 @@ func TestEmbeddedMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 0 {
-		t.Fatalf("unexpected initial migrations: %v", names)
+	for i, name := range names {
+		if want := fmt.Sprintf("migrations/%03d.sql", i+1); name != want {
+			t.Errorf("migration=%s want=%s", name, want)
+		}
 	}
-	if ExpectedVersion() != 1 {
-		t.Fatalf("expected version = %d; want 1", ExpectedVersion())
+	if ExpectedVersion() != 1+len(names) {
+		t.Fatalf("expected version=%d want=%d", ExpectedVersion(), 1+len(names))
 	}
 }

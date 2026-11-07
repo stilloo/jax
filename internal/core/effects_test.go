@@ -297,3 +297,52 @@ func TestConcurrentOutboxDelivery(t *testing.T) {
 		t.Fatalf("successful delivery left lock file: %v", err)
 	}
 }
+
+func TestOutboxWaitsForLiveHandle(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
+			f := remoteFactory(t)
+			calls := runtimeProbe(t)
+			assignTicket(t, f, "T-1", "worker-1")
+			if _, err := f.Store.DB.Exec("UPDATE agent SET desired='stopped'; UPDATE agent SET handle='h1',last_state='exited' WHERE name='worker-1'"); err != nil {
+				t.Fatal(err)
+			}
+			if missing {
+				if _, err := f.Store.DB.Exec("UPDATE agent SET handle=NULL,last_state='idle' WHERE name='worker-1'"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("JAX_TEST_RUNTIME_FAIL", "1")
+			for i := 0; i < 2; i++ {
+				if err := f.Pass(context.Background(), "", &strings.Builder{}); err != nil {
+					t.Fatal(err)
+				}
+				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND attempts=0"); got != "1" {
+					t.Fatalf("pass %d consumed attempt: pending=%s", i+1, got)
+				}
+			}
+			if _, err := os.Stat(calls); !os.IsNotExist(err) {
+				t.Fatalf("dead or missing handle was called: %v", err)
+			}
+			if _, err := f.Store.DB.Exec("UPDATE agent SET handle='h2',last_state=NULL WHERE name='worker-1'"); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("JAX_TEST_RUNTIME_FAIL", "")
+			for i := 0; i < 2; i++ {
+				if err := f.Pass(context.Background(), "", &strings.Builder{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NOT NULL AND attempts=0"); got != "1" {
+				t.Fatalf("new handle did not deliver=%s", got)
+			}
+			data, err := os.ReadFile(calls)
+			if err != nil || strings.Count(string(data), "\n") != 1 || !strings.Contains(string(data), `"handle":"h2"`) {
+				t.Fatalf("delivery calls=%q: %v", data, err)
+			}
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='side_effect'"); got != "0" {
+				t.Fatalf("skip logged a failed effect=%s", got)
+			}
+		})
+	}
+}

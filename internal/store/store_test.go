@@ -76,13 +76,13 @@ func TestOpenPathsAndVersions(t *testing.T) {
 	if linked.Key != s.Key || linked.Path != s.Path {
 		t.Fatalf("linked worktree has different store: %+v", linked)
 	}
-	for _, version := range []string{"0", "2"} {
+	for _, version := range []int{ExpectedVersion() - 1, ExpectedVersion() + 1} {
 		if _, err := s.DB.Exec("UPDATE kv SET value=? WHERE key='schema_version'", version); err != nil {
 			t.Fatal(err)
 		}
 		opened, err := Open(repo)
-		if version == "0" {
-			if err == nil || !strings.Contains(err.Error(), "schema version 0") || !strings.Contains(err.Error(), "expected 1") {
+		if version < ExpectedVersion() {
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store is version %d", version)) || !strings.Contains(err.Error(), fmt.Sprintf("binary expects %d", ExpectedVersion())) {
 				t.Fatalf("older schema: %v", err)
 			}
 		} else {
@@ -134,7 +134,7 @@ func TestConcurrentNewStoreOpen(t *testing.T) {
 			if s.Path != path || s.Key != key {
 				t.Errorf("iteration %d: stores disagree: %s/%s vs %s/%s", iteration, s.Path, s.Key, path, key)
 			}
-			if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "1" {
+			if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != fmt.Sprint(ExpectedVersion()) {
 				t.Errorf("version=%s", got)
 			}
 			if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='repo_path'"); got != s.RepoPath {
@@ -307,7 +307,7 @@ func TestNewStoreMigrations(t *testing.T) {
 	if err := os.Link(candidate, s.Path); err != nil {
 		t.Fatal(err)
 	}
-	if opened, err := open(repo, failed); err == nil || !strings.Contains(err.Error(), "schema version 3") || !strings.Contains(err.Error(), "expected 4") {
+	if opened, err := open(repo, failed); err == nil || !strings.Contains(err.Error(), "store is version 3") || !strings.Contains(err.Error(), "binary expects 4") {
 		if opened != nil {
 			opened.Close()
 		}
