@@ -308,3 +308,4 @@ by the orchestrator, fast-forward to `main`, §9 row.
 | Slice | Status | Commit | Lines | Notes |
 |---|---|---|---|---|
 | V1a | done 2026-11-07 | local ff `2760de7` | 3492 (core 3221 + fake 271) | contiguity check, fs.FS seam, refusal names the file to apply by hand, exited-agent delivery guard; panel 1+1 judges, no findings (dress rehearsal of V1b passed) |
+| V1b | done 2026-11-07 | local ff `ab052ba` | 3492 (unchanged) | one file, `001.sql` (1→2), pinned SQL verbatim; hand apply via `sqlite3` verified, second apply refused by the guard; no live store exists, so V2 may merge |
