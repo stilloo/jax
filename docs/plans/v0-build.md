@@ -1,0 +1,286 @@
+# jax v0: build plan
+
+From `docs/design/v0.md` r11, frozen 2026-11-07. v0.1 is built (plan
+`v0.1-build.md`, core 3,195 lines). v0 adds the real runtime, the forge
+backends, hooks, the dispatcher role, the v0 pass steps and commands, and
+the exit gate: one unattended day on a bare repo with real Claude and Codex
+workers.
+
+Process is v0.1's: one slice = one local branch `sachin/v0-<slice>` in
+`.worktrees/s1`, built by Codex from a handoff, panel-reviewed (Codex +
+Claude judges, union and verify, mutation-checked tests), one batch fix,
+fast-forwarded into local `main`, logged in §9. Nothing is pushed.
+
+Budget: v0 target ≈ 1,500 new core lines (core ≈ 4,700 after v0) plus three
+backends ≤ 300 lines each (design §1). `make lines` per slice in §9; a D7
+simplification pass runs after V6; an overrun past the target is Sachin's
+call (decision 10 pattern).
+
+## 1. Slices, in order
+
+| # | Slice | Design § | Target lines | Done when |
+|---|---|---|---|---|
+| V1a | Migration loader: contiguous `NNN.sql`, `ExpectedVersion = 1 + count`; no schema change | 4.1 | 20 | store tests pass with zero and with one migration file |
+| V1b | **Migration PR, alone**: `001.sql` adds `ticket.done_ref`, `assignment.ref`, `assignment.head`, `outbox.ticket` | 4.1 | (SQL) | a v0.1 store opens at version 2; schema test lists the columns |
+| V2 | Forge: `internal/forge`, `jax-forge-github`, `jax-forge-git`, `req done --ref`, `ready <ticket>`, merge detection via forge, `ref_closed`, checks-red doorbell, `forge check`, drills on both forges | 6, 8, 10, 11 step 1, 13.5 | 450 + 2 backends | V2 tests and drills pass on `github` (over `fakegh`) and `git` |
+| V3 | Working-in-T (decision 26), `__hook`, hook configs, Codex idle, doorbell replay on respawn; stall and reassign use it | 6, 9, 11 steps 2–3, 7–8, 13.4, 16 d26 | 350 | V3 tests pass; TestReviewStallEffects flipped to doorbells |
+| V4 | `internal/trust`, argv/env building, `jax-runtime-rex`, `runtime check`, `__echo-agent` | 13.1, 13.3, 14.1 config, 16 d28–29 | 250 + backend 300 | `jax runtime check rex` passes on this machine |
+| V5a | Pass v0 steps 3 (full), 4, 5, 6, 7 (stops), 9, 11, sleep, export push; `up`/`down`/`stop`/`start`, timer | 11, 12, 14.1 | 400 | pass tests on the test clock |
+| V5b | Commands: `peek`, `send`/`inbox`, `taste promote`/`strike`, `answer --rule`, `req blocked`, `spec propose --clarify`/`--reopens`, dispatcher clarifications, `ticket add --replaces`, `org_change` detection | 6, 7, 8, 14.1 | 450 | command tests pass |
+| V6 | Role files, first doorbell, `whoami` messages, dispatcher role (judge flow); drill 3 with liveness on the test clock; `forge check git`; the unattended-day procedure | 13.4, 14.1, 1 | 150 + roles | exit gate green except the GitHub check |
+| — | D7 simplification pass, then the unattended day (human-run), then `forge check github` once jax's GitHub account exists | 1 | | v0 done |
+
+Total target ≈ 2,070 new lines before D7, 1,500 after.
+
+## 2. Pinned interfaces (V1–V2, so later slices build against them)
+
+### 2.1 Migration `001.sql` (version 1 → 2)
+
+```sql
+ALTER TABLE ticket     ADD COLUMN done_ref TEXT;      -- cleared with the other done fields
+ALTER TABLE assignment ADD COLUMN ref TEXT;           -- opaque landing ref, kept after done fields clear
+ALTER TABLE assignment ADD COLUMN head TEXT;          -- last submitted head for the claim
+ALTER TABLE outbox     ADD COLUMN ticket TEXT;        -- set only by doorbells that send the agent to a ticket
+```
+
+`done_pr`/`assignment.pr` stay and are dual-written while the ref is an
+integer; readers use `COALESCE(ref, CAST(pr AS TEXT))`. Dropped in a later
+migration once nothing reads them. `ExpectedVersion()` becomes
+`1 + len(migrations)`; files are `NNN.sql`, contiguous from `001`.
+
+### 2.2 Forge contract (`contract/forge.go`)
+
+```go
+type ForgeLandedReq  struct{ Repo, Ref, Head, Base string }
+type ForgeLandedResp struct{ State, Head string }           // open|landed|closed|unknown
+type ForgeChecksReq  struct{ Repo, Ref, Head string }
+type ForgeChecksResp struct{ State, Detail string }         // green|red|pending|unknown
+type ForgeVerdictReq struct{ Repo, Ref, Head, Ticket string; SpecVersion int; Result, Text string }
+```
+
+`jax-forge-<name> <op>` with `[forge.env]` from config added to the
+environment; `capabilities` → `{"contract":1,"ops":[...]}`. Errors as in
+§13.1. The exec + JSON caller is `internal/runtime.Call` generalised to a
+binary prefix; `internal/forge` is a thin wrapper.
+
+- `github`: `ref` = PR number; `landed`: `gh pr view <ref> --json
+  state,headRefOid` → MERGED `landed`, CLOSED `closed`, else `open`, error
+  `unknown`; `checks`: `gh pr view --json statusCheckRollup,mergeable`,
+  every entry except context `jax/ready` SUCCESS/NEUTRAL/SKIPPED and
+  MERGEABLE → `green`; FAILURE/ERROR/CONFLICTING → `red`; in progress →
+  `pending`; UNKNOWN → `unknown`; `verdict`: `gh api -X POST
+  repos/{owner}/{repo}/statuses/<head> -f state=success|failure -f
+  context=jax/ready -f description=<text>`, then `gh pr edit --body` adding
+  `Produced by jax, ticket <T>, spec v<n>` if absent (CRLF-safe). All `gh`
+  calls run in `repo` with `GH_CONFIG_DIR` from `[forge.env]` when set.
+- `git`: `ref` = branch; `git -C <repo> fetch --prune origin`; tip =
+  `origin/<ref>` if it exists; `landed` when tip or `head` is an ancestor
+  of `origin/<default>` and differs from `base` (response head = the one
+  that landed); `closed` when `head != ""` and the branch is gone without
+  landing; else `open` (`detail` "not pushed" when the branch is absent).
+  `checks` = `green`/"no checks"; `verdict` = no-op. `<default>` =
+  `origin/HEAD`.
+
+### 2.3 Core changes for the forge (V2)
+
+- `req done T --claim n --sha S --ref R`: sets `done_ref = R`,
+  `assignment.ref = R`, `assignment.head = S`; `done_pr`/`assignment.pr` =
+  R when integer. `--pr` is removed (v0.1 compatibility is not needed: no
+  live store).
+- Done fields: `done_pr, done_ref, done_head_sha, done_spec_version,
+  done_family`, always cleared together.
+- `jax ready <ticket>`: checks 1–6 per §10 r11; gate row `detail =
+  {"ref":R,"head":S}`; `ready` and merge detection match on ref and head.
+- `needs-you --json`: `ready` rows `{ticket, ref, head, at}` and
+  `ready_prs` (same rows, `pr` as integer or omitted) until consumers move;
+  a ticket with an open `ref_closed` item is excluded.
+- Merge detection (pass step 1): for every assignment with `ref` and
+  `pr_merged_seen = 0` whose ticket is not merged/cancelled: `landed(repo,
+  ref, head, base)`. `landed`: current claim → `merged`, `pr_merged_seen =
+  1`, `merged_ungated` violation if done fields cleared, landed head ≠
+  `assignment.head`, or no passing gate row for that head; replaced claim →
+  if the landed head equals a later claim's `base_sha`, nothing (carried
+  forward) else violation + `old_claim_merged` once. `closed`: current
+  claim → item `ref_closed` if none open for the claim; nothing else;
+  polling continues. `unknown`/`open`: nothing. Then for `done` tickets
+  with `open` refs, `checks`: `red` → outbox owner `<T>: checks red, fix in
+  <worktree>` with `needs_worktree` and `outbox.ticket = T`, once per head
+  (log row `checks_red`).
+- `item.kind` gains `ref_closed`; `answer` closes it like `old_claim_merged`.
+- `jax forge check <name>`: creates a scratch branch in a clone of `repo`,
+  pushes, for `github` opens a PR (`gh pr create`), asserts `landed` open
+  with that head, `checks` ∈ the four states, `verdict` idempotent, then
+  merges (`gh pr merge --squash` / push to default) and asserts `landed`,
+  then a second branch deleted unmerged asserts `closed`; cleans up. Exit 0
+  or a one-line reason. Does not open the store (a repo path argument).
+
+### 2.4 Working-in-T (V3, decision 26)
+
+- Delivery writes `log(kind='delivered', agent, detail='{"outbox":<id>,"ticket":"<T or null>"}')`.
+- `__hook` writes `log(kind='hook', agent, result=<event>, detail=<json>)`.
+- Consumed: the first `hook` row for the agent with `result='prompt'` and
+  `id > delivered.id`; for `unsupported`-prompt CLIs (Codex, per U6): if the
+  agent's last hook before `delivered.id` is `stop` or none, the first hook
+  after it; else the first hook after the first `stop` after it.
+- `WorkingIn(agent) []ticket`: tickets `in_progress` under it; plus, if a
+  consumed ticket doorbell exists since `spawned_at`, its ticket; else every
+  ticket it owns. Used by `assign` (`:lost`), `review` stall (`:stall`) and
+  pass step 7 (`stop` only if active and T ∈ WorkingIn).
+- `outbox.ticket` set by: assign, answer, reread nudge, merge main, checks
+  red, `send --ticket`. NULL for: reassigned-stop, stall, first doorbell.
+- Respawn (step 3): ticket doorbells with `delivered` after the previous
+  `spawned_at` and no consumption are re-queued (new rows, same text and
+  ticket) after the role doorbell.
+
+### 2.5 Hooks (V3)
+
+Events: `start`, `prompt`, `pre_tool`, `post_tool`, `stop`. Hook command:
+`$JAX_HOME/bin/jax __hook <event>` (absolute path; `$JAX_HOME/bin/jax` is
+the installed binary, §14.2). Claude: `stores/<key>/hooks/claude.json`
+written at spawn with `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse`, `Stop`. Codex: `homes/<key>/<agent>/.codex/hooks.json` with
+the events U6 confirms. `__hook`: hidden command; reads the JSON payload;
+actor = `JAX_AGENT` if set, else the payload `cwd` when it is an agent home,
+else exit 0 silently; writes the `hook` row, `last_hook`, `last_hook_at`,
+`last_hook_cwd`; never opens a transaction longer than that. Exit 0 always
+(a hook must never block the CLI).
+
+### 2.6 Trust and argv (V4)
+
+- `internal/trust`: `Ensure(cli, paths, store)` and `Release(store)`.
+  Lock `$JAX_HOME/trust.lock`; record `$JAX_HOME/trust.json` =
+  `{"<file>":{"<key>":{"prior":<json|null>,"stores":["<key>",…]}}}` before
+  editing; Codex: `[projects."<path>"] trust_level = "trusted"` in
+  `$CODEX_HOME/config.toml` (default `~/.codex`); Claude:
+  `projects["<path>"].hasTrustDialogAccepted = true` and the bypass key U5
+  names in `$CLAUDE_CONFIG_DIR/.claude.json` (default `~/.claude.json`);
+  parse → change → temp file → rename. `Release` drops the store from each
+  entry; when empty, restore `prior` (or delete) and remove the entry.
+- argv: `cli` from config, then jax's: Claude `--model <m>` (if set),
+  `--settings <hooks>`, `--add-dir $JAX_HOME/worktrees/<key>`; Codex `-m <m>`
+  (if set), `--dangerously-bypass-hook-trust`, `-c
+  check_for_update_on_startup=false`, `-c followUpQueueMode=queue`. env:
+  config `env` + `JAX_AGENT=<name>`.
+
+### 2.7 `jax-runtime-rex` (V4, ≤ 300 lines)
+
+Handle `<session>/<block>`. Session `jax-<key>` (`rex new` if missing).
+`spawn`: `rex block list --json` for a live block labelled `name` → reuse;
+else `rex run -s <session> --label <name> -c <cwd> --focus=false --json --
+env K=V… <argv>`; for interactive spawns poll `rex capture` until the input
+prompt regex for the CLI matches (Claude `❯`, Codex `›`), 30 s, else error
+with the screen. `doorbell`: `rex send -b <block> <text>` then `rex
+send-key -b <block> enter`. `status`: `rex block inspect --json` → exited
+if the process is gone; Claude Code `program_status` if Rex reports it;
+else `unsupported`. `stop`: `send-key ctrl+c` twice, `rex block close`,
+then kill the process group if alive. `capture`: last N lines. `wait`:
+poll `inspect` until exit or timeout. Verify the exact Rex CLI shapes in
+the V4 handoff before pinning regexes.
+
+## 3. Slice detail and required tests
+
+### V1a / V1b
+Tests: loader accepts `001.sql`, rejects a gap (`001`, `003`), version =
+1 + count; a v0.1 store (schema 1) opens and migrates to 2 with the four
+columns present; the migration PR touches only `internal/store/migrations/`.
+
+### V2
+Tests: forge client errors and timeouts → `unknown`; `github` mapping table
+through `fakegh` (MERGED/CLOSED/OPEN × rollup states × mergeable, own
+context excluded); `git` forge against a bare repo: not pushed, open,
+landed, carried-forward (ancestor of a later base), force-pushed head
+landing (mismatch), deleted unmerged (`closed`); merge detection rows per
+§6 incl. `ref_closed` once and polling continuing; checks-red doorbell once
+per head and again after a new head; `ready <ticket>` each check failing
+alone, `unknown` retry 3×, gate row with ref; `needs-you` `ready` excludes
+an open `ref_closed`; `forge check git` passes against the drill bare repo;
+drills pass with `forge = "github"` (fakegh) and `forge = "git"`.
+
+### V3
+Tests: `__hook` writes rows and fields; actor from `JAX_AGENT`, from a home
+cwd, ignored from a claim worktree without `JAX_AGENT`; consumption rule for
+`prompt` CLIs and for Codex (idle delivery, busy delivery, long tool call
+keeps `pre_tool`); `WorkingIn`: fresh spawn → all owned, consumed T → T,
+consumed U → U, queued-unconsumed T → previous; reassign and stall set
+`stop_for` exactly then; replay of unconsumed doorbells on respawn; Codex
+idle nudge via hooks; `TestReviewStallEffects` rewritten to doorbells; a
+drill where the fake runtime's steps call `__hook`.
+
+### V4
+Spikes first (orchestrator, before the handoff): U5 (bypass key), U6 (Codex
+hook env, `UserPromptSubmit`). Tests: trust upsert idempotent, two stores,
+pre-existing entry restored, crash between record and edit, lock held;
+argv building per CLI; `runtime check rex` on this machine (echo agent:
+prompt within 30 s, doorbell echoed, idempotent spawn, status, stop kills
+child, headless `--exit 3`, doorbell while busy seen after the turn); a
+Claude and a Codex spawn each reach the prompt with no dialog (manual,
+recorded in notes).
+
+### V5a
+Tests on the test clock: three restarts in an hour → `dead` (from `restart`
+log rows); re-stop of a `desired = stopped` agent; pushes update
+`last_push_*`; hung (15 min, `pre_tool` 2 h) restart then `dead`; progress
+nudge then `over_time`; step 7 active test and stop by reason using
+`WorkingIn`; over-time per size once per claim; step 11 one doorbell for
+unseen items; sleep gap → `wake` row and clock restart; export push at most
+every 10 min with `export_remote`; `up`/`down` set `desired`, spawn the
+timer (headless runtime spawn of a `jax pass` loop) and release trust;
+`stop`/`start` permissions (human counted; `start` counted; first `up` not).
+
+### V5b
+Tests: `peek` redacts tokens/keys (pinned regex list); `send`/`inbox`
+with `--expect` expiry doorbells (step 8) and `--ticket`; `taste
+promote`/`strike`, `answer --rule`; `req blocked` → `blocked` + item;
+`--clarify` → `clarified` item, dispatcher `spec accept` of it, human-only
+`answer`; `--reopens`; `ticket add --replaces` (owns equality, deps
+rewrite, cancel, items closed); `org_change` on config hash change,
+`change_pending` while `in_progress`, role change deferred until no
+claims; `needs-you` `org_changes` since the last digest (`kv.last_digest`).
+
+### V6
+Role files embedded and written once; first doorbell text; `whoami` unread
+messages; dispatcher role mandates union-then-verify and `jax review` with
+`families`; drill 3 re-run with liveness steps (hooks from the fake's
+scenario, test clock); `make drills` green on both forges; `drills/README.md`
+gains the unattended-day procedure (bare repo, `jax up`, merge in a clone,
+push, `jax down`) and the binary criterion (zero violations, every ticket
+merged). The day itself and `forge check github` are human-run, after D7.
+
+## 4. Order of work inside a slice
+
+Tests first for each rule, then the code. `go vet ./... && go test ./...
+&& make test` before reporting. Schema changes only in V1b; any other
+schema need is a QUESTION.
+
+## 5. Out of v0 (do not build)
+
+`jax-channel-telegram`, schedules, `hosts`, multi-machine, drill 1 (cold
+resume, v0.2), `release`, `panel`, `registry`, `log`, `channel run`,
+`merge`, `claim`, `retro`; dropping `done_pr`/`assignment.pr` (a later
+migration).
+
+## 6. QUESTION protocol
+
+As v0.1: `QUESTION FOR REVIEWER: <one line>` with options; stop that
+thread. Conservative choices that change no rule go in
+`implementation-notes.md` under "Deviations".
+
+## 7. Review per slice
+
+Code panel (Codex + Claude judges, union and verify, at least one mutation
+per guard run in a scratch copy), one batch fix to the same worker, re-run
+by the orchestrator, fast-forward to `main`, §9 row.
+
+## 8. Risks
+
+- Rex CLI shapes (`rex run --json`, `block inspect`, `program_status`) were
+  spiked on 2026-11-05; re-verify before pinning V4 regexes.
+- U5/U6 may change the hook event list or the bypass key; V3 pins the
+  mapping so only the config files change.
+- Real CLIs in the unattended day spend subscription quota (Sachin, Q4).
+- The day may surface timing bugs the fake cannot (§20); they become tickets.
+
+## 9. Slice log
+
+| Slice | Status | Commit | Lines | Notes |
+|---|---|---|---|---|
