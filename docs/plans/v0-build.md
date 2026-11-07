@@ -65,7 +65,7 @@ type ForgeChecksResp struct{ State, Detail string }         // green|red|pending
 type ForgeVerdictReq struct{ Repo, Ref, Head, Ticket string; SpecVersion int; Result, Text string }
 ```
 
-`jax-forge-<name> <op>` with `[forge.env]` from config added to the
+`jax-forge-<name> <op>` with `[forge_env]` from config added to the
 environment; `capabilities` → `{"contract":1,"ops":[...]}`. Errors as in
 §13.1. The exec + JSON caller is `internal/runtime.Call` generalised to a
 binary prefix, with a per-op timeout: 30 s for every op except `wait`
@@ -80,7 +80,7 @@ binary prefix, with a per-op timeout: 30 s for every op except `wait`
   repos/{owner}/{repo}/statuses/<head> -f state=success|failure -f
   context=jax/ready -f description=<text>`, then `gh pr edit --body` adding
   `Produced by jax, ticket <T>, spec v<n>` if absent (CRLF-safe). All `gh`
-  calls run in `repo` with `GH_CONFIG_DIR` from `[forge.env]` when set.
+  calls run in `repo` with `GH_CONFIG_DIR` from `[forge_env]` when set.
 - `git`: `ref` = branch; `git -C <repo> fetch --prune origin`; tip =
   `origin/<ref>` if it exists; `landed` when tip or `head` is an ancestor
   of `origin/<default>` and differs from `base` (response head = the one

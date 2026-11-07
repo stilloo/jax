@@ -390,7 +390,7 @@ The config is one TOML file:
 runtime = "rex"
 forge = "github"                  # or "git" for a bare repo
 pass_every = "2m"
-[forge.env]
+[forge_env]
 GH_CONFIG_DIR = "~/.jax/gh"       # jax's own gh login
 
 [[agent]]
