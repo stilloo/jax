@@ -20,8 +20,8 @@ call (decision 10 pattern).
 
 | # | Slice | Design § | Target lines | Done when |
 |---|---|---|---|---|
-| V1a | Migration loader: contiguous `NNN.sql`, `ExpectedVersion = 1 + count`; no schema change | 4.1 | 20 | store tests pass with zero and with one migration file |
-| V1b | **Migration PR, alone**: `001.sql` adds `ticket.done_ref`, `assignment.ref`, `assignment.head`, `outbox.ticket` | 4.1 | (SQL) | a v0.1 store opens at version 2; schema test lists the columns |
+| V1a | Migration loader and tests made migration-aware: contiguous `NNN.sql`, `ExpectedVersion = 1 + count`, a new store runs the embedded files at creation, an older store is refused (never migrated by the binary); schema test asserts base columns as a subset; `deliver` skips an agent with no live handle or last status `exited` without counting an attempt (§11 step 2) | 4.1, 11 step 2 | 60 | store tests pass with zero and with one test-only migration file; delivery test |
+| V1b | **Migration PR, alone**: `001.sql` adds `ticket.done_ref`, `assignment.ref`, `assignment.head`, `outbox.ticket` | 4.1 | (SQL) | the diff touches only `internal/store/migrations/001.sql`; a fresh store is created at version 2; `sqlite3 jax.db < 001.sql` by hand takes a v0.1 store to 2 and the binary then opens it; V2 merges only after that is applied to every live store (today: none) |
 | V2 | Forge: `internal/forge`, `jax-forge-github`, `jax-forge-git`, `req done --ref`, `ready <ticket>`, merge detection via forge, `ref_closed`, checks-red doorbell, `forge check`, drills on both forges | 6, 8, 10, 11 step 1, 13.5 | 450 + 2 backends | V2 tests and drills pass on `github` (over `fakegh`) and `git` |
 | V3 | Working-in-T (decision 26), `__hook`, hook configs, Codex idle, doorbell replay on respawn; stall and reassign use it | 6, 9, 11 steps 2–3, 7–8, 13.4, 16 d26 | 350 | V3 tests pass; TestReviewStallEffects flipped to doorbells |
 | V4 | `internal/trust`, argv/env building, `jax-runtime-rex`, `runtime check`, `__echo-agent` | 13.1, 13.3, 14.1 config, 16 d28–29 | 250 + backend 300 | `jax runtime check rex` passes on this machine |
@@ -30,7 +30,11 @@ call (decision 10 pattern).
 | V6 | Role files, first doorbell, `whoami` messages, dispatcher role (judge flow); drill 3 with liveness on the test clock; `forge check git`; the unattended-day procedure | 13.4, 14.1, 1 | 150 + roles | exit gate green except the GitHub check |
 | — | D7 simplification pass, then the unattended day (human-run), then `forge check github` once jax's GitHub account exists | 1 | | v0 done |
 
-Total target ≈ 2,070 new lines before D7, 1,500 after.
+Total target ≈ 2,100 new lines before D7, 1,500 after.
+
+Spikes: U6 (Codex hook environment and `UserPromptSubmit`) runs before the V3
+handoff; U5 (Claude's bypass-dialog key) before the V4 handoff. Both by the
+orchestrator, results pinned into the handoff.
 
 ## 2. Pinned interfaces (V1–V2, so later slices build against them)
 
@@ -46,7 +50,10 @@ ALTER TABLE outbox     ADD COLUMN ticket TEXT;        -- set only by doorbells t
 `done_pr`/`assignment.pr` stay and are dual-written while the ref is an
 integer; readers use `COALESCE(ref, CAST(pr AS TEXT))`. Dropped in a later
 migration once nothing reads them. `ExpectedVersion()` becomes
-`1 + len(migrations)`; files are `NNN.sql`, contiguous from `001`.
+`1 + len(migrations)`; files are `NNN.sql`, contiguous from `001`. An existing
+store is never migrated by the binary: the human applies `sqlite3 jax.db <
+001.sql` (§4.1); a new store runs every embedded file at creation with the
+`.` lines skipped; a binary refuses an older store, naming both versions.
 
 ### 2.2 Forge contract (`contract/forge.go`)
 
@@ -61,7 +68,8 @@ type ForgeVerdictReq struct{ Repo, Ref, Head, Ticket string; SpecVersion int; Re
 `jax-forge-<name> <op>` with `[forge.env]` from config added to the
 environment; `capabilities` → `{"contract":1,"ops":[...]}`. Errors as in
 §13.1. The exec + JSON caller is `internal/runtime.Call` generalised to a
-binary prefix; `internal/forge` is a thin wrapper.
+binary prefix, with a per-op timeout: 30 s for every op except `wait`
+(`timeout_s` + 5 s); `internal/forge` is a thin wrapper.
 
 - `github`: `ref` = PR number; `landed`: `gh pr view <ref> --json
   state,headRefOid` → MERGED `landed`, CLOSED `closed`, else `open`, error
@@ -122,9 +130,11 @@ binary prefix; `internal/forge` is a thin wrapper.
   `id > delivered.id`; for `unsupported`-prompt CLIs (Codex, per U6): if the
   agent's last hook before `delivered.id` is `stop` or none, the first hook
   after it; else the first hook after the first `stop` after it.
-- `WorkingIn(agent) []ticket`: tickets `in_progress` under it; plus, if a
-  consumed ticket doorbell exists since `spawned_at`, its ticket; else every
-  ticket it owns. Used by `assign` (`:lost`), `review` stall (`:stall`) and
+- `WorkingIn(agent) []ticket`: tickets `in_progress` under it; plus the
+  ticket of the **latest** consumed ticket doorbell since `spawned_at` (by
+  `delivered.id`) when the agent still owns it; if nothing was consumed since
+  `spawned_at`, every ticket it owns; if the latest consumed names a ticket
+  it no longer owns, nothing more. Used by `assign` (`:lost`), `review` stall (`:stall`) and
   pass step 7 (`stop` only if active and T ∈ WorkingIn).
 - `outbox.ticket` set by: assign, answer, reread nudge, merge main, checks
   red, `send --ticket`. NULL for: reassigned-stop, stall, first doorbell.
@@ -180,9 +190,17 @@ the V4 handoff before pinning regexes.
 ## 3. Slice detail and required tests
 
 ### V1a / V1b
-Tests: loader accepts `001.sql`, rejects a gap (`001`, `003`), version =
-1 + count; a v0.1 store (schema 1) opens and migrates to 2 with the four
-columns present; the migration PR touches only `internal/store/migrations/`.
+Tests (V1a, with a test-only migration file through an `fs.FS` seam, the
+embedded set staying empty): loader accepts `001.sql`, rejects a gap
+(`001`, `003`); version = 1 + count; a new store runs the file at creation
+(`.` lines skipped, guard intact) and ends at the new version with the
+column present; a version-2 binary refuses a version-1 store naming both;
+applying the file twice by hand fails on the guard and changes nothing;
+schema test asserts the base columns as a subset and `schema_version =
+ExpectedVersion()`. `deliver`: attempts unchanged while the agent's handle
+is NULL or its last status is `exited`; delivered once a handle exists.
+V1b: no Go change; the existing suite passes with `001.sql` embedded; the
+diff touches only that file.
 
 ### V2
 Tests: forge client errors and timeouts → `unknown`; `github` mapping table
@@ -203,12 +221,14 @@ cwd, ignored from a claim worktree without `JAX_AGENT`; consumption rule for
 keeps `pre_tool`); `WorkingIn`: fresh spawn → all owned, consumed T → T,
 consumed U → U, queued-unconsumed T → previous; reassign and stall set
 `stop_for` exactly then; replay of unconsumed doorbells on respawn; Codex
-idle nudge via hooks; `TestReviewStallEffects` rewritten to doorbells; a
-drill where the fake runtime's steps call `__hook`.
+idle nudge via hooks; `TestReviewStallEffects` rewritten to doorbells; two consumed
+doorbells → the latest; the latest names a ticket no longer owned → only
+`in_progress` tickets; a drill where the fake runtime's steps call `__hook`.
 
 ### V4
-Spikes first (orchestrator, before the handoff): U5 (bypass key), U6 (Codex
-hook env, `UserPromptSubmit`). Tests: trust upsert idempotent, two stores,
+Spike U5 (bypass key) first (U6 ran before V3). Tests: `wait` with
+`timeout_s = 40` on an echo agent exiting at 35 s returns `exited` (the
+per-op timeout); trust upsert idempotent, two stores,
 pre-existing entry restored, crash between record and edit, lock held;
 argv building per CLI; `runtime check rex` on this machine (echo agent:
 prompt within 30 s, doorbell echoed, idempotent spawn, status, stop kills
@@ -225,14 +245,17 @@ nudge then `over_time`; step 7 active test and stop by reason using
 unseen items; sleep gap → `wake` row and clock restart; export push at most
 every 10 min with `export_remote`; `up`/`down` set `desired`, spawn the
 timer (headless runtime spawn of a `jax pass` loop) and release trust;
-`stop`/`start` permissions (human counted; `start` counted; first `up` not).
+`stop`/`start` permissions (human counted; `start` counted; first `up` not);
+available workers exclude `exited` (`assign` and step 10, both tested).
 
 ### V5b
 Tests: `peek` redacts tokens/keys (pinned regex list); `send`/`inbox`
 with `--expect` expiry doorbells (step 8) and `--ticket`; `taste
 promote`/`strike`, `answer --rule`; `req blocked` → `blocked` + item;
 `--clarify` → `clarified` item, dispatcher `spec accept` of it, human-only
-`answer`; `--reopens`; `ticket add --replaces` (owns equality, deps
+`answer`, human `spec reject` of it applies the reverse patch as a new
+version with the original `affects` (a conflicting reverse exits 3 with no
+change); `--reopens`; `ticket add --replaces` (owns equality, deps
 rewrite, cancel, items closed); `org_change` on config hash change,
 `change_pending` while `in_progress`, role change deferred until no
 claims; `needs-you` `org_changes` since the last digest (`kv.last_digest`).
