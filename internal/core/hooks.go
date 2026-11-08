@@ -42,21 +42,24 @@ func WriteHookConfigs(key, agent string) error {
 			data, _ = json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
 			data = append(data, '\n')
 		}
-		old, err := os.ReadFile(path)
-		if err == nil && bytes.Equal(old, data) {
-			continue
-		}
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
+		if err := writeIfChanged(path, data); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+func writeIfChanged(path string, data []byte) error {
+	old, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
 }
 func Hook(ctx context.Context, cwd, env, event string, in io.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)

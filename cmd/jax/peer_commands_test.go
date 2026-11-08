@@ -14,6 +14,12 @@ func TestPeerMessagesInboxReplayAndHumanRefusalCLI(t *testing.T) {
 	if out := f.run(t, "worker-1", 0, "send", "worker-2", "question", "--expect", "30m", "--ticket", "T-1"); out != "M-1" {
 		t.Fatal(out)
 	}
+	if out := f.run(t, "worker-2", 0, "whoami"); !strings.Contains(out, "M-1 from worker-1 [T-1] [expect by 2026-11-05T00:30:00Z]\nquestion") {
+		t.Fatal(out)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM message WHERE id='M-1' AND read_at IS NULL"); got != "1" {
+		t.Fatal("whoami consumed message", got)
+	}
 	out := f.run(t, "worker-2", 0, "--rid", "inbox-read", "inbox")
 	if !strings.Contains(out, "M-1 from worker-1") || !strings.Contains(out, "question") {
 		t.Fatal(out)

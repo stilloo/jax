@@ -116,6 +116,32 @@ func TestSpawnAndStatus(t *testing.T) {
 		t.Fatalf("unknown state=%s", status.State)
 	}
 }
+
+func TestSpawnAndStopReportEventLogFailure(t *testing.T) {
+	for _, op := range []string{"spawn", "stop"} {
+		t.Run(op, func(t *testing.T) {
+			f := newFakeFixture(t)
+			spawn := contract.SpawnReq{Name: "worker-1", Cwd: f.home}
+			log := filepath.Join(f.dir, "log.jsonl")
+			var req any = spawn
+			if op == "stop" {
+				f.call(t, "spawn", spawn, &contract.SpawnResp{}, false)
+				if err := os.Remove(log); err != nil {
+					t.Fatal(err)
+				}
+				req = contract.StopReq{Handle: "worker-1"}
+			}
+			if err := os.MkdirAll(log, 0700); err != nil {
+				t.Fatal(err)
+			}
+			var response contract.ErrorResp
+			f.call(t, op, req, &response, true)
+			if !strings.Contains(response.Error.Message, "log.jsonl") {
+				t.Fatal(response)
+			}
+		})
+	}
+}
 func TestDoorbellMismatch(t *testing.T) {
 	f := newFakeFixture(t)
 	f.scenario(t, "[[agent.worker-1.step]]\non='expected'\nrun=[]\n")

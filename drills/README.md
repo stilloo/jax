@@ -19,6 +19,9 @@ click, and the pass detects it.
 Every drill must have **zero violation log rows**, zero failed side effects,
 and no failed fake scenario. The dispatcher creates tickets, assigns work,
 and submits reviews, so these actions do not count as human violations.
+The separate `TestRoleDoorbellPrecedesHumanAssignment` regression deliberately
+makes one human `assign` write and asserts exactly its counted violation;
+it verifies the role doorbell arrived first in the fake runtime event log.
 The fake proves state and ordering rules; these tests do not model real
 agent timing or hosted GitHub behavior. Cold resume is outside these drills.
 
@@ -78,6 +81,32 @@ Test: `TestDrill3NeedsUserRoundTrip`.
 
 **Pass:** the question is listed, answered, recorded in taste, and resumed
 successfully by the doorbell scenario with no intervening human command.
+
+## Drill 3 liveness
+
+Test: `TestDrill3Liveness`, using the fake runtime and test clock.
+
+1. An assignment doorbell starts T-1. Scripted `pre_tool` and `post_tool`
+   hooks record activity under worker-1's identity. Refresh the hook ten
+   minutes later, then pass at twenty minutes: no restart or dead item.
+2. At sixteen minutes since the last hook, pass again. Require a hung
+   restart, a runtime stop before the replacement spawn, and the unconsumed
+   assignment replayed after the replacement's role doorbell. Its second
+   `req start` must succeed with `no-op`.
+3. Keep the replacement alive with hooks while the assignment has no push
+   for over an hour. Across two passes, require exactly one status doorbell
+   naming T-1, with `outbox.ticket = 'T-1'`.
+4. Verify every scripted step ran, with zero violations, dead items, failed
+   side effects, or fake-scenario failures. The drill uses a ten-minute pass
+   interval so its deliberate time advances do not look like laptop sleep.
+
+**Pass:** fresh hooks preserve the session, silence retires it and replays
+work, and an alive owner with no push receives one ticket status request.
+`TestDrill3NeedsUserRoundTrip` continues to test the question/answer path.
+
+`TestForgeCheckGit` separately runs the built `jax forge check git` against
+scratch local repositories. It requires exit 0 and all five contract checks
+to print `PASS`, without network access.
 
 ## Drill 4: forced stall
 
@@ -157,3 +186,174 @@ Test: `TestUnattendedPass`.
 workers in order, creates their worktrees before the scenario commands,
 and leaves both tickets in progress. The second pass skips both busy
 workers and leaves T-3 queued, without human intervention.
+
+## The unattended day
+
+This is the human-run v0 exit gate, after the automated drills. It exercises
+real timing with Claude and Codex workers against a local bare Git repo.
+
+### Prerequisites
+
+Run `jax runtime check rex` and require every check to pass. Install the
+chosen jax build at `$JAX_HOME/bin/jax`, with `jax-runtime-rex` and
+`jax-forge-git` on `PATH`; the default `JAX_HOME` is `~/.jax`. Agents must
+already be logged into their CLIs. Configure `$JAX_HOME/config.toml` with a
+Claude dispatcher, one Claude worker and one Codex worker:
+
+```toml
+runtime = "rex"
+forge = "git"
+pass_every = "2m"
+
+[[agent]]
+name = "dispatcher"
+role = "dispatcher"
+family = "claude"
+cli = ["claude", "--dangerously-skip-permissions"]
+
+[[agent]]
+name = "worker-1"
+role = "worker"
+family = "claude"
+cli = ["claude", "--dangerously-skip-permissions"]
+
+[[agent]]
+name = "worker-2"
+role = "worker"
+family = "openai"
+cli = ["codex", "--dangerously-bypass-approvals-and-sandbox"]
+```
+
+Choose models and judge commands in the role instructions as appropriate.
+The shipped dispatcher role requires two model families, the union of their
+findings, and verification against the diff before submitting a review.
+
+### Setup
+
+Use a new directory and a fresh store for this day. From a shell outside
+any agent home or claim worktree, create a bare repo and its first clone:
+
+```sh
+mkdir jax-day
+cd jax-day
+git init --bare --initial-branch=main origin.git
+git clone origin.git work
+cd work
+cat > spec.md <<'SPEC'
+[S-1] Create day-a.txt containing exactly Alpha and a newline.
+[S-2] Create day-b.txt containing exactly Bravo and a newline.
+[S-3] Create day-c.txt containing exactly Charlie and a newline.
+[S-4] Create day-d.txt containing exactly Delta and a newline.
+SPEC
+git add spec.md
+git commit -m 'Freeze unattended-day tasks'
+git push -u origin main
+jax spec freeze spec.md
+cat > tickets.toml <<'TICKETS'
+[[ticket]]
+id = "T-1"
+title = "Write Alpha"
+body = "Implement S-1; touch only day-a.txt. Verify its exact contents."
+owns = ["S-1"]
+size = "s"
+[[ticket]]
+id = "T-2"
+title = "Write Bravo"
+body = "Implement S-2; touch only day-b.txt. Verify its exact contents."
+owns = ["S-2"]
+size = "s"
+[[ticket]]
+id = "T-3"
+title = "Write Charlie"
+body = "Implement S-3; touch only day-c.txt. Verify its exact contents."
+owns = ["S-3"]
+size = "s"
+[[ticket]]
+id = "T-4"
+title = "Write Delta"
+body = "Implement S-4; touch only day-d.txt. Verify its exact contents."
+owns = ["S-4"]
+size = "s"
+TICKETS
+JAX_AGENT=dispatcher jax ticket add tickets.toml
+rm tickets.toml
+```
+
+The ticket cut is a dispatcher action; running it as a human would record
+an A10 violation. The four tickets have disjoint files and no dependencies.
+Keep the initial clone as the human command directory. Create a second
+clone for human merges, outside the agent homes and claim worktrees:
+
+```sh
+cd ..
+git clone origin.git merge
+cd work
+jax up
+```
+
+### Run
+
+Leave it alone. During the day the human's only actions are `jax needs-you`,
+`jax answer <N> "<answer>"` when needed, and merging ready refs. Run human
+commands from the initial clone, without `JAX_AGENT`. Never type into an
+agent pane. The timer runs passes, workers run the tasks, and the dispatcher
+runs reviews and `jax ready <T>`.
+
+For a ref listed as ready by `jax needs-you`, fetch it into the merge clone,
+fast-forward main, and push to the bare repo. Substitute the listed branch
+for the example ref:
+
+```sh
+cd ../merge
+git fetch origin jax/T-1-c1
+git switch main
+git merge --ff-only FETCH_HEAD
+git push origin main
+cd ../work
+```
+
+If the fast-forward is refused, leave the merge for the worker to update
+its branch. Repeat for each ready ref; the pass detects the pushed merges.
+
+### Acceptance and shutdown
+
+Run the acceptance queries **immediately before `jax down`**, after the
+pass has detected all four merges. Locate this repo's store from the spec
+path printed by `jax whoami`: `jax.db` is beside that path's `spec/`
+directory. Substitute its absolute path below:
+
+```sh
+day_store='/absolute/path/to/the/day-store/jax.db'
+sqlite3 "$day_store" "SELECT count(*) FROM log WHERE kind='violation';"
+sqlite3 "$day_store" "SELECT count(*) FROM ticket;"
+sqlite3 "$day_store" "SELECT count(*) FROM ticket WHERE status<>'merged';"
+sqlite3 "$day_store" "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%';"
+```
+
+The required results are `0`, `4`, `0`, `0`. The human must also report that
+they typed into no agent pane. These are binary criteria: every ticket
+merged, no violations, no failed side effects, and no human pane input.
+Save the results, then stop the factory from the initial clone:
+
+```sh
+jax down
+sqlite3 "$day_store" "SELECT command,result FROM log WHERE kind='violation';"
+```
+
+`down` deliberately records a counted violation. After measurement, expect
+that single `down` violation row and nothing else; it is outside the saved
+acceptance results. Verify no failed side effects were added during shutdown.
+
+After the unattended day passes, run the GitHub forge check last, against
+a throwaway private repository under jax's own GitHub login. Authenticate
+that login in `~/.jax/gh` first, and use the same `GH_CONFIG_DIR` in any
+configured `[forge_env]`:
+
+```sh
+GH_CONFIG_DIR=~/.jax/gh jax forge check github --repo '<owner>/jax-forge-check-<date>'
+```
+
+Substitute jax's account owner and the date. Require all check lines to
+print `PASS`, then follow the printed cleanup command. This hosted check
+and the unattended day are human-run; automated tests use fake CLIs and
+scratch local repositories.

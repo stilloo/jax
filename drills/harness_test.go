@@ -228,7 +228,11 @@ owns=['S-2']
 }
 func (h *harness) scenario(text string) {
 	h.t.Helper()
-	h.write(filepath.Join(h.fake, "scenario.toml"), text)
+	var roles strings.Builder
+	for _, name := range []string{"dispatcher", "worker-1", "worker-2"} {
+		fmt.Fprintf(&roles, "[[agent.%s.step]]\non='You are %s in jax.'\n", name, name)
+	}
+	h.write(filepath.Join(h.fake, "scenario.toml"), roles.String()+text)
 }
 func (h *harness) value(query string, args ...any) string {
 	h.t.Helper()
@@ -297,6 +301,7 @@ run=[['jax','req','start','T-2','--claim','1']]
 func staffedHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
+	h.scenario("")
 	h.pass()
 	h.want("3", "SELECT count(*) FROM agent WHERE handle IS NOT NULL")
 	h.addTickets()

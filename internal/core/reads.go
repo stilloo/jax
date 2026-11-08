@@ -20,20 +20,16 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 	owner := ""
 	if name == "whoami" {
 		fmt.Fprintln(out, actor.Name)
-		mail, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM message WHERE recipient=? AND read_at IS NULL ORDER BY rowid", actor.Name)
-		if err := eachRow(mail, err, func() error {
-			var id string
-			if err := mail.Scan(&id); err != nil {
-				return err
-			}
-			fmt.Fprintln(out, "unread:", id)
-			return nil
-		}); err != nil {
-			return err
-		}
 		if actor.Role == "human" {
 			return f.brief(ctx, out)
 		}
+		mail, err := unreadMessages(func(query string, args ...any) (*sql.Rows, error) {
+			return f.Store.DB.QueryContext(ctx, query, args...)
+		}, actor.Name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprint(out, mail)
 		owner = actor.Name
 		var stop string
 		if err := f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT stop_for FROM agent WHERE name=?),'')", owner).Scan(&stop); err != nil {

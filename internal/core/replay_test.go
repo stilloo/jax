@@ -28,6 +28,8 @@ status) printf '{"state":"%s"}' "$JAX_TEST_SESSION_STATE";;
 spawn)
 test -f "$JAX_HOME/stores/$JAX_TEST_KEY/hooks/claude.json" || exit 1
 test -f "$JAX_HOME/homes/$JAX_TEST_KEY/worker-1/.codex/hooks.json" || exit 1
+test -f "$JAX_HOME/stores/$JAX_TEST_KEY/roles/worker.md" || exit 1
+test -f "$JAX_HOME/stores/$JAX_TEST_KEY/roles/dispatcher.md" || exit 1
 name=$(printf '%s' "$request" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')
 printf '{"handle":"%s"}' "$name";;
 *) printf '{}';;
@@ -62,7 +64,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='spawn' AND actor='worker-1'"); got != "1" {
 				t.Fatal(got)
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"); got != "0" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND ticket IS NOT NULL"); got != "0" {
 				t.Fatal("fresh spawn replayed historical delivery: " + got)
 			}
 			if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-1',status='done'"); err != nil {
@@ -111,7 +113,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"); got != "2" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND ticket IS NOT NULL"); got != "2" {
 				t.Fatal("replayed twice: " + got)
 			}
 			// A second death at the same timestamp must not replay the previous session.
@@ -119,7 +121,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"); got != "2" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND ticket IS NOT NULL"); got != "2" {
 				t.Fatal("older session replayed again: " + got)
 			}
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='spawn' AND actor='worker-1'"); got != "3" {
@@ -199,6 +201,7 @@ printf '{"handle":"late"}'
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='spawn' AND actor='worker-1'"); got != "0" {
 				t.Fatal("stale spawn created boundary: " + got)
 			}
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE text LIKE 'You are %'")
 		})
 	}
 }
@@ -257,11 +260,11 @@ func TestReplayRequiresCurrentOwnership(t *testing.T) {
 			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			want := "0"
+			want := "1"
 			if state == "owned" {
-				want = "1"
+				want = "2"
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND text='pending'"); got != want {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NOT NULL AND text='pending'"); got != want {
 				t.Fatalf("%s want %s", got, want)
 			}
 		})

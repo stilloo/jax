@@ -341,6 +341,10 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 	if err := WriteHookConfigs(f.Store.Key, a.Name); err != nil {
 		return f.agentFailure(ctx, "hook configs "+a.Name, err)
 	}
+	roles := filepath.Join(filepath.Dir(f.Store.Path), "roles")
+	if err := writeRoleFiles(roles); err != nil {
+		return f.agentFailure(ctx, "role files "+a.Name, err)
+	}
 	spawn, err := f.spawnRequest(a, current.Gen, home)
 	if a.Name == "timer" {
 		spawn, err = f.timerRequest(current.Gen)
@@ -354,35 +358,47 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 	}
 	f.passCrash("after-spawn")
 	adopted := false
-	err = f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass agents"}, func(tx *store.Tx) error {
+	req := store.Request{Actor: "pass", Command: "pass agents"}
+	result, err := f.Store.Write(ctx, req, func(tx *store.Tx) (string, error) {
 		var boundary int64
 		if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM log WHERE kind='spawn' AND actor=?", a.Name).Scan(&boundary); err != nil {
-			return err
+			return "", err
 		}
 		result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=?,last_state='unknown',last_hook=NULL,last_hook_at=NULL WHERE name=? AND handle IS NULL AND spawn_gen=? AND desired='running'", spawned.Handle, tx.At(), a.Family, a.Name, current.Gen)
 		if err != nil {
-			return err
+			return "", err
 		}
 		count, err := result.RowsAffected()
 		if err != nil || count == 0 {
-			return err
+			return "no-op", err
 		}
 		adopted = true
 		if a.Name != "timer" {
 			if err := applySpawnConfig(tx, a); err != nil {
-				return err
+				return "", err
 			}
 		}
 		if _, err := event(tx, a.Name, "spawn", "", 0, spawned.Handle); err != nil {
-			return err
+			return "", err
 		}
 		if a.Name == "timer" {
-			return setKV(tx, "timer_handle", spawned.Handle)
+			return "applied", setKV(tx, "timer_handle", spawned.Handle)
 		}
-		return replayDoorbells(tx, a.Name, boundary)
+		applied, err := appliedConfig(tx, a)
+		if err != nil {
+			return "", err
+		}
+		if err := tx.Outbox(a.Name, fmt.Sprintf("You are %s in jax. Read %s, then run jax whoami", a.Name, filepath.Join(roles, applied.Role+".md")), "", ""); err != nil {
+			return "", err
+		}
+		return "applied", replayDoorbells(tx, a.Name, boundary)
 	})
 	if err == nil && !adopted {
 		_, err = f.stopSession(ctx, a.Name, spawned.Handle, "", "unadopted", 0)
+	} else if err == nil {
+		if warnings := f.AfterCommit(ctx, req, result.Effects); len(warnings) > 0 {
+			err = stopFailure{warnings[0]}
+		}
 	}
 	return err
 }

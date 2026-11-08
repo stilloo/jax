@@ -171,6 +171,9 @@ func run(args []string, input io.Reader, output io.Writer) error {
 			state[req.Name] = selected
 		}
 		resp = contract.SpawnResp{Handle: selected.Handle}
+		if err := appendLog(dir, event{Op: "spawn", Name: req.Name, Cwd: req.Cwd, Argv: req.Argv}); err != nil {
+			return err
+		}
 	case "status":
 		status := contract.StateExited
 		if a := state[req.Handle]; a != nil {
@@ -180,6 +183,9 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	case "stop":
 		if a := state[req.Handle]; a != nil {
 			a.State = contract.StateExited
+		}
+		if err := appendLog(dir, event{Op: "stop", Name: req.Handle}); err != nil {
+			return err
 		}
 	case "doorbell":
 		if err := appendLog(dir, event{Op: "doorbell", Name: req.Handle, Text: req.Text}); err != nil {

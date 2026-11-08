@@ -24,6 +24,7 @@ printf '%s %s\n' "$1" "$request" >> "$JAX_LIVE_CALLS"
 case "$1" in
 status) test "$JAX_LIVE_STATUS_FAIL" != 1 || exit 1; printf '{"state":"%s"}' "$JAX_LIVE_STATE";;
 stop) test "$JAX_LIVE_STOP_FAIL" != 1 || exit 1; printf '{}';;
+doorbell) test "$JAX_LIVE_DOORBELL_FAIL" != 1 || exit 1; printf '{}';;
 spawn) if [ -n "$JAX_SPAWN_STARTED" ];then : > "$JAX_SPAWN_STARTED";while [ ! -e "$JAX_SPAWN_RELEASE" ];do sleep .01;done;fi; test "$JAX_LIVE_SPAWN_FAIL" != 1 || exit 1; name=$(printf '%s' "$request" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p'); printf '{"handle":"%s"}' "$name";;
 *) printf '{}';;
 esac

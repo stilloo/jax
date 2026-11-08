@@ -118,8 +118,16 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 	return id, tx.Outbox(recipient, id+" from "+actor.Name+"; run jax inbox", "", args.Ticket)
 }
 func (f Factory) Inbox(tx *store.Tx, actor Actor) (string, error) {
+	text, err := unreadMessages(tx.Query, actor.Name)
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.Exec("UPDATE message SET read_at=? WHERE recipient=? AND read_at IS NULL", tx.At(), actor.Name)
+	return text, err
+}
+func unreadMessages(query func(string, ...any) (*sql.Rows, error), recipient string) (string, error) {
 	var text strings.Builder
-	rows, err := tx.Query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,'') FROM message WHERE recipient=? AND read_at IS NULL ORDER BY rowid", actor.Name)
+	rows, err := query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,'') FROM message WHERE recipient=? AND read_at IS NULL ORDER BY rowid", recipient)
 	if err := eachRow(rows, err, func() error {
 		var id, sender, body, reply, ticket, expect string
 		if err := rows.Scan(&id, &sender, &body, &reply, &ticket, &expect); err != nil {
@@ -141,6 +149,5 @@ func (f Factory) Inbox(tx *store.Tx, actor Actor) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	_, err = tx.Exec("UPDATE message SET read_at=? WHERE recipient=? AND read_at IS NULL", tx.At(), actor.Name)
-	return text.String(), err
+	return text.String(), nil
 }

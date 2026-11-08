@@ -428,7 +428,11 @@ printf '%s' "$request" | "$JAX_TEST_FAKE_REAL" "$@"
 		Env        map[string]string
 		TrustPaths json.RawMessage `json:"trust_paths"`
 	}
-	if err := json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("spawn ")), &request); err != nil {
+	records := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	if len(records) != 2 || !bytes.HasPrefix(records[0], []byte("spawn ")) || !bytes.HasPrefix(records[1], []byte("doorbell ")) {
+		t.Fatalf("spawn must be followed by its role doorbell: %s", data)
+	}
+	if err := json.Unmarshal(bytes.TrimPrefix(records[0], []byte("spawn ")), &request); err != nil {
 		t.Fatalf("spawn request: %v %s", err, data)
 	}
 	paths, _ := filepath.Glob(filepath.Join(f.home, "stores", "*", "jax.db"))

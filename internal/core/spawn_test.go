@@ -92,6 +92,7 @@ func TestPassTrustBeforeSpawnAndFailureLog(t *testing.T) {
 			t.Setenv("JAX_SPAWN_REQUEST", calls)
 			t.Setenv("JAX_EXPECT_CODEX_CONFIG", file)
 			script := `#!/bin/sh
+ if [ "$1" != spawn ];then cat >/dev/null;printf '{}';exit 0;fi
  test -f "$JAX_EXPECT_CODEX_CONFIG" || exit 1
  cat > "$JAX_SPAWN_REQUEST"
  printf '{"handle":"new"}'
