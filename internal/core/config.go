@@ -10,11 +10,13 @@ import (
 )
 
 type Config struct {
-	Runtime      string        `toml:"runtime"`
-	ExportRemote string        `toml:"export_remote"`
-	PassEvery    string        `toml:"pass_every"`
-	TestClock    bool          `toml:"test_clock"`
-	Agents       []AgentConfig `toml:"agent"`
+	Forge        string            `toml:"forge"`
+	ForgeEnv     map[string]string `toml:"forge_env"`
+	Runtime      string            `toml:"runtime"`
+	ExportRemote string            `toml:"export_remote"`
+	PassEvery    string            `toml:"pass_every"`
+	TestClock    bool              `toml:"test_clock"`
+	Agents       []AgentConfig     `toml:"agent"`
 }
 type AgentConfig struct {
 	Name       string            `toml:"name"`
@@ -49,6 +51,12 @@ func LoadConfig() (Config, error) {
 	}
 	if keys := meta.Undecoded(); len(keys) != 0 {
 		return config, fmt.Errorf("unknown config keys: %v", keys)
+	}
+	if config.Forge == "" {
+		config.Forge = "git"
+	}
+	if config.Forge != "git" && config.Forge != "github" {
+		return config, fmt.Errorf("invalid forge: %s", config.Forge)
 	}
 	names := make(map[string]bool)
 	for _, agent := range config.Agents {

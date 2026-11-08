@@ -26,6 +26,7 @@ type harness struct {
 	t                             *testing.T
 	root, bin, repo, origin, home string
 	fake, github, key             string
+	forge                         string
 	env                           map[string]string
 	now                           time.Time
 	db                            *sql.DB
@@ -40,16 +41,16 @@ type runtimeEvent struct {
 type needsYou struct {
 	Items []struct{ ID, Kind, Ticket, Body string }
 	Ready []struct {
-		Ticket, Head string
-		PR           int
-	} `json:"ready_prs"`
+		Ticket, Ref, Head string
+		PR                int
+	} `json:"ready"`
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	started := time.Now()
 	root := t.TempDir()
-	h := &harness{t: t, root: root, bin: filepath.Join(root, "bin"), repo: filepath.Join(root, "clone"), origin: filepath.Join(root, "origin.git"), home: filepath.Join(root, "home"), fake: filepath.Join(root, "runtime"), github: filepath.Join(root, "github"), env: map[string]string{}, now: time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)}
+	h := &harness{t: t, forge: "github", root: root, bin: filepath.Join(root, "bin"), repo: filepath.Join(root, "clone"), origin: filepath.Join(root, "origin.git"), home: filepath.Join(root, "home"), fake: filepath.Join(root, "runtime"), github: filepath.Join(root, "github"), env: map[string]string{}, now: time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)}
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
 		if !strings.HasPrefix(name, "JAX_") && !strings.HasPrefix(name, "GIT_") {
@@ -65,7 +66,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, pkg := range map[string]string{"jax": "./cmd/jax", "jax-runtime-fake": "./cmd/jax-runtime-fake", "gh": "./drills/fakegh"} {
+	for name, pkg := range map[string]string{"jax": "./cmd/jax", "jax-runtime-fake": "./cmd/jax-runtime-fake", "gh": "./drills/fakegh", "jax-forge-git": "./cmd/jax-forge-git", "jax-forge-github": "./cmd/jax-forge-github"} {
 		h.exec(tree, false, 0, "go", "build", "-o", filepath.Join(h.bin, name), pkg)
 	}
 	h.env["PATH"] = h.bin + string(os.PathListSeparator) + h.env["PATH"]
@@ -73,6 +74,7 @@ func newHarness(t *testing.T) *harness {
 	h.env["JAX_FAKE_GH"], h.env["JAX_FAKE_GH_REMOTE"] = h.github, h.origin
 	h.env["GIT_CONFIG_NOSYSTEM"], h.env["GIT_CONFIG_GLOBAL"] = "1", os.DevNull
 	h.write(filepath.Join(h.home, "config.toml"), `runtime='fake'
+forge='github'
 test_clock=true
 [[agent]]
 name='dispatcher'
@@ -97,6 +99,9 @@ cli=['scripted-worker']
 	h.git(h.repo, "add", "spec.md")
 	h.commit(h.repo, "fixture")
 	h.git(h.repo, "push", "-qu", "origin", "HEAD")
+	h.env["GIT_SSH_COMMAND"] = "sh " + filepath.Join(tree, "drills/testdata/ssh")
+	h.env["GIT_SSH_VARIANT"] = "ssh"
+	h.git(h.repo, "remote", "set-url", "origin", "git@github.invalid:fixture/repo.git")
 	h.run(h.repo, 0, "spec", "freeze", filepath.Join(h.repo, "spec.md"))
 	paths, err := filepath.Glob(filepath.Join(h.home, "stores", "*", "jax.db"))
 	if err != nil || len(paths) != 1 {
@@ -332,6 +337,13 @@ func (h *harness) savePRs(state map[string]json.RawMessage) {
 }
 func (h *harness) merge(number int) {
 	h.t.Helper()
+	if h.forge == "git" {
+		clone := filepath.Join(h.root, "merge-clone")
+		h.git(h.root, "clone", "-q", h.origin, clone)
+		h.git(clone, "merge", "--ff-only", "origin/jax/T-1-c1")
+		h.git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+		return
+	}
 	state := h.prState()
 	var pr map[string]any
 	if err := json.Unmarshal(state[fmt.Sprint(number)], &pr); err != nil {
@@ -348,7 +360,11 @@ func (h *harness) merge(number int) {
 func (h *harness) done(ticket string, claim, pr int) string {
 	h.t.Helper()
 	head := h.pr(pr, ticket, claim)
-	h.run(h.worktree(ticket, claim), 0, "req", "done", ticket, "--claim", fmt.Sprint(claim), "--sha", head, "--pr", fmt.Sprint(pr))
+	ref := fmt.Sprint(pr)
+	if h.forge == "git" {
+		ref = fmt.Sprintf("jax/%s-c%d", ticket, claim)
+	}
+	h.run(h.worktree(ticket, claim), 0, "req", "done", ticket, "--claim", fmt.Sprint(claim), "--sha", head, "--ref", ref)
 	return head
 }
 func (h *harness) review(round, version int, head, findings string, code int) string {
@@ -361,12 +377,16 @@ func finding(id, state string) string {
 }
 func (h *harness) ready(pr int, head string) {
 	h.t.Helper()
-	out := h.run(h.repo, 0, "ready", fmt.Sprint(pr))
+	out := h.run(h.repo, 0, "ready", "T-1")
 	if strings.Count(out, "PASS ") != 6 || strings.Contains(out, "FAIL ") {
 		h.t.Fatalf("ready: %s", out)
 	}
 	n := h.digest()
-	if len(n.Ready) != 1 || n.Ready[0].Ticket != "T-1" || n.Ready[0].PR != pr || n.Ready[0].Head != head {
+	ref := fmt.Sprint(pr)
+	if h.forge == "git" {
+		ref = "jax/T-1-c1"
+	}
+	if len(n.Ready) != 1 || n.Ready[0].Ticket != "T-1" || n.Ready[0].Ref != ref || n.Ready[0].Head != head {
 		h.t.Fatalf("ready_prs=%+v", n.Ready)
 	}
 }

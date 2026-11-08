@@ -8,10 +8,32 @@ import (
 )
 
 func TestDrill5SpecAmendment(t *testing.T) {
+	for _, forge := range []string{"github", "git"} {
+		t.Run(forge, func(t *testing.T) { drill5(t, forge) })
+	}
+}
+func drill5(t *testing.T, forge string) {
 	h := staffedHarness(t)
+	h.forge = forge
+	ref := "17"
+	if forge == "git" {
+		ref = "jax/T-1-c1"
+		path := filepath.Join(h.home, "config.toml")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.write(path, strings.Replace(string(data), "forge='github'", "forge='git'", 1))
+		h.git(h.repo, "remote", "set-url", "origin", h.origin)
+	}
+
 	h.scenario(startWorkers)
 	h.assign("T-1", "worker-1")
 	h.assign("T-2", "worker-2")
+	// The branch must contain work beyond the assignment base.
+	h.write(filepath.Join(h.worktree("T-1", 1), "change.txt"), "implementation\n")
+	h.git(h.worktree("T-1", 1), "add", "change.txt")
+	h.commit(h.worktree("T-1", 1), "implement requirement")
 	head := h.done("T-1", 1, 17)
 	if out := h.review(1, 1, head, "", 0); out != "accepted" {
 		t.Fatalf("initial review=%s", out)
@@ -32,7 +54,7 @@ func TestDrill5SpecAmendment(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"req", "start", "T-1", "--claim", "1"},
-		{"req", "done", "T-1", "--claim", "1", "--sha", head, "--pr", "17"},
+		{"req", "done", "T-1", "--claim", "1", "--sha", head, "--ref", ref},
 	} {
 		if out := h.run(owner, 3, args...); out != "rejected:ticket is stale" {
 			t.Fatalf("request ignored unread amendment: %s", out)
@@ -40,9 +62,9 @@ func TestDrill5SpecAmendment(t *testing.T) {
 	}
 	h.run(owner, 0, "req", "reread", "T-1", "--claim", "1", "--version", "2")
 	h.run(owner, 0, "req", "start", "T-1", "--claim", "1")
-	h.run(owner, 0, "req", "done", "T-1", "--claim", "1", "--sha", head, "--pr", "17")
+	h.run(owner, 0, "req", "done", "T-1", "--claim", "1", "--sha", head, "--ref", ref)
 	h.want("2", "SELECT done_spec_version FROM ticket WHERE id='T-1'")
-	out := h.run(h.repo, 3, "ready", "17")
+	out := h.run(h.repo, 3, "ready", "T-1")
 	if strings.Count(out, "FAIL ") != 1 || !strings.Contains(out, "FAIL 4 review accepted: review spec is obsolete") {
 		t.Fatalf("old review did not fail check 4 alone: %s", out)
 	}

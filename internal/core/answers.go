@@ -53,8 +53,8 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string)
 				return "", err
 			}
 			fields := "status='done', updated_at=?"
-			if !t.DonePR.Valid || !t.DoneSHA.Valid || !t.DoneSpec.Valid || !t.DoneFamily.Valid || changed {
-				fields = "status='assigned', done_pr=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?"
+			if !t.DoneRef.Valid || !t.DoneSHA.Valid || !t.DoneSpec.Valid || !t.DoneFamily.Valid || changed {
+				fields = "status='assigned', done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?"
 			}
 			if err := tx.CAS(ticket, t.Rev, fields, tx.At()); err != nil {
 				return "", err

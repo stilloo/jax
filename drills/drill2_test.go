@@ -28,7 +28,7 @@ run=[['jax','req','start','T-1','--claim','2']]
 	secondTree := h.worktree("T-1", 2)
 	h.want(first, "SELECT base_sha FROM assignment WHERE ticket='T-1' AND claim=2")
 	h.want("T-1/c1:lost", "SELECT stop_for FROM agent WHERE name='worker-1'")
-	if out := h.run(firstTree, 3, "req", "done", "T-1", "--claim", "1", "--sha", first, "--pr", "17"); out != "rejected:not allowed for worker-1" {
+	if out := h.run(firstTree, 3, "req", "done", "T-1", "--claim", "1", "--sha", first, "--ref", "17"); out != "rejected:not allowed for worker-1" {
 		t.Fatalf("replaced owner request=%s", out)
 	}
 	h.write(filepath.Join(firstTree, "late.txt"), "late old-claim push\n")
@@ -55,9 +55,14 @@ run=[['jax','req','start','T-1','--claim','2']]
 	}
 	h.want("in_progress/worker-2/2", "SELECT status||'/'||owner||'/'||claim FROM ticket WHERE id='T-1'")
 	h.done("T-1", 2, 18)
-	if out := h.run(h.repo, 3, "ready", "17"); !strings.HasPrefix(out, "FAIL 1 claim and PR current:") {
+	if out := h.run(h.repo, 3, "ready", "17"); !strings.HasPrefix(out, "FAIL 1 claim and ref current:") {
 		t.Fatalf("old PR passed claim check: %s", out)
 	}
+	out := h.run(h.repo, 3, "ready", "T-1")
+	if !strings.HasPrefix(out, "PASS 1 claim and ref current:") || !strings.Contains(out, "PASS 2 head current:") {
+		t.Fatalf("current ref not selected: %s", out)
+	}
+	h.want("1", "SELECT count(*) FROM log WHERE kind='gate' AND ticket='T-1' AND claim=2 AND json_extract(detail,'$.ref')='18'")
 	h.want("18", "SELECT done_pr FROM ticket WHERE id='T-1'")
 	h.pass()
 	h.want("1", "SELECT count(*) FROM agent WHERE name='worker-1' AND stop_for IS NULL")
@@ -74,7 +79,7 @@ run=[['jax','req','start','T-1','--claim','2']]
 	ticketQuery := "SELECT * FROM ticket WHERE id='T-1'"
 	assignmentQuery := "SELECT * FROM assignment WHERE ticket='T-1' ORDER BY claim"
 	ticketBefore, assignmentsBefore := h.snapshot(ticketQuery), h.snapshot(assignmentQuery)
-	if out := h.run(firstTree, 3, "req", "done", "T-1", "--claim", "1", "--sha", late, "--pr", "17"); out != "rejected:not allowed for worker-1" {
+	if out := h.run(firstTree, 3, "req", "done", "T-1", "--claim", "1", "--sha", late, "--ref", "17"); out != "rejected:not allowed for worker-1" {
 		t.Fatalf("same owner stale claim=%s", out)
 	}
 	if got := h.snapshot(ticketQuery); got != ticketBefore {

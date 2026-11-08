@@ -21,6 +21,11 @@ func readyBinary(t *testing.T) string {
 	if out, err := exec.Command("go", "build", "-o", bin, "../../drills/fakegh").CombinedOutput(); err != nil {
 		t.Fatalf("build gh: %v %s", err, out)
 	}
+	for _, name := range []string{"git", "github"} {
+		if out, err := exec.Command("go", "build", "-o", filepath.Join(filepath.Dir(bin), "jax-forge-"+name), "../../cmd/jax-forge-"+name).CombinedOutput(); err != nil {
+			t.Fatalf("build forge: %v %s", err, out)
+		}
+	}
 	return bin
 }
 func readyFixture(t *testing.T, bin string) (Factory, string, map[string]any) {
@@ -32,7 +37,7 @@ func readyFixture(t *testing.T, bin string) (Factory, string, map[string]any) {
 	}
 	request(t, f, "start", RequestArgs{Claim: 1}, 0)
 	head := gitSpec(t, filepath.Dir(f.Store.RepoPath), "rev-parse", "HEAD")
-	request(t, f, "done", RequestArgs{Claim: 1, PR: 17, SHA: head}, 0)
+	request(t, f, "done", RequestArgs{Claim: 1, Ref: "17", SHA: head}, 0)
 	ticketWrite(t, f, "dispatcher", "review", func(tx *store.Tx) (string, error) {
 		return f.Review(tx, Actor{"dispatcher", "dispatcher"}, "T-1", 1, 1, 1, head, reviewText(""))
 	}, 0)
@@ -40,6 +45,15 @@ func readyFixture(t *testing.T, bin string) (Factory, string, map[string]any) {
 	dir := t.TempDir()
 	t.Setenv("JAX_FAKE_GH", dir)
 	t.Setenv("JAX_FAKE_GH_REMOTE", gitSpec(t, filepath.Dir(f.Store.RepoPath), "remote", "get-url", "origin"))
+	f.Config.Forge = "github"
+	gitSpec(t, filepath.Dir(f.Store.RepoPath), "remote", "set-url", "origin", "git@github.invalid:fixture/repo.git")
+	ssh, _ := filepath.Abs("../../drills/testdata/ssh")
+	t.Setenv("GIT_SSH_COMMAND", "sh "+ssh)
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	old := readySleep
+	readySleep = func(time.Duration) {}
+	t.Cleanup(func() { readySleep = old })
+
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	pr := map[string]any{"branch": "jax/T-1-c1", "state": "OPEN", "body": "Produced by jax, ticket T-1, spec v1", "checks": "SUCCESS", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}
 	writeReadyPR(t, dir, pr)
@@ -58,7 +72,7 @@ func writeReadyPR(t *testing.T, dir string, pr map[string]any) {
 func runReady(t *testing.T, f Factory, want int) (string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	code, err := f.Ready(context.Background(), Actor{"worker-1", "worker"}, 17, &out, &stderr)
+	code, err := f.Ready(context.Background(), Actor{"worker-1", "worker"}, "T-1", &out, &stderr)
 	if err != nil || code != want {
 		t.Fatalf("ready=%d want %d err=%v\n%s\n%s", code, want, err, &out, &stderr)
 	}
@@ -71,17 +85,9 @@ func TestReadyChecks(t *testing.T) {
 			f, dir, pr := readyFixture(t, bin)
 			switch failed {
 			case 1:
-				pr["body"] = "Original body"
-				shim := t.TempDir()
-				script := `#!/bin/sh
-if [ "$1" = pr ] && [ "$2" = edit ]; then printf 'edit refused' >&2; exit 1; fi
-exec "$JAX_TEST_READY_GH" "$@"
-`
-				if err := os.WriteFile(filepath.Join(shim, "gh"), []byte(script), 0700); err != nil {
+				if _, err := f.Store.DB.Exec("UPDATE ticket SET status='assigned' WHERE id='T-1'"); err != nil {
 					t.Fatal(err)
 				}
-				t.Setenv("JAX_TEST_READY_GH", bin)
-				t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 			case 2:
 				if _, err := f.Store.DB.Exec("UPDATE ticket SET done_head_sha='different' WHERE id='T-1'"); err != nil {
 					t.Fatal(err)
@@ -119,8 +125,11 @@ exec "$JAX_TEST_READY_GH" "$@"
 			}
 			for i, line := range lines {
 				prefix := "PASS"
-				if i+1 == failed {
+				if i+1 == failed || failed == 1 && i < 5 {
 					prefix = "FAIL"
+				}
+				if failed == 1 && i == 5 {
+					prefix = "SKIP"
 				}
 				if !strings.HasPrefix(line, fmt.Sprintf("%s %d ", prefix, i+1)) {
 					t.Fatalf("check %d=%s\n%s", i+1, line, out)
@@ -132,14 +141,18 @@ exec "$JAX_TEST_READY_GH" "$@"
 				result = "fail"
 				status = "failure"
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='gate' AND actor='worker-1' AND ticket='T-1' AND claim=1 AND result=?", result); got != "1" {
+			ticketClause := "ticket='T-1' AND claim=1"
+			if failed == 1 {
+				ticketClause = "ticket IS NULL AND claim IS NULL"
+			}
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='gate' AND actor='worker-1' AND "+ticketClause+" AND result=?", result); got != "1" {
 				t.Fatalf("gate rows=%s", got)
 			}
 			var detail struct {
-				PR   int
+				Ref  string
 				Head string
 			}
-			if err := json.Unmarshal([]byte(specValue(t, f.Store.DB, "SELECT detail FROM log WHERE kind='gate'")), &detail); err != nil || detail.PR != 17 || detail.Head == "" {
+			if err := json.Unmarshal([]byte(specValue(t, f.Store.DB, "SELECT detail FROM log WHERE kind='gate'")), &detail); err != nil || failed != 1 && (detail.Ref != "17" || detail.Head == "") {
 				t.Fatalf("gate detail=%+v %v", detail, err)
 			}
 			data, err := os.ReadFile(filepath.Join(dir, "prs.json"))
@@ -150,6 +163,12 @@ exec "$JAX_TEST_READY_GH" "$@"
 			json.Unmarshal(data, &state)
 			var statuses []map[string]string
 			json.Unmarshal(state["statuses"], &statuses)
+			if failed == 1 {
+				if len(statuses) != 0 {
+					t.Fatalf("no-ticket verdict: %s", data)
+				}
+				return
+			}
 			if len(statuses) != 1 || statuses[0]["state"] != status || statuses[0]["context"] != "jax/ready" {
 				t.Fatalf("status=%s", data)
 			}
@@ -303,7 +322,7 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 						t.Fatalf("missing ticket check=%s", out)
 					}
 				}
-				if !strings.Contains(out, "PASS 6 ") {
+				if !strings.Contains(out, "SKIP 6 checks: no ticket") {
 					t.Fatalf("GitHub check skipped=%s", out)
 				}
 				if specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='gate' AND ticket IS NULL AND claim IS NULL") != "1" {
@@ -312,7 +331,7 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 			}
 			if strings.HasPrefix(kind, "gh failure") {
 				lines := strings.Split(strings.TrimSpace(out), "\n")
-				if len(lines) != 6 || !strings.HasPrefix(lines[5], "FAIL 6 GitHub:") || !strings.Contains(lines[5], "unknown PR: 17") {
+				if len(lines) != 6 || kind == "gh failure" && (!strings.HasPrefix(lines[5], "FAIL 6 checks:") || !strings.Contains(out, "unknown, retry")) || kind == "gh failure no ticket" && lines[5] != "SKIP 6 checks: no ticket" {
 					t.Fatalf("missing gh failure reason: %s", out)
 				}
 				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='gate' AND result='fail'"); got != "1" {

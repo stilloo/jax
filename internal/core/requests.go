@@ -3,14 +3,15 @@ package core
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/stilloo/jax/internal/store"
 )
 
 type RequestArgs struct {
-	Claim, PR, Version int
-	SHA, Question      string
+	Claim, Version     int
+	Ref, SHA, Question string
 	Urgent             bool
 	Options            []string
 }
@@ -23,7 +24,7 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 	if ok, _ := Allowed(actor, "req "+op, PermissionArgs{Owner: t.Owner, Claim: args.Claim, CurrentClaim: t.Claim}); !ok {
 		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
 	}
-	if op == "start" && t.Status == "in_progress" || op == "done" && t.Status == "done" && t.DonePR.Valid && int(t.DonePR.Int64) == args.PR && t.DoneSHA.Valid && t.DoneSHA.String == args.SHA || op == "reread" && t.SpecRead == args.Version {
+	if op == "start" && t.Status == "in_progress" || op == "done" && t.Status == "done" && t.DoneRef.Valid && t.DoneRef.String == args.Ref && t.DoneSHA.Valid && t.DoneSHA.String == args.SHA || op == "reread" && t.SpecRead == args.Version {
 		return "no-op", nil
 	}
 	if err := f.EnsureAgents(tx); err != nil {
@@ -67,9 +68,16 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		if !family.Valid {
 			return "", store.Rejected{Reason: "agent has no recorded family"}
 		}
-		fields = "status='done', done_pr=?, done_head_sha=?, done_spec_version=?, done_family=?"
-		values = []any{args.PR, args.SHA, version, family.String}
-		if _, err := tx.Exec("UPDATE assignment SET pr=? WHERE ticket=? AND claim=?", args.PR, id, args.Claim); err != nil {
+		if args.Ref == "" || args.SHA == "" {
+			return "", store.Rejected{Reason: "ref and sha are required"}
+		}
+		var pr any
+		if n, err := strconv.Atoi(args.Ref); err == nil {
+			pr = n
+		}
+		fields = "status='done', done_pr=?, done_ref=?, done_head_sha=?, done_spec_version=?, done_family=?"
+		values = []any{pr, args.Ref, args.SHA, version, family.String}
+		if _, err := tx.Exec("UPDATE assignment SET pr=?,ref=?,head=? WHERE ticket=? AND claim=?", pr, args.Ref, args.SHA, id, args.Claim); err != nil {
 			return "", err
 		}
 	case "needs-user":

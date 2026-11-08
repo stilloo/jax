@@ -1,11 +1,11 @@
 # Factory drills
 
 Run `make drills` from the repository root. Each test builds `jax`,
-`jax-runtime-fake`, and the fake `gh` from the current tree into its own
-temporary `bin/`, first on `PATH`. Every drill uses a fresh bare origin,
+`jax-runtime-fake`, both forge backends, and the fake `gh` from the current
+tree into its own temporary `bin/`, first on `PATH`. Every drill uses a fresh bare origin,
 clone with one commit and a spec, `JAX_HOME`, runtime scenario, and PR state.
-The config uses the fake runtime and test clock, with a dispatcher and two
-workers: worker-1 is claude, worker-2 is openai.
+The config uses the GitHub forge, fake runtime and test clock, with a
+dispatcher and two workers: worker-1 is claude, worker-2 is openai.
 
 Human commands run from the clone, outside agent homes and claim worktrees.
 Dispatcher commands run from its home; worker commands run from their claim
@@ -39,8 +39,10 @@ Test: `TestDrill2ReplacedClaim`.
    then run the timer pass to repair it. Verify the recreated worktree's
    HEAD equals the recorded first pushed head, contains `first.txt`, and
    does not contain `late.txt`. Complete claim 2 with PR 18.
-6. Run `ready 17` and require exit 3 with check 1 failing. Run the timer pass
-   and verify the old stop flag was cleared with one applied stop log row.
+6. Run `ready 17`: numeric 17 is a ticket selector with no done ticket, so
+   checks 1–5 fail and check 6 is skipped (exit 3). Run `ready T-1` and
+   require checks 1–2 to pass for current ref 18. Run the timer pass and
+   verify the old stop flag was cleared with one applied stop log row.
 7. Finish worker-1's other assignment, then reassign T-1 back to worker-1
    as claim 3 and start it from the new worktree. From its claim-1 worktree,
    attempt `req done --claim 1` again. Require exit 3 and compare complete
@@ -49,8 +51,9 @@ Test: `TestDrill2ReplacedClaim`.
    verify both current completion and the claim-3 assignment record PR 20.
 
 **Pass:** obsolete-owner and same-owner stale-claim requests are refused;
-claim 2 repairs from its recorded base after a late push; the old PR fails
-check 1; the stop flag is cleared and logged; current claim 3 completes
+claim 2 repairs from its recorded base after a late push; readiness selects
+the current ticket ref and refuses a missing ticket; the stop flag is
+cleared and logged; current claim 3 completes
 successfully. All checks must hold.
 
 ## Drill 3: needs-user round trip
@@ -103,21 +106,26 @@ blocking and notification persist, and further review is refused.
 
 ## Drill 5: spec amendment round trip
 
-Test: `TestDrill5SpecAmendment`.
+Test: `TestDrill5SpecAmendment`, with GitHub and git variants. The git
+variant uses ref `jax/T-1-c1` in each completion request, checks `ready`
+rows by ref, and merges by fast-forwarding `main` in a second clone and
+pushing it to the bare origin. The same gate, amendment and cleanup
+assertions run for both forges.
 
 1. Spawn agents, create tickets, and assign T-1 and T-2 to their respective
-   workers. Assignment doorbells start both claims. Complete T-1, accept a
-   cross-family review at spec version 1, and verify `ready 17` passes.
+   workers. Assignment doorbells start both claims. Commit a change on T-1,
+   complete it with `req done --ref 17`, accept a
+   cross-family review at spec version 1, and verify `ready T-1` passes.
 2. From worker-1's worktree, propose a patch naming only T-1. From the human
    cwd, accept it. Verify version 2 lists only T-1 as affected.
 3. Check each owner's `whoami`: T-1 is stale at version 2; unlisted T-2
    remains fresh. T-1's `req start` and `req done` must both exit 3 until
    its owner confirms `req reread --version 2`.
-4. Reread, restart, and resubmit completion at version 2. Run `ready 17`:
+4. Reread, restart, and resubmit completion at version 2. Run `ready T-1`:
    check 4 alone must fail because the retained version-1 review is obsolete.
-5. Accept the next review at version 2. Require `ready 17` exit 0 with all
-   six checks passing and PR 17 listed under `ready_prs` in
-   `needs-you --json`.
+5. Accept the next review at version 2. Require `ready T-1` exit 0 with all
+   six checks passing and the ref listed under `ready` in
+   `needs-you --json` (numeric ref 17 also has `pr: 17` in `ready_prs`).
 6. Mark PR 17 merged and run the timer pass. Verify T-1 is `merged`, the
    assignment records the detected merge, its clean worktree is removed,
    and no `merged_ungated` violation exists.

@@ -28,11 +28,11 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			}
 			fmt.Fprintf(out, "%s %s %s%s\n%s\n\n", item.ID, item.Kind, item.Ticket, urgent, item.Body)
 		}
-		if len(n.ReadyPRs) > 0 {
+		if len(n.Ready) > 0 {
 			fmt.Fprintln(out, "Ready to merge:")
 		}
-		for _, pr := range n.ReadyPRs {
-			fmt.Fprintf(out, "%s PR #%d %s\n", pr.Ticket, pr.PR, pr.Head)
+		for _, pr := range n.Ready {
+			fmt.Fprintf(out, "%s %s %s\n", pr.Ticket, pr.Ref, pr.Head)
 		}
 		return nil
 	}

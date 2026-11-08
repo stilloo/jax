@@ -1,0 +1,9 @@
+#!/bin/sh
+# Route fixture GitHub URLs to the test's local bare repository.
+for arg do
+ case "$arg" in
+  "git-upload-pack "*) exec git-upload-pack "$JAX_FAKE_GH_REMOTE";;
+  "git-receive-pack "*) exec git-receive-pack "$JAX_FAKE_GH_REMOTE";;
+ esac
+done
+exit 1

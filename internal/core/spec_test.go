@@ -69,7 +69,7 @@ func specWrite(t *testing.T, s *store.Store, fn func(*store.Tx) (string, error),
 }
 func addSpecTicket(t *testing.T, s *store.Store, id, status, owner string) {
 	t.Helper()
-	_, err := s.DB.Exec("INSERT INTO ticket(id,title,body,epoch,owns,status,owner,claim,spec_read,done_pr,done_head_sha,done_spec_version,done_family,rev,updated_at) VALUES(?,?,?,1,'[\"S-1\"]',?,NULLIF(?,''),1,1,12,'abc',1,'openai',7,'before')", id, id, "body", status, owner)
+	_, err := s.DB.Exec("INSERT INTO ticket(id,title,body,epoch,owns,status,owner,claim,spec_read,done_pr,done_ref,done_head_sha,done_spec_version,done_family,rev,updated_at) VALUES(?,?,?,1,'[\"S-1\"]',?,NULLIF(?,''),1,1,12,'12','abc',1,'openai',7,'before')", id, id, "body", status, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestAcceptSpec(t *testing.T) {
 		if got := specValue(t, s.DB, "SELECT status FROM ticket WHERE id=?", id); got != status {
 			t.Fatalf("%s status=%s", id, got)
 		}
-		if got := specValue(t, s.DB, "SELECT count(*) FROM ticket WHERE id=? AND done_pr IS NULL AND done_head_sha IS NULL AND done_spec_version IS NULL AND done_family IS NULL AND rev=8 AND updated_at='2026-11-06T00:00:00Z'", id); got != "1" {
+		if got := specValue(t, s.DB, "SELECT count(*) FROM ticket WHERE id=? AND done_pr IS NULL AND done_ref IS NULL AND done_head_sha IS NULL AND done_spec_version IS NULL AND done_family IS NULL AND rev=8 AND updated_at='2026-11-06T00:00:00Z'", id); got != "1" {
 			t.Fatalf("%s completion not cleared atomically", id)
 		}
 	}

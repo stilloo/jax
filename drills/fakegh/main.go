@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -17,6 +18,18 @@ func main() {
 	}
 }
 func run(args []string) error {
+	repository := ""
+	var filtered []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-R" && i+1 < len(args) {
+			i++
+			repository = args[i]
+		} else {
+			filtered = append(filtered, args[i])
+		}
+	}
+	original := args
+	args = filtered
 	dir := os.Getenv("JAX_FAKE_GH")
 	if dir == "" {
 		return fmt.Errorf("JAX_FAKE_GH is not set")
@@ -30,6 +43,15 @@ func run(args []string) error {
 		return err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	calls, err := os.OpenFile(filepath.Join(dir, "calls.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(calls).Encode(map[string]any{"args": original, "repo": repository, "gh_config_dir": os.Getenv("GH_CONFIG_DIR")})
+	calls.Close()
+	if err != nil {
+		return err
+	}
 	path := filepath.Join(dir, "prs.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -38,6 +60,68 @@ func run(args []string) error {
 	state := map[string]json.RawMessage{}
 	if err := json.Unmarshal(data, &state); err != nil {
 		return err
+	}
+	save := func() error {
+		data, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, data, 0600)
+	}
+	value := func(flag string) string {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	remote := os.Getenv("JAX_FAKE_GH_REMOTE")
+	git := func(argv ...string) (string, error) {
+		out, err := exec.Command("git", append([]string{"--git-dir=" + remote}, argv...)...).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git: %w: %s", err, out)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if len(args) >= 2 && args[0] == "repo" && args[1] == "view" {
+		branch, err := git("symbolic-ref", "HEAD")
+		if err != nil {
+			return err
+		}
+		if repository == "" {
+			repository = "fixture/repo"
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"nameWithOwner": repository, "defaultBranchRef": map[string]string{"name": strings.TrimPrefix(branch, "refs/heads/")}})
+	}
+	if len(args) >= 2 && args[0] == "pr" && args[1] == "create" {
+		head := value("--head")
+		if head == "" {
+			out, err := exec.Command("git", "symbolic-ref", "--short", "HEAD").CombinedOutput()
+			if err != nil {
+				return err
+			}
+			head = strings.TrimSpace(string(out))
+		}
+		sha, err := git("rev-parse", "refs/heads/"+head)
+		if err != nil {
+			return err
+		}
+		number := 1
+		for key := range state {
+			if n, err := strconv.Atoi(key); err == nil && n >= number {
+				number = n + 1
+			}
+		}
+		state[strconv.Itoa(number)], err = json.Marshal(map[string]any{"branch": head, "state": "OPEN", "body": "", "headRefOid": sha, "checks": "SUCCESS", "mergeable": "MERGEABLE"})
+		if err != nil {
+			return err
+		}
+		if err := save(); err != nil {
+			return err
+		}
+		fmt.Printf("https://github.invalid/%s/pull/%d\n", repository, number)
+		return nil
 	}
 	if len(args) >= 3 && args[0] == "pr" {
 		raw, ok := state[args[2]]
@@ -48,46 +132,75 @@ func run(args []string) error {
 		if err := json.Unmarshal(raw, &pr); err != nil {
 			return err
 		}
+		branch := fmt.Sprint(pr["branch"])
+		if head, err := git("rev-parse", "refs/heads/"+branch); err == nil {
+			pr["headRefOid"] = head
+		} else if pr["headRefOid"] == nil {
+			return err
+		}
 		switch args[1] {
 		case "view":
-			out, err := exec.Command("git", "--git-dir="+os.Getenv("JAX_FAKE_GH_REMOTE"), "rev-parse", "refs/heads/"+fmt.Sprint(pr["branch"])).CombinedOutput()
-			if err != nil {
-				return fmt.Errorf("head: %w: %s", err, out)
+			fields := value("--json")
+			if strings.Contains(fields, "state") {
+				if n, ok := pr["landed_errors"].(float64); ok && n > 0 {
+					pr["landed_errors"] = n - 1
+					state[args[2]], _ = json.Marshal(pr)
+					if err := save(); err != nil {
+						return err
+					}
+					return fmt.Errorf("simulated landed failure")
+				}
 			}
-			pr["headRefOid"] = strings.TrimSpace(string(out))
 			if _, ok := pr["statusCheckRollup"]; !ok {
 				pr["statusCheckRollup"] = []any{map[string]any{"status": "COMPLETED", "conclusion": pr["checks"]}}
 			}
-			if sequence, ok := pr["mergeable_sequence"].([]any); ok && len(sequence) > 0 {
-				pr["mergeable"] = sequence[0]
-				pr["mergeable_sequence"] = sequence[1:]
-				state[args[2]], err = json.Marshal(pr)
-				if err != nil {
-					return err
+			if strings.Contains(fields, "mergeable") {
+				if seq, ok := pr["mergeable_sequence"].([]any); ok && len(seq) > 0 {
+					pr["mergeable"], pr["mergeable_sequence"] = seq[0], seq[1:]
 				}
-				saved, err := json.Marshal(state)
-				if err != nil {
-					return err
-				}
-				if err := os.WriteFile(path, saved, 0600); err != nil {
-					return err
-				}
+			}
+			state[args[2]], err = json.Marshal(pr)
+			if err != nil {
+				return err
+			}
+			if err := save(); err != nil {
+				return err
 			}
 			return json.NewEncoder(os.Stdout).Encode(pr)
 		case "edit":
-			if len(args) != 5 || args[3] != "--body" {
-				return fmt.Errorf("expected --body")
+			pr["body"] = value("--body")
+		case "merge":
+			target, err := git("symbolic-ref", "HEAD")
+			if err != nil {
+				return err
 			}
-			pr["body"] = args[4]
-			state[args[2]], err = json.Marshal(pr)
+			if _, err := git("update-ref", target, fmt.Sprint(pr["headRefOid"])); err != nil {
+				return err
+			}
+			pr["state"] = "MERGED"
+		case "close":
+			if pr["state"] == "MERGED" {
+				return fmt.Errorf("pull request already merged")
+			}
+			pr["state"] = "CLOSED"
 		default:
 			return fmt.Errorf("unsupported pr op")
 		}
+		if args[1] == "merge" || args[1] == "close" {
+			for _, arg := range args {
+				if arg == "--delete-branch" {
+					if _, err := git("update-ref", "-d", "refs/heads/"+branch); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		state[args[2]], err = json.Marshal(pr)
 	} else if len(args) >= 4 && args[0] == "api" && args[1] == "-X" && args[2] == "POST" {
 		status := map[string]string{"endpoint": args[3]}
 		for i := 4; i+1 < len(args); i += 2 {
-			key, value, _ := strings.Cut(args[i+1], "=")
-			status[key] = value
+			key, val, _ := strings.Cut(args[i+1], "=")
+			status[key] = val
 		}
 		var statuses []map[string]string
 		if raw := state["statuses"]; raw != nil {
@@ -102,9 +215,5 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	data, err = json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0600)
+	return save()
 }

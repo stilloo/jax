@@ -18,7 +18,7 @@ run=[['jax','req','start','T-1','--claim','1'],['jax','req','needs-user','T-1','
 [[agent.worker-1.step]]
 on='answered for T-1: %s'
 cd='{worktree T-1 1}'
-run=[['jax','req','start','T-1','--claim','1'],['jax','req','done','T-1','--claim','1','--sha','%s','--pr','17']]
+run=[['jax','req','start','T-1','--claim','1'],['jax','req','done','T-1','--claim','1','--sha','%s','--ref','17']]
 `, answer, head))
 	h.assign("T-1", "worker-1")
 	h.want("needs_user", "SELECT status FROM ticket WHERE id='T-1'")
@@ -41,13 +41,13 @@ run=[['jax','req','start','T-1','--claim','1'],['jax','req','done','T-1','--clai
 	resumeID := h.value("SELECT id FROM log WHERE kind='request' AND command='req done' AND actor='worker-1' AND result='applied'")
 	h.want("0", "SELECT count(*) FROM log WHERE actor LIKE 'human/%' AND id>? AND id<?", answerID, resumeID)
 	h.want("1", "SELECT count(*) FROM log WHERE kind='request' AND command='req start' AND actor='worker-1' AND result='applied' AND id>? AND id<?", answerID, resumeID)
-	h.ran("worker-1", h.worktree("T-1", 1), "jax", "req", "done", "T-1", "--claim", "1", "--sha", head, "--pr", "17")
+	h.ran("worker-1", h.worktree("T-1", 1), "jax", "req", "done", "T-1", "--claim", "1", "--sha", head, "--ref", "17")
 	bell, resumed := -1, -1
 	for i, event := range h.events() {
 		if event.Op == "doorbell" && strings.Contains(event.Text, "answered for T-1: "+answer) {
 			bell = i
 		}
-		if event.Op == "run" && strings.Join(event.Argv, " ") == "jax req done T-1 --claim 1 --sha "+head+" --pr 17" {
+		if event.Op == "run" && strings.Join(event.Argv, " ") == "jax req done T-1 --claim 1 --sha "+head+" --ref 17" {
 			resumed = i
 		}
 	}

@@ -11,6 +11,11 @@ func TestJSONRoundTrips(t *testing.T) {
 		value   any
 		literal string
 	}{
+		{ForgeLandedReq{Repo: "/repo", Ref: "feature", Head: "abc", Base: "def"}, `{"repo":"/repo","ref":"feature","head":"abc","base":"def"}`},
+		{ForgeLandedResp{State: "open", Head: "abc"}, `{"state":"open","head":"abc"}`},
+		{ForgeChecksReq{Repo: "/repo", Ref: "17", Head: "abc"}, `{"repo":"/repo","ref":"17","head":"abc"}`},
+		{ForgeChecksResp{State: "green", Detail: "no checks"}, `{"state":"green","detail":"no checks"}`},
+		{ForgeVerdictReq{Repo: "/repo", Ref: "17", Head: "abc", Ticket: "T-1", SpecVersion: 2, Result: "pass", Text: "ready"}, `{"repo":"/repo","ref":"17","head":"abc","ticket":"T-1","spec_version":2,"result":"pass","text":"ready"}`},
 		{CapabilitiesResp{Version, []string{"spawn", "status"}, false}, `{"contract":1,"ops":["spawn","status"],"hosts":false}`},
 		{SpawnReq{"worker-1", "/repo", []string{"worker", "--headless"}, map[string]string{"KEY": "value"}, true, []string{"/repo"}}, `{"name":"worker-1","cwd":"/repo","argv":["worker","--headless"],"env":{"KEY":"value"},"headless":true,"trust_paths":["/repo"]}`},
 		{SpawnResp{"h1"}, `{"handle":"h1"}`},

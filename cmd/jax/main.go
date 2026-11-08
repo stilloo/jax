@@ -5,9 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/stilloo/jax/internal/core"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 )
 
@@ -31,14 +31,15 @@ var commands = []command{
 	{"ticket add", "<file>", 1, 1, "", "", "", true},
 	{"assign", "<ticket> <agent>", 2, 2, "", "", "", true},
 	{"req start", "<ticket> --claim n", 1, 1, "", "claim", "", true},
-	{"req done", "<ticket> --claim n --sha S --pr P", 1, 1, "sha", "claim,pr", "", true},
+	{"req done", "<ticket> --claim n --sha S --ref R", 1, 1, "sha,ref", "claim", "", true},
 	{"req needs-user", "<ticket> --claim n <question> [--urgent] [--option <text>]...", 2, 2, "", "claim", "urgent", true},
 	{"req reread", "<ticket> --claim n --version v", 1, 1, "", "claim,version", "", true},
 	{"pass", "", 0, 0, "", "", "", true},
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source", "", "", true},
 	{"review", "<ticket> --claim n --spec-version v --head S --round r --file F", 1, 1, "head,file", "claim,spec-version,round", "", true},
-	{"ready", "<pr>", 1, 1, "", "", "", false},
+	{"forge check", "<name> <clone-dir>", 2, 2, "", "", "", false},
+	{"ready", "<ticket>", 1, 1, "", "", "", false},
 	{"whoami", "", 0, 0, "", "", "", false},
 	{"list", "[<ticket>]", 0, 1, "", "", "", false},
 }
@@ -83,7 +84,7 @@ func run(args []string, out, stderr io.Writer) int {
 			name += " "
 		}
 		name, args = name+args[0], args[1:]
-		if name != "spec" && name != "ticket" && name != "req" {
+		if name != "spec" && name != "ticket" && name != "req" && name != "forge" {
 			break
 		}
 	}
@@ -172,8 +173,8 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		return ExitUsage
 	}
 	if c.name == "ready" {
-		if _, err := strconv.Atoi(fs.Arg(0)); err != nil {
-			fmt.Fprintln(stderr, "invalid PR:", err)
+		if !core.ValidTicketID(fs.Arg(0)) {
+			fmt.Fprintln(stderr, "invalid ticket id:", fs.Arg(0))
 			fs.SetOutput(stderr)
 			fs.Usage()
 			return ExitUsage

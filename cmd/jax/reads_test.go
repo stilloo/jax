@@ -12,7 +12,7 @@ func TestAnswerCLI(t *testing.T) {
 	f, _ := liveCLIFixture(t)
 	scenario := `[[agent.worker-1.step]]
 on='T-1 assigned'
-run=[['jax','req','start','T-1','--claim','1'],['jax','req','done','T-1','--claim','1','--pr','17','--sha','head'],['jax','req','needs-user','T-1','--claim','1','Which option?']]
+run=[['jax','req','start','T-1','--claim','1'],['jax','req','done','T-1','--claim','1','--ref','17','--sha','head'],['jax','req','needs-user','T-1','--claim','1','Which option?']]
 [[agent.worker-1.step]]
 on='N-1 answered for T-1: Use the first option'
 run=[['jax','whoami']]
@@ -93,7 +93,7 @@ func TestReadCommandsCLI(t *testing.T) {
  ('N-1','question','T-1','Older normal',3,0,'2026-11-04T00:00:00Z','worker-1'),
  ('N-2','blocked','T-1','Urgent instruction',3,1,'2026-11-05T00:00:00Z','worker-1');
  UPDATE ticket SET status='done',done_pr=19,done_head_sha='ready-head' WHERE id='T-2';
- INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T00:00:00Z','pass','ready','T-2',0,'gate','pass','{"pr":19,"head":"ready-head"}');`); err != nil {
+ INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T00:00:00Z','pass','ready','T-2',0,'gate','pass','{"ref":"19","head":"ready-head"}');`); err != nil {
 		t.Fatal(err)
 	}
 	config, err := os.OpenFile(filepath.Join(f.home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0600)
@@ -139,7 +139,7 @@ func TestReadCommandsCLI(t *testing.T) {
 		t.Fatalf("human briefing=%s", human)
 	}
 	plain := f.run(t, "", 0, "needs-you")
-	if !strings.Contains(plain, "N-2 blocked T-1 [urgent]\nUrgent instruction") || strings.Index(plain, "N-2") > strings.Index(plain, "N-1") || !strings.Contains(plain, "Ready to merge:") || !strings.Contains(plain, "T-2 PR #19 ready-head") {
+	if !strings.Contains(plain, "N-2 blocked T-1 [urgent]\nUrgent instruction") || strings.Index(plain, "N-2") > strings.Index(plain, "N-1") || !strings.Contains(plain, "Ready to merge:") || !strings.Contains(plain, "T-2 19 ready-head") {
 		t.Fatalf("plain needs-you=%s", plain)
 	}
 	var digest struct {
@@ -164,7 +164,7 @@ func TestReadCommandsCLI(t *testing.T) {
 }
 func TestEmptyReadCommandsCLI(t *testing.T) {
 	f := newCLIFixture(t)
-	if got := f.run(t, "", 0, "needs-you", "--json"); got != `{"items":[],"ready_prs":[],"org_changes":[]}` {
+	if got := f.run(t, "", 0, "needs-you", "--json"); got != `{"items":[],"ready":[],"ready_prs":[],"org_changes":[]}` {
 		t.Fatalf("empty digest=%s", got)
 	}
 	if got := f.run(t, "", 0, "list"); !strings.Contains(got, "worker-1") {

@@ -18,14 +18,15 @@ var commandCases = []struct {
 	{"ticket add", []string{"ticket", "add", "tickets.toml"}, nil},
 	{"assign", []string{"assign", "T-1", "worker-1"}, nil},
 	{"req start", []string{"req", "start", "T-1", "--claim", "1"}, []string{"claim"}},
-	{"req done", []string{"req", "done", "T-1", "--claim", "1", "--sha", "abc", "--pr", "12"}, []string{"claim", "sha", "pr"}},
+	{"req done", []string{"req", "done", "T-1", "--claim", "1", "--sha", "abc", "--ref", "12"}, []string{"claim", "sha", "ref"}},
 	{"req needs-user", []string{"req", "needs-user", "T-1", "--claim", "1", "Which?", "--urgent", "--option", "A", "--option", "B"}, []string{"claim", "urgent", "option"}},
 	{"req reread", []string{"req", "reread", "T-1", "--claim", "1", "--version", "2"}, []string{"claim", "version"}},
 	{"pass", []string{"pass"}, nil},
 	{"needs-you", []string{"needs-you", "--json"}, []string{"json"}},
 	{"answer", []string{"answer", "N-1", "yes", "--why", "reason", "--source", "docs"}, []string{"why", "source"}},
 	{"review", []string{"review", "T-1", "--claim", "1", "--spec-version", "2", "--head", "abc", "--round", "1", "--file", "review.toml"}, []string{"claim", "spec-version", "head", "round", "file"}},
-	{"ready", []string{"ready", "12"}, nil},
+	{"forge check", []string{"forge", "check", "git", "."}, nil},
+	{"ready", []string{"ready", "T-1"}, nil},
 	{"whoami", []string{"whoami"}, nil},
 	{"list", []string{"list", "T-1"}, nil},
 }
@@ -56,7 +57,7 @@ func TestHelp(t *testing.T) {
 
 func TestWrongUsage(t *testing.T) {
 	cases := [][]string{
-		nil, {"unknown"}, {"ready", "17", "--rid", "x"}, {"--rid", "x", "ready", "17"}, {"ready", "bad"}, {"spec"}, {"req", "blocked"}, {"whoami", "extra"},
+		nil, {"unknown"}, {"req", "done", "T-1", "--claim", "1", "--sha", "abc", "--pr", "17"}, {"ready", "T-1", "--rid", "x"}, {"--rid", "x", "ready", "T-1"}, {"ready", "bad/id"}, {"spec"}, {"req", "blocked"}, {"whoami", "extra"},
 		{"list", "T-1", "T-2"}, {"pass", "--unknown"}, {"assign", "T-1"},
 		{"spec", "propose", "--patch", "p", "reason"},
 		{"req", "start", "T-1"}, {"req", "start", "T-1", "--claim", "bad"},
@@ -65,7 +66,7 @@ func TestWrongUsage(t *testing.T) {
 		{"review", "T-1", "--claim", "1"},
 		{"spec", "propose", "--clarify"}, {"ticket", "add", "--replaces", "T-1"},
 		{"answer", "N-1", "yes", "--rule", "T1"}, {"--rid"},
-		{"req", "done", "T-1", "--claim", "1", "--pr", "12", "--sha"},
+		{"req", "done", "T-1", "--claim", "1", "--ref", "12", "--sha"},
 		{"spec", "freeze", "spec.md", "--rid"},
 	}
 	for _, args := range cases {

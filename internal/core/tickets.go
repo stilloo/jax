@@ -19,17 +19,17 @@ type Factory struct {
 	Config Config
 }
 type Ticket struct {
-	ID, Status, Owner    string
-	Claim, Rev, SpecRead int
-	Deps                 []string
-	DonePR, DoneSpec     sql.NullInt64
-	DoneSHA, DoneFamily  sql.NullString
+	ID, Status, Owner            string
+	Claim, Rev, SpecRead         int
+	Deps                         []string
+	DonePR, DoneSpec             sql.NullInt64
+	DoneRef, DoneSHA, DoneFamily sql.NullString
 }
 
 func ReadTicket(q SpecReader, id string) (Ticket, error) {
 	t := Ticket{ID: id}
 	var deps string
-	err := q.QueryRow("SELECT status,COALESCE(owner,''),claim,rev,spec_read,deps,done_pr,done_head_sha,done_spec_version,done_family FROM ticket WHERE id=?", id).Scan(&t.Status, &t.Owner, &t.Claim, &t.Rev, &t.SpecRead, &deps, &t.DonePR, &t.DoneSHA, &t.DoneSpec, &t.DoneFamily)
+	err := q.QueryRow("SELECT status,COALESCE(owner,''),claim,rev,spec_read,deps,done_pr,COALESCE(done_ref,CAST(done_pr AS TEXT)),done_head_sha,done_spec_version,done_family FROM ticket WHERE id=?", id).Scan(&t.Status, &t.Owner, &t.Claim, &t.Rev, &t.SpecRead, &deps, &t.DonePR, &t.DoneRef, &t.DoneSHA, &t.DoneSpec, &t.DoneFamily)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, store.NotFound{What: id}
 	}
@@ -53,6 +53,8 @@ func stringArray(values []string) string {
 	data, _ := json.Marshal(values)
 	return string(data)
 }
+
+func ValidTicketID(id string) bool { return ticketID.MatchString(id) }
 
 var ticketID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -251,7 +253,7 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 		status = t.Status
 	}
 	claim := t.Claim + 1
-	if err := tx.CAS(id, t.Rev, "owner=?, claim=?, status=?, spec_read=?, done_pr=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", target, claim, status, version, tx.At()); err != nil {
+	if err := tx.CAS(id, t.Rev, "owner=?, claim=?, status=?, spec_read=?, done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", target, claim, status, version, tx.At()); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec("INSERT INTO assignment(ticket,claim,owner,base_sha,at) VALUES(?,?,?,?,?)", id, claim, target, base.SHA, tx.At()); err != nil {

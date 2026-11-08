@@ -152,7 +152,7 @@ func (s Spec) Accept(tx *store.Tx, id string) (string, error) {
 			continue
 		}
 		if status := map[string]string{"done": "assigned", "needs_user": "needs_user", "blocked": "blocked"}[t.Status]; status != "" {
-			if err := tx.CAS(ticket, t.Rev, "status=?, done_pr=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", status, tx.At()); err != nil {
+			if err := tx.CAS(ticket, t.Rev, "status=?, done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", status, tx.At()); err != nil {
 				return "", err
 			}
 		}

@@ -1,15 +1,12 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/stilloo/jax/internal/gh"
 )
 
 func TestFakeGH(t *testing.T) {
@@ -42,19 +39,33 @@ func TestFakeGH(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "prs.json"), []byte(`{"17":{"branch":"jax/T-1-c1","state":"OPEN","body":"before","checks":"SUCCESS","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := gh.View(context.Background(), filepath.Join(repo, ".git"), 17)
+	type pull struct {
+		HeadRefOID        string `json:"headRefOid"`
+		Mergeable         string
+		StatusCheckRollup []struct{ Conclusion string }
+	}
+	call := func(resp any, args ...string) error {
+		raw, err := exec.Command("gh", args...).CombinedOutput()
+		if err == nil && resp != nil {
+			err = json.Unmarshal(raw, resp)
+		}
+		return err
+	}
+	var first pull
+	err := call(&first, "pr", "view", "17", "--json", "state,headRefOid,statusCheckRollup,mergeable", "-R", "fixture/repo")
 	if err != nil || first.HeadRefOID != git(repo, "rev-parse", "HEAD") || len(first.StatusCheckRollup) != 1 || first.StatusCheckRollup[0].Conclusion != "SUCCESS" || first.Mergeable != "MERGEABLE" {
 		t.Fatalf("view=%+v %v", first, err)
 	}
 	commit()
-	second, err := gh.View(context.Background(), filepath.Join(repo, ".git"), 17)
+	var second pull
+	err = call(&second, "pr", "view", "17", "--json", "headRefOid", "-R", "fixture/repo")
 	if err != nil || first.HeadRefOID == second.HeadRefOID {
 		t.Fatalf("head was not live: %+v %v", second, err)
 	}
-	if err := gh.Edit(context.Background(), filepath.Join(repo, ".git"), 17, "after\nbody"); err != nil {
+	if err := call(nil, "pr", "edit", "17", "--body", "after\nbody", "-R", "fixture/repo"); err != nil {
 		t.Fatal(err)
 	}
-	if err := gh.Status(context.Background(), filepath.Join(repo, ".git"), second.HeadRefOID, "success", "ready"); err != nil {
+	if err := call(nil, "api", "-X", "POST", "repos/fixture/repo/statuses/"+second.HeadRefOID, "-f", "state=success", "-f", "context=jax/ready", "-f", "description=ready"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "prs.json"))
@@ -69,10 +80,10 @@ func TestFakeGH(t *testing.T) {
 	json.Unmarshal(state["17"], &pr)
 	var statuses []map[string]string
 	json.Unmarshal(state["statuses"], &statuses)
-	if pr.Body != "after\nbody" || len(statuses) != 1 || statuses[0]["state"] != "success" || statuses[0]["context"] != "jax/ready" || statuses[0]["endpoint"] != "repos/{owner}/{repo}/statuses/"+second.HeadRefOID {
+	if pr.Body != "after\nbody" || len(statuses) != 1 || statuses[0]["state"] != "success" || statuses[0]["context"] != "jax/ready" || statuses[0]["endpoint"] != "repos/fixture/repo/statuses/"+second.HeadRefOID {
 		t.Fatalf("state=%s", data)
 	}
-	if _, err := gh.View(context.Background(), filepath.Join(repo, ".git"), 999); err == nil {
+	if err := call(&second, "pr", "view", "999", "--json", "headRefOid", "-R", "fixture/repo"); err == nil {
 		t.Fatal("unknown PR accepted")
 	}
 }

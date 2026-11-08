@@ -142,7 +142,7 @@ func TestAssignTransitions(t *testing.T) {
 	for _, status := range []string{"open", "assigned", "in_progress", "done", "needs_user", "blocked"} {
 		t.Run(status, func(t *testing.T) {
 			f := assignedFixture(t)
-			if _, err := f.Store.DB.Exec("UPDATE ticket SET status=?,done_pr=12,done_head_sha='old',done_spec_version=1,done_family='claude' WHERE id='T-1'", status); err != nil {
+			if _, err := f.Store.DB.Exec("UPDATE ticket SET status=?,done_pr=12,done_ref='12',done_head_sha='old',done_spec_version=1,done_family='claude' WHERE id='T-1'", status); err != nil {
 				t.Fatal(err)
 			}
 			before, err := ReadTicket(f.Store.DB, "T-1")
@@ -154,7 +154,7 @@ func TestAssignTransitions(t *testing.T) {
 			if status != "needs_user" && status != "blocked" {
 				want = "assigned"
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM ticket WHERE id='T-1' AND status=? AND owner='worker-2' AND claim=2 AND spec_read=1 AND rev=? AND done_pr IS NULL AND done_head_sha IS NULL AND done_spec_version IS NULL AND done_family IS NULL", want, before.Rev+1); got != "1" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM ticket WHERE id='T-1' AND status=? AND owner='worker-2' AND claim=2 AND spec_read=1 AND rev=? AND done_pr IS NULL AND done_ref IS NULL AND done_head_sha IS NULL AND done_spec_version IS NULL AND done_family IS NULL", want, before.Rev+1); got != "1" {
 				t.Fatal("assignment fields incorrect")
 			}
 			if got := specValue(t, f.Store.DB, "SELECT owner FROM assignment WHERE ticket='T-1' AND claim=2"); got != "worker-2" {

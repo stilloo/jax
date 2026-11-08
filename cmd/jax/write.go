@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/stilloo/jax/internal/core"
+	"github.com/stilloo/jax/internal/forge"
 	"github.com/stilloo/jax/internal/store"
 )
 
@@ -26,6 +27,12 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	config, err := core.LoadConfig()
 	if err != nil {
 		return fail(err)
+	}
+	if name == "forge check" {
+		if err := forge.Check(context.Background(), flags.Arg(0), flags.Arg(1), config.ForgeEnv, out); err != nil {
+			return 1
+		}
+		return 0
 	}
 	s, err := store.Open(cwd)
 	if err != nil {
@@ -64,8 +71,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		return store.ExitCode(err)
 	}
 	if name == "ready" {
-		number, _ := strconv.Atoi(flags.Arg(0))
-		code, err := factory.Ready(ctx, actor, number, out, stderr)
+		code, err := factory.Ready(ctx, actor, flags.Arg(0), out, stderr)
 		if err != nil {
 			return fail(err)
 		}
@@ -81,9 +87,8 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	values := make(map[string]string)
 	flags.VisitAll(func(f *flag.Flag) { values[f.Name] = f.Value.String() })
 	claim, _ := strconv.Atoi(values["claim"])
-	pr, _ := strconv.Atoi(values["pr"])
 	version, _ := strconv.Atoi(values["version"])
-	args := core.RequestArgs{Claim: claim, PR: pr, Version: version, SHA: values["sha"], Question: flags.Arg(1), Urgent: values["urgent"] == "true", Options: options}
+	args := core.RequestArgs{Claim: claim, Ref: values["ref"], Version: version, SHA: values["sha"], Question: flags.Arg(1), Urgent: values["urgent"] == "true", Options: options}
 	request := store.Request{Actor: actor.Name, Command: name, RID: values["rid"], Detail: detail}
 	isReq := strings.HasPrefix(name, "req ")
 	if name == "assign" || isReq || name == "review" {

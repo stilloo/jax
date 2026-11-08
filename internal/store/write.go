@@ -101,8 +101,12 @@ func (tx *Tx) Query(query string, args ...any) (*sql.Rows, error) {
 func (tx *Tx) QueryRow(query string, args ...any) *sql.Row {
 	return tx.conn.QueryRowContext(tx.ctx, query, args...)
 }
-func (tx *Tx) Outbox(agent, text, worktree string) error {
-	result, err := tx.Exec("INSERT INTO outbox(agent,text,needs_worktree,created_at) VALUES(?,?,NULLIF(?,''),?)", agent, text, worktree, tx.at)
+func (tx *Tx) Outbox(agent, text, worktree string, tickets ...string) error {
+	ticket := ""
+	if len(tickets) > 0 {
+		ticket = tickets[0]
+	}
+	result, err := tx.Exec("INSERT INTO outbox(agent,text,needs_worktree,created_at,ticket) VALUES(?,?,NULLIF(?,''),?,NULLIF(?,''))", agent, text, worktree, tx.at, ticket)
 	if err != nil {
 		return err
 	}

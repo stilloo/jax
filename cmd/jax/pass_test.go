@@ -20,9 +20,27 @@ func passFixture(t *testing.T) cliFixture {
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "gh"), "../../drills/fakegh").CombinedOutput(); err != nil {
 		t.Fatalf("build gh: %v %s", err, out)
 	}
+	for _, name := range []string{"git", "github"} {
+		if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "jax-forge-"+name), "../../cmd/jax-forge-"+name).CombinedOutput(); err != nil {
+			t.Fatalf("build forge: %v %s", err, out)
+		}
+	}
+	configPath := filepath.Join(f.home, "config.toml")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append([]byte("forge='github'\n"), config...), 0600); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	remote := gitCLI(t, f.repo, "remote", "get-url", "origin")
-	f.env = append(f.env, "JAX_FAKE_GH="+dir, "JAX_FAKE_GH_REMOTE="+remote)
+	ssh, _ := filepath.Abs("../../drills/testdata/ssh")
+	t.Setenv("GIT_SSH_COMMAND", "sh "+ssh)
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	t.Setenv("JAX_FAKE_GH_REMOTE", remote)
+	f.env = append(f.env, "JAX_FAKE_GH="+dir, "JAX_FAKE_GH_REMOTE="+remote, "GIT_SSH_COMMAND=sh "+ssh, "GIT_SSH_VARIANT=ssh")
+	gitCLI(t, f.repo, "remote", "set-url", "origin", "git@github.invalid:fixture/repo.git")
 	if err := os.WriteFile(filepath.Join(dir, "prs.json"), []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +63,7 @@ func doneCLI(t *testing.T, f cliFixture, ticket, owner string, pr int) string {
 	f.run(t, "", 0, "assign", ticket, owner)
 	f.run(t, owner, 0, "req", "start", ticket, "--claim", "1")
 	head := gitCLI(t, f.repo, "rev-parse", "HEAD")
-	f.run(t, owner, 0, "req", "done", ticket, "--claim", "1", "--pr", fmt.Sprint(pr), "--sha", head)
+	f.run(t, owner, 0, "req", "done", ticket, "--claim", "1", "--ref", fmt.Sprint(pr), "--sha", head)
 	gitCLI(t, f.repo, "push", "-q", "origin", head+":refs/heads/jax/"+ticket+"-c1")
 	return head
 }
@@ -133,6 +151,8 @@ func TestPassMergeDetection(t *testing.T) {
 			db := f.database(t)
 			if kind == "old-claim" {
 				f.run(t, "", 0, "assign", "T-1", "worker-2")
+				gitCLI(t, f.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "late old-claim work")
+				gitCLI(t, f.repo, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
 			} else {
 				doneCLI(t, f, "T-2", "worker-2", 18)
 			}
@@ -153,12 +173,12 @@ func TestPassMergeDetection(t *testing.T) {
 				if kind == "wrong-head" {
 					gateHead = "other"
 				}
-				if _, err := db.Exec(`INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T00:00:00Z','pass','ready','T-1',1,'gate','pass',?)`, fmt.Sprintf(`{"pr":17,"head":%q}`, gateHead)); err != nil {
+				if _, err := db.Exec(`INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T00:00:00Z','pass','ready','T-1',1,'gate','pass',?)`, fmt.Sprintf(`{"ref":"17","head":%q}`, gateHead)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if kind == "cleared" {
-				if _, err := db.Exec("UPDATE ticket SET done_pr=NULL,done_head_sha=NULL,done_spec_version=NULL,done_family=NULL,status='assigned' WHERE id='T-1'"); err != nil {
+				if _, err := db.Exec("UPDATE ticket SET done_pr=NULL,done_ref=NULL,done_head_sha=NULL,done_spec_version=NULL,done_family=NULL,status='assigned' WHERE id='T-1'"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -170,8 +190,8 @@ func TestPassMergeDetection(t *testing.T) {
 				if got := cliValue(t, db, "SELECT status||'/'||pr_merged_seen FROM ticket JOIN assignment ON ticket.id=assignment.ticket WHERE ticket.id='T-1' AND assignment.claim=1"); got != "done/0" {
 					t.Fatalf("unknown transitioned=%s", got)
 				}
-				if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%'"); got == "0" {
-					t.Fatal("gh failure unlogged")
+				if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%'"); got != "0" {
+					t.Fatal("unknown read should not be a failed side effect")
 				}
 				return
 			}
@@ -195,7 +215,7 @@ func TestPassMergeDetection(t *testing.T) {
 			if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND result='merged_ungated'"); got != want {
 				t.Fatalf("ungated=%s want %s", got, want)
 			}
-			if got := cliValue(t, db, "SELECT count(*) FROM outbox WHERE text='T-2: T-1 merged, merge main and resubmit' AND needs_worktree='T-2/c1' AND delivered_at IS NOT NULL"); got != "1" {
+			if got := cliValue(t, db, "SELECT count(*) FROM outbox WHERE text='T-2: T-1 merged, merge main and resubmit' AND ticket='T-2' AND needs_worktree='T-2/c1' AND delivered_at IS NOT NULL"); got != "1" {
 				t.Fatalf("merge-main outbox=%s", got)
 			}
 			_, err := os.Stat(path)
@@ -502,9 +522,13 @@ func TestPassCrashAfterMerge(t *testing.T) {
 			if kind != "current" {
 				f.run(t, "", 0, "assign", "T-1", "worker-2")
 			}
+			if kind == "old" {
+				gitCLI(t, f.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "late old-claim work")
+				gitCLI(t, f.repo, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
+			}
 			if kind == "unmerged-old" {
 				f.run(t, "worker-2", 0, "req", "start", "T-1", "--claim", "2")
-				f.run(t, "worker-2", 0, "req", "done", "T-1", "--claim", "2", "--pr", "18", "--sha", head)
+				f.run(t, "worker-2", 0, "req", "done", "T-1", "--claim", "2", "--ref", "18", "--sha", head)
 				gitCLI(t, f.repo, "push", "-q", "origin", head+":refs/heads/jax/T-1-c2")
 				ghState(t, f, `{"17":{"branch":"jax/T-1-c1","state":"OPEN"},"18":{"branch":"jax/T-1-c2","state":"MERGED"}}`)
 			} else {

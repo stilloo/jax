@@ -60,7 +60,7 @@ func TestContentNoOpSnapshots(t *testing.T) {
 	for _, op := range []string{"assign", "start", "done", "reread"} {
 		t.Run(op, func(t *testing.T) {
 			f := assignedFixture(t)
-			args := RequestArgs{Claim: 1, Version: 1, PR: 17, SHA: "head"}
+			args := RequestArgs{Claim: 1, Version: 1, Ref: "17", SHA: "head"}
 			if op == "start" || op == "done" {
 				request(t, f, "start", args, 0)
 			}

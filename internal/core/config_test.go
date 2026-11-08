@@ -90,3 +90,32 @@ role = "dispatcher"
 		})
 	}
 }
+
+func TestForgeConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("JAX_HOME", home)
+	for _, name := range []string{"", "git", "github", "other"} {
+		text := ""
+		if name != "" {
+			text = "forge='" + name + "'\n"
+		}
+		text += "[forge_env]\nGH_CONFIG_DIR='/separate/account'\n"
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if name == "other" {
+			if err == nil {
+				t.Fatal("invalid forge accepted")
+			}
+			continue
+		}
+		want := name
+		if want == "" {
+			want = "git"
+		}
+		if err != nil || cfg.Forge != want || cfg.ForgeEnv["GH_CONFIG_DIR"] != "/separate/account" {
+			t.Fatalf("%+v %v", cfg, err)
+		}
+	}
+}

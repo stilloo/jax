@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/stilloo/jax/contract"
-	"github.com/stilloo/jax/internal/gh"
 	backend "github.com/stilloo/jax/internal/runtime"
 	"github.com/stilloo/jax/internal/store"
 )
@@ -79,29 +78,29 @@ func (f Factory) passFailure(ctx context.Context, detail string, cause error) er
 	return f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass"}, func(tx *store.Tx) error { return tx.Log("side_effect", "failed:"+cause.Error(), detail) })
 }
 func (f Factory) passMerges(ctx context.Context) error {
-	type claimPR struct {
-		ticket    string
-		claim, pr int
+	type claimRef struct {
+		ticket, ref, head, base, live string
+		claim                         int
 	}
-	var claims []claimPR
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT a.ticket,a.claim,a.pr FROM assignment AS a JOIN ticket AS t ON t.id=a.ticket WHERE a.pr IS NOT NULL AND a.pr_merged_seen=0 AND t.status NOT IN ('merged','cancelled') ORDER BY a.ticket,a.claim")
+	var claims, open []claimRef
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT a.ticket,a.claim,COALESCE(a.ref,CAST(a.pr AS TEXT)),COALESCE(a.head,''),a.base_sha FROM assignment AS a JOIN ticket AS t ON t.id=a.ticket WHERE COALESCE(a.ref,CAST(a.pr AS TEXT)) IS NOT NULL AND a.pr_merged_seen=0 AND t.status NOT IN ('merged','cancelled') ORDER BY a.ticket,a.claim")
 	if err := eachRow(rows, err, func() error {
-		var c claimPR
-		err := rows.Scan(&c.ticket, &c.claim, &c.pr)
+		var c claimRef
+		err := rows.Scan(&c.ticket, &c.claim, &c.ref, &c.head, &c.base)
 		claims = append(claims, c)
 		return err
 	}); err != nil {
 		return err
 	}
 	for _, c := range claims {
-		pr, err := gh.View(ctx, f.Store.RepoPath, c.pr)
-		if err != nil {
-			if err := f.passFailure(ctx, fmt.Sprintf("gh pr view %d", c.pr), err); err != nil {
-				return err
-			}
+		var landed contract.ForgeLandedResp
+		f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: c.head, Base: c.base}, &landed)
+		if landed.State == "open" {
+			c.live = landed.Head
+			open = append(open, c)
 			continue
 		}
-		if pr.State != "MERGED" {
+		if landed.State != "landed" && landed.State != "closed" {
 			continue
 		}
 		req := store.Request{Actor: "pass", Command: "pass merge", Ticket: c.ticket, Claim: c.claim}
@@ -110,20 +109,36 @@ func (f Factory) passMerges(ctx context.Context) error {
 			if err != nil {
 				return "", err
 			}
-			var seen, number int
-			if err := tx.QueryRow("SELECT pr_merged_seen,pr FROM assignment WHERE ticket=? AND claim=?", c.ticket, c.claim).Scan(&seen, &number); err != nil {
+			var seen int
+			var ref, head string
+			if err := tx.QueryRow("SELECT pr_merged_seen,COALESCE(ref,CAST(pr AS TEXT)),COALESCE(head,'') FROM assignment WHERE ticket=? AND claim=?", c.ticket, c.claim).Scan(&seen, &ref, &head); err != nil {
 				return "", err
 			}
-			if seen != 0 || number != c.pr || t.Status == "merged" || t.Status == "cancelled" {
+			if seen != 0 || ref != c.ref || head != c.head || t.Status == "merged" || t.Status == "cancelled" {
 				return "no-op", nil
 			}
-			detail := fmt.Sprintf("%s/c%d PR #%d merged", c.ticket, c.claim, c.pr)
-			if t.Claim == c.claim {
-				var passed int
-				if err := tx.QueryRow("SELECT count(*) FROM log WHERE kind='gate' AND ticket=? AND claim=? AND result='pass' AND json_extract(detail,'$.pr')=? AND json_extract(detail,'$.head')=?", c.ticket, c.claim, c.pr, pr.HeadRefOID).Scan(&passed); err != nil {
+			if landed.State == "closed" {
+				if t.Claim != c.claim {
+					return "no-op", nil
+				}
+				body := fmt.Sprintf("%s/c%d: ref %s closed", c.ticket, c.claim, c.ref)
+				var count int
+				if err := tx.QueryRow("SELECT count(*) FROM item WHERE ticket=? AND kind='ref_closed' AND state='open' AND substr(body,1,instr(body,':'))=?", c.ticket, fmt.Sprintf("%s/c%d:", c.ticket, c.claim)).Scan(&count); err != nil {
 					return "", err
 				}
-				if !t.DonePR.Valid || t.DonePR.Int64 != int64(c.pr) || !t.DoneSHA.Valid || t.DoneSHA.String != pr.HeadRefOID || !t.DoneSpec.Valid || !t.DoneFamily.Valid || passed == 0 {
+				if count > 0 {
+					return "no-op", nil
+				}
+				_, err := addItem(tx, "ref_closed", c.ticket, body, false)
+				return "applied", err
+			}
+			detail := fmt.Sprintf("%s/c%d ref %s merged", c.ticket, c.claim, c.ref)
+			if t.Claim == c.claim {
+				var passed int
+				if err := tx.QueryRow("SELECT count(*) FROM log WHERE kind='gate' AND ticket=? AND claim=? AND result='pass' AND json_extract(detail,'$.ref')=? AND json_extract(detail,'$.head')=?", c.ticket, c.claim, c.ref, landed.Head).Scan(&passed); err != nil {
+					return "", err
+				}
+				if !t.DoneRef.Valid || t.DoneRef.String != c.ref || !t.DoneSHA.Valid || t.DoneSHA.String != landed.Head || !t.DoneSpec.Valid || !t.DoneFamily.Valid || landed.Head != c.head || passed == 0 {
 					if err := tx.Log("violation", "merged_ungated", detail); err != nil {
 						return "", err
 					}
@@ -132,6 +147,13 @@ func (f Factory) passMerges(ctx context.Context) error {
 					return "", err
 				}
 			} else {
+				var carried int
+				if err := tx.QueryRow("SELECT count(*) FROM assignment WHERE ticket=? AND claim>? AND base_sha=?", c.ticket, c.claim, landed.Head).Scan(&carried); err != nil {
+					return "", err
+				}
+				if carried > 0 {
+					return "no-op", nil
+				}
 				if err := tx.Log("violation", "old_claim_merged", detail); err != nil {
 					return "", err
 				}
@@ -149,14 +171,52 @@ func (f Factory) passMerges(ctx context.Context) error {
 				if err := others.Scan(&id, &owner, &claim); err != nil {
 					return err
 				}
-				return tx.Outbox(owner, fmt.Sprintf("%s: %s merged, merge main and resubmit", id, c.ticket), fmt.Sprintf("%s/c%d", id, claim))
+				return tx.Outbox(owner, fmt.Sprintf("%s: %s merged, merge main and resubmit", id, c.ticket), fmt.Sprintf("%s/c%d", id, claim), id)
 			})
 		})
 		if err != nil {
 			return err
 		}
 		f.AfterCommit(ctx, req, result.Effects)
-		f.passCrash("after-merge")
+		if result.Result == "applied" && landed.State == "landed" {
+			f.passCrash("after-merge")
+		}
+	}
+	for _, c := range open {
+		t, err := ReadTicket(f.Store.DB, c.ticket)
+		if err != nil {
+			return err
+		}
+		if t.Status != "done" || t.Claim != c.claim || t.DoneRef.String != c.ref || t.DoneSHA.String != c.head {
+			continue
+		}
+		var checks contract.ForgeChecksResp
+		f.forge(ctx, "checks", contract.ForgeChecksReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: c.live}, &checks)
+		if checks.State != "red" {
+			continue
+		}
+		req := store.Request{Actor: "pass", Command: "pass checks", Ticket: c.ticket, Claim: c.claim}
+		result, err := f.Store.Write(ctx, req, func(tx *store.Tx) (string, error) {
+			current, err := ReadTicket(tx, c.ticket)
+			if err != nil {
+				return "", err
+			}
+			var count int
+			if err := tx.QueryRow("SELECT count(*) FROM log WHERE ticket=? AND kind='checks_red' AND detail=?", c.ticket, c.live).Scan(&count); err != nil {
+				return "", err
+			}
+			if count > 0 || current.Status != "done" || current.Claim != c.claim || current.DoneRef.String != c.ref || current.DoneSHA.String != c.head {
+				return "no-op", nil
+			}
+			if err := tx.Log("checks_red", "applied", c.live); err != nil {
+				return "", err
+			}
+			return "applied", tx.Outbox(current.Owner, fmt.Sprintf("%s: checks red, fix in %s", c.ticket, f.Worktree(c.ticket, c.claim)), fmt.Sprintf("%s/c%d", c.ticket, c.claim), c.ticket)
+		})
+		if err != nil {
+			return err
+		}
+		f.AfterCommit(ctx, req, result.Effects)
 	}
 	return nil
 }

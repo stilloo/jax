@@ -39,7 +39,7 @@ func TestReviewReadyCLI(t *testing.T) {
 	}
 	f.run(t, "worker-1", 0, "req", "start", "T-1", "--claim", "1")
 	head := gitCLI(t, f.repo, "rev-parse", "HEAD")
-	f.run(t, "worker-1", 0, "req", "done", "T-1", "--claim", "1", "--pr", "17", "--sha", head)
+	f.run(t, "worker-1", 0, "req", "done", "T-1", "--claim", "1", "--ref", "17", "--sha", head)
 	gitCLI(t, f.repo, "push", "-q", "origin", head+":refs/heads/jax/T-1-c1")
 	if got := cliValue(t, db, "SELECT done_family FROM ticket WHERE id='T-1'"); got != "claude" {
 		t.Fatalf("done used config family=%s", got)
@@ -63,7 +63,7 @@ func TestReviewReadyCLI(t *testing.T) {
 	}
 	ghState(t, f, `{"17":{"branch":"jax/T-1-c1","state":"OPEN","body":"Original body","checks":"SUCCESS","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}}`)
 	for i := 0; i < 2; i++ {
-		if out := f.run(t, "worker-1", 0, "ready", "17"); strings.Count(out, "PASS ") != 6 {
+		if out := f.run(t, "worker-1", 0, "ready", "T-1"); strings.Count(out, "PASS ") != 6 {
 			t.Fatalf("ready=%s", out)
 		}
 	}
@@ -81,18 +81,18 @@ func TestReviewReadyCLI(t *testing.T) {
 	gitCLI(t, worktree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "babysitting change")
 	gitCLI(t, worktree, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
 	next := gitCLI(t, worktree, "rev-parse", "HEAD")
-	if out := f.run(t, "", 3, "ready", "17"); !strings.Contains(out, "FAIL 2 ") || !strings.Contains(out, "PASS 4 ") {
+	if out := f.run(t, "", 3, "ready", "T-1"); !strings.Contains(out, "FAIL 2 ") || !strings.Contains(out, "PASS 4 ") {
 		t.Fatalf("push gate=%s", out)
 	}
-	f.run(t, "worker-1", 0, "req", "done", "T-1", "--claim", "1", "--pr", "17", "--sha", next)
-	if out := f.run(t, "", 0, "ready", "17"); !strings.Contains(out, "1 commits since review") || !strings.Contains(out, "PASS 5 ") {
+	f.run(t, "worker-1", 0, "req", "done", "T-1", "--claim", "1", "--ref", "17", "--sha", next)
+	if out := f.run(t, "", 0, "ready", "T-1"); !strings.Contains(out, "1 commits since review") || !strings.Contains(out, "PASS 5 ") {
 		t.Fatalf("accepted review invalidated by push=%s", out)
 	}
 	if err := os.WriteFile(file, []byte("families=['claude']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	f.run(t, "dispatcher", 0, "review", "T-1", "--claim", "1", "--spec-version", "1", "--head", next, "--round", "2", "--file", file)
-	if out := f.run(t, "", 3, "ready", "17"); !strings.Contains(out, "FAIL 5 ") || strings.Count(out, "FAIL ") != 1 {
+	if out := f.run(t, "", 3, "ready", "T-1"); !strings.Contains(out, "FAIL 5 ") || strings.Count(out, "FAIL ") != 1 {
 		t.Fatalf("spawn family guard=%s", out)
 	}
 	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='request' AND command='ready'"); got != "0" {

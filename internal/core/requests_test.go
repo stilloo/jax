@@ -53,7 +53,7 @@ func TestRequestStartGuards(t *testing.T) {
 func TestRequestDoneAndResubmit(t *testing.T) {
 	f := assignedFixture(t)
 	request(t, f, "start", RequestArgs{Claim: 1}, 0)
-	args := RequestArgs{Claim: 1, PR: 17, SHA: "first-head"}
+	args := RequestArgs{Claim: 1, Ref: "17", SHA: "first-head"}
 	if result := request(t, f, "done", args, 3); result.Result != "rejected:agent has no recorded family" {
 		t.Fatalf("missing family=%+v", result)
 	}
@@ -78,7 +78,7 @@ func TestRequestDoneAndResubmit(t *testing.T) {
 	if got := specValue(t, f.Store.DB, "SELECT rev FROM ticket WHERE id='T-1'"); got != before {
 		t.Fatal("identical done changed revision")
 	}
-	args.PR = 18
+	args.Ref = "18"
 	args.SHA = "new-head"
 	if _, err := f.Store.DB.Exec("UPDATE agent SET family='claude' WHERE name='worker-1'"); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestRequestIdentityAndClaimBeforeNoOp(t *testing.T) {
 				if _, err := f.Store.DB.Exec("UPDATE ticket SET status='in_progress' WHERE id='T-1'"); err != nil {
 					t.Fatal(err)
 				}
-				args := RequestArgs{Claim: 1, Version: 1, SHA: "head", PR: 17, Question: "q"}
+				args := RequestArgs{Claim: 1, Version: 1, SHA: "head", Ref: "17", Question: "q"}
 				if op == "done" {
 					if _, err := f.Store.DB.Exec("UPDATE ticket SET status='done',done_pr=17,done_head_sha='head' WHERE id='T-1'"); err != nil {
 						t.Fatal(err)

@@ -161,11 +161,11 @@ run=[['jax','req','start','T-1','--claim','2']]
 	if _, err := os.Stat(filepath.Join(worktree2, "late.txt")); !os.IsNotExist(err) {
 		t.Fatal("new claim contains late push")
 	}
-	f.runAt(t, worktree1, "worker-2", 3, "req", "done", "T-1", "--claim", "1", "--sha", late, "--pr", "42")
+	f.runAt(t, worktree1, "worker-2", 3, "req", "done", "T-1", "--claim", "1", "--sha", late, "--ref", "42")
 	if got := cliValue(t, db, "SELECT count(*) FROM ticket WHERE id='T-1' AND owner='worker-2' AND claim=2 AND status='in_progress'"); got != "1" {
 		t.Fatal("old claim request changed new claim")
 	}
-	f.runAt(t, worktree2, "worker-1", 0, "req", "done", "T-1", "--claim", "2", "--sha", firstHead, "--pr", "43")
+	f.runAt(t, worktree2, "worker-1", 0, "req", "done", "T-1", "--claim", "2", "--sha", firstHead, "--ref", "43")
 	if got := cliValue(t, db, "SELECT done_family FROM ticket WHERE id='T-1'"); got != "claude" {
 		t.Fatalf("spawn-time family=%s", got)
 	}
@@ -176,7 +176,7 @@ run=[['jax','req','start','T-1','--claim','2']]
 	}
 	proposal := f.run(t, "worker-2", 0, "spec", "propose", "--patch", patchPath, "--tickets", "T-2", "amend other ticket")
 	f.run(t, "", 0, "spec", "accept", proposal)
-	if out := f.runAt(t, worktree2, "", 0, "req", "done", "T-1", "--claim", "2", "--sha", firstHead, "--pr", "43"); out != "no-op" {
+	if out := f.runAt(t, worktree2, "", 0, "req", "done", "T-1", "--claim", "2", "--sha", firstHead, "--ref", "43"); out != "no-op" {
 		t.Fatalf("done retry=%s", out)
 	}
 	f.runAt(t, worktree2, "", 0, "req", "reread", "T-1", "--claim", "2", "--version", "2")

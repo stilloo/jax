@@ -18,13 +18,13 @@ func TestEmptyNeedsYouJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != `{"items":[],"ready_prs":[],"org_changes":[]}` {
+	if string(data) != `{"items":[],"ready":[],"ready_prs":[],"org_changes":[]}` {
 		t.Fatalf("empty needs-you = %s", data)
 	}
 }
 
 func TestNeedsYouJSONFields(t *testing.T) {
-	want := `{"items":[{"id":"N-1","kind":"question","ticket":"T-1","body":"Which?","spec_version":1,"urgent":true,"created_at":"2026-11-05T00:00:00Z","created_by":"worker-1"}],"ready_prs":[{"ticket":"T-1","pr":12,"head":"abc","at":"2026-11-05T00:00:00Z"}],"org_changes":[]}`
+	want := `{"items":[{"id":"N-1","kind":"question","ticket":"T-1","body":"Which?","spec_version":1,"urgent":true,"created_at":"2026-11-05T00:00:00Z","created_by":"worker-1"}],"ready":[{"ticket":"T-1","ref":"12","head":"abc","at":"2026-11-05T00:00:00Z"}],"ready_prs":[{"ticket":"T-1","ref":"12","head":"abc","at":"2026-11-05T00:00:00Z","pr":12}],"org_changes":[]}`
 	var value NeedsYou
 	if err := json.Unmarshal([]byte(want), &value); err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestNeedsYouJSONFields(t *testing.T) {
 
 func gateRow(t *testing.T, f Factory, pr int, head, result, at string) {
 	t.Helper()
-	data, err := json.Marshal(map[string]any{"pr": pr, "head": head})
+	data, err := json.Marshal(map[string]any{"ref": fmt.Sprint(pr), "head": head})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,8 @@ func TestReadyPRList(t *testing.T) {
 			}
 			return
 		}
-		expected := []ReadyPR{{Ticket: "T-1", PR: 17, Head: head, At: at}}
+		number := 17
+		expected := []ReadyPR{{ReadyRef: ReadyRef{Ticket: "T-1", Ref: "17", Head: head, At: at}, PR: &number}}
 		if !reflect.DeepEqual(got.ReadyPRs, expected) {
 			t.Fatalf("ready PRs=%+v want %+v", got.ReadyPRs, expected)
 		}
@@ -82,7 +83,7 @@ func TestReadyPRList(t *testing.T) {
 	check(false, "", "")
 	gateRow(t, f, 17, "head", "pass", "2026-11-03T00:00:00Z")
 	check(true, "head", "2026-11-03T00:00:00Z")
-	request(t, f, "done", RequestArgs{Claim: 1, PR: 17, SHA: "new-head"}, 0)
+	request(t, f, "done", RequestArgs{Claim: 1, Ref: "17", SHA: "new-head"}, 0)
 	check(false, "", "")
 	gateRow(t, f, 17, "new-head", "pass", "2026-11-02T00:00:00Z")
 	check(true, "new-head", "2026-11-02T00:00:00Z")
@@ -114,7 +115,7 @@ func TestNeedsYouOpenOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"items":[{"id":"N-3","kind":"question","ticket":"","body":"old urgent","spec_version":1,"urgent":true,"created_at":"2026-11-05T00:00:00Z","created_by":"worker-1"},{"id":"N-2","kind":"blocked","ticket":"T-1","body":"new urgent","spec_version":1,"urgent":true,"created_at":"2026-11-06T00:00:00Z","created_by":"worker-1"},{"id":"N-1","kind":"question","ticket":"T-1","body":"old normal","spec_version":1,"urgent":false,"created_at":"2026-11-04T00:00:00Z","created_by":"worker-1"}],"ready_prs":[],"org_changes":[]}`
+	want := `{"items":[{"id":"N-3","kind":"question","ticket":"","body":"old urgent","spec_version":1,"urgent":true,"created_at":"2026-11-05T00:00:00Z","created_by":"worker-1"},{"id":"N-2","kind":"blocked","ticket":"T-1","body":"new urgent","spec_version":1,"urgent":true,"created_at":"2026-11-06T00:00:00Z","created_by":"worker-1"},{"id":"N-1","kind":"question","ticket":"T-1","body":"old normal","spec_version":1,"urgent":false,"created_at":"2026-11-04T00:00:00Z","created_by":"worker-1"}],"ready":[],"ready_prs":[],"org_changes":[]}`
 	if string(data) != want {
 		t.Fatalf("needs-you JSON=%s want %s", data, want)
 	}
@@ -139,5 +140,53 @@ func TestNeedsYouSameTimestampOrder(t *testing.T) {
 		if want := fmt.Sprintf("N-%d", i+1); item.ID != want {
 			t.Fatalf("item %d=%s want %s", i, item.ID, want)
 		}
+	}
+}
+
+func TestReadyRefsAndClosedExclusion(t *testing.T) {
+	f := completedFactory(t)
+	for _, ref := range []string{"42", "feature-x", "0"} {
+		request(t, f, "done", RequestArgs{Claim: 1, Ref: ref, SHA: "head"}, 0)
+		detail, _ := json.Marshal(map[string]string{"ref": ref, "head": "head"})
+		if _, err := f.Store.DB.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('now','human','ready','T-1',1,'gate','pass',?)", string(detail)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := f.NeedsYou(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(n.Ready) != 1 || n.Ready[0].Ref != ref || len(n.ReadyPRs) != 1 || n.ReadyPRs[0].Ref != ref {
+			t.Fatalf("%s", data)
+		}
+		if ref == "feature-x" {
+			if n.ReadyPRs[0].PR != nil {
+				t.Fatalf("branch has pr: %s", data)
+			}
+		} else if n.ReadyPRs[0].PR == nil || fmt.Sprint(*n.ReadyPRs[0].PR) != ref {
+			t.Fatalf("numeric pr missing: %s", data)
+		}
+	}
+	addAnswerItem(t, f, "N-1", "ref_closed")
+	n, err := f.NeedsYou(context.Background())
+	if err != nil || len(n.Ready) != 0 || len(n.ReadyPRs) != 0 {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if _, err := f.Store.DB.Exec("UPDATE item SET state='closed' WHERE id='N-1'"); err != nil {
+		t.Fatal(err)
+	}
+	n, err = f.NeedsYou(context.Background())
+	if err != nil || len(n.Ready) != 1 {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if _, err := f.Store.DB.Exec("UPDATE ticket SET claim=2 WHERE id='T-1'"); err != nil {
+		t.Fatal(err)
+	}
+	n, err = f.NeedsYou(context.Background())
+	if err != nil || len(n.Ready) != 0 {
+		t.Fatalf("previous claim gate leaked: %+v %v", n, err)
 	}
 }

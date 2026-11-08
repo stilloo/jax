@@ -26,7 +26,7 @@ func completedFactory(t *testing.T) Factory {
 		t.Fatal(err)
 	}
 	request(t, f, "start", RequestArgs{Claim: 1}, 0)
-	request(t, f, "done", RequestArgs{Claim: 1, PR: 17, SHA: "head"}, 0)
+	request(t, f, "done", RequestArgs{Claim: 1, Ref: "17", SHA: "head"}, 0)
 	return f
 }
 func TestAnswerOrder(t *testing.T) {
@@ -36,7 +36,7 @@ func TestAnswerOrder(t *testing.T) {
 			t.Run(resume+"/"+order[0], func(t *testing.T) {
 				f := completedFactory(t)
 				if resume == "assigned" {
-					if _, err := f.Store.DB.Exec("UPDATE ticket SET done_pr=NULL,done_head_sha=NULL,done_spec_version=NULL,done_family=NULL WHERE id='T-1'"); err != nil {
+					if _, err := f.Store.DB.Exec("UPDATE ticket SET done_pr=NULL,done_ref=NULL,done_head_sha=NULL,done_spec_version=NULL,done_family=NULL WHERE id='T-1'"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -88,7 +88,7 @@ func TestAnswerCompletionVersions(t *testing.T) {
 				if got.Status != "done" || !got.DonePR.Valid || got.DonePR.Int64 != 17 {
 					t.Fatalf("unaffected completion=%+v", got)
 				}
-			} else if got.Status != "assigned" || got.DonePR.Valid || got.DoneSHA.Valid || got.DoneSpec.Valid || got.DoneFamily.Valid {
+			} else if got.Status != "assigned" || got.DonePR.Valid || got.DoneRef.Valid || got.DoneSHA.Valid || got.DoneSpec.Valid || got.DoneFamily.Valid {
 				t.Fatalf("outdated completion=%+v", got)
 			}
 		})
