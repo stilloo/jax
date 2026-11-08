@@ -13,6 +13,8 @@ first commit. Commit and push to `jax/<T>-c<n>`. With the GitHub forge, open
 a PR for that branch and use its PR number as the ref; with the git forge,
 use the branch name as the ref. Report completion with
 `jax req done <T> --claim n --sha <head> --ref <ref>`.
+Jax notifies the dispatcher after `req done`; do not send a separate
+completion message to it.
 
 Pass `--claim` on every `req`. When stale, reread the current spec and run
 `jax req reread <T> --claim n --version v` before continuing.

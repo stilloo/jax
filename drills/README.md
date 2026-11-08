@@ -195,8 +195,13 @@ real timing with Claude and Codex workers against a local bare Git repo.
 ### Prerequisites
 
 Run `jax runtime check rex` and require every check to pass. Install the
-chosen jax build at `$JAX_HOME/bin/jax`, with `jax-runtime-rex` and
-`jax-forge-git` on `PATH`; the default `JAX_HOME` is `~/.jax`. Agents must
+chosen jax build at `$JAX_HOME/bin/jax` and put that same build **first on
+PATH in the human shell and every agent session**, with `jax-runtime-rex`
+and `jax-forge-git` also on `PATH`. The default `JAX_HOME` is `~/.jax`.
+In the human shell use `export PATH="$JAX_HOME/bin:$PATH"`; make each
+agent's configured `env.PATH` start with the same directory, preserving
+the paths to its CLI and Git. Role files and human commands use bare `jax`;
+only hooks use its absolute path. Agents must
 already be logged into their CLIs. Configure `$JAX_HOME/config.toml` with a
 Claude dispatcher, one Claude worker and one Codex worker:
 
@@ -224,7 +229,10 @@ family = "openai"
 cli = ["codex", "--dangerously-bypass-approvals-and-sandbox"]
 ```
 
-Choose models and judge commands in the role instructions as appropriate.
+Edit judge commands, models, and lenses in the store's
+`$JAX_HOME/stores/<key>/roles/dispatcher.md` after the first spawn. These
+edits persist across spawns, restarts, and `jax down`/`jax up`; deleting the
+file restores the shipped copy at the next spawn.
 The shipped dispatcher role requires two model families, the union of their
 findings, and verification against the diff before submitting a review.
 
@@ -297,23 +305,30 @@ Leave it alone. During the day the human's only actions are `jax needs-you`,
 `jax answer <N> "<answer>"` when needed, and merging ready refs. Run human
 commands from the initial clone, without `JAX_AGENT`. Never type into an
 agent pane. The timer runs passes, workers run the tasks, and the dispatcher
-runs reviews and `jax ready <T>`.
+runs reviews and `jax ready <T>`. Jax rings the dispatcher on every changed
+completion with `<T> done at <sha> (<ref>); review it`. On each doorbell the
+dispatcher also runs `jax list` and reviews `done` tickets whose latest
+round is not accepted, recovering after a restart that lost the notice.
 
 For a ref listed as ready by `jax needs-you`, fetch it into the merge clone,
-fast-forward main, and push to the bare repo. Substitute the listed branch
+merge it into main, and push to the bare repo. Substitute the listed branch
 for the example ref:
 
 ```sh
 cd ../merge
 git fetch origin jax/T-1-c1
 git switch main
-git merge --ff-only FETCH_HEAD
+git merge --no-edit FETCH_HEAD
 git push origin main
 cd ../work
 ```
 
-If the fast-forward is refused, leave the merge for the worker to update
-its branch. Repeat for each ready ref; the pass detects the pushed merges.
+An ordinary merge can create a merge commit when another ticket advanced
+main while this ticket was in progress. The reviewed tip is still an
+ancestor of main, so the gate and landed detection remain valid. Only a
+textual conflict would require leaving the merge for the worker; the four
+disjoint files rule conflicts out here. Repeat for each ready ref; the pass
+detects the pushed merges.
 
 ### Acceptance and shutdown
 

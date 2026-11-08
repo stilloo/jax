@@ -25,6 +25,7 @@ func worktreeExists(path string) bool {
 }
 func (f Factory) AfterCommit(ctx context.Context, req store.Request, effects []store.Effect) []error {
 	var warnings []error
+	blocked := map[string]bool{}
 	for _, effect := range effects {
 		var err error
 		switch effect.Kind {
@@ -44,7 +45,16 @@ func (f Factory) AfterCommit(ctx context.Context, req store.Request, effects []s
 		case "timer-start":
 			err = f.startTimer(ctx)
 		case "outbox":
-			err = f.deliver(ctx, req, effect.OutboxID)
+			var agent string
+			err = f.Store.DB.QueryRowContext(ctx, "SELECT agent FROM outbox WHERE id=?", effect.OutboxID).Scan(&agent)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err == nil && !blocked[agent] {
+				var delivered bool
+				delivered, err = f.deliverThrough(ctx, req, effect.OutboxID)
+				blocked[agent] = !delivered
+			}
 		}
 		if err != nil {
 			warnings = append(warnings, err)
@@ -76,20 +86,47 @@ func (f Factory) createWorktree(ctx context.Context, effect store.Effect) error 
 	return err
 }
 func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error {
+	_, err := f.deliverThrough(ctx, req, id)
+	return err
+}
+
+func (f Factory) deliverThrough(ctx context.Context, req store.Request, id int64) (bool, error) {
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE agent=(SELECT agent FROM outbox WHERE id=?) AND id<=? AND delivered_at IS NULL AND attempts<5 ORDER BY id", id, id)
+	var pending []int64
+	if err := eachRow(rows, err, func() error {
+		var next int64
+		if err := rows.Scan(&next); err != nil {
+			return err
+		}
+		pending = append(pending, next)
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	for _, next := range pending {
+		delivered, err := f.deliverOne(ctx, req, next)
+		if err != nil || !delivered {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (bool, error) {
 	dir := filepath.Join(filepath.Dir(f.Store.Path), "outbox-locks")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+		return false, err
 	}
 	file, err := os.OpenFile(filepath.Join(dir, strconv.FormatInt(id, 10)), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer file.Close()
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if err == syscall.EWOULDBLOCK {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 	var handle, state, text, gate, ticket sql.NullString
@@ -97,16 +134,16 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 	var attempts int
 	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.ticket,o.agent,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL AND o.attempts<5", id).Scan(&handle, &state, &text, &gate, &ticket, &agent, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return fmt.Errorf("outbox %d: %w", id, err)
+		return false, fmt.Errorf("outbox %d: %w", id, err)
 	}
 	if !handle.Valid || handle.String == "" || state.String == contract.StateExited {
-		return nil
+		return false, nil
 	}
 	if gate.Valid && gate.String != "" && !worktreeExists(filepath.Join(f.Store.Home, "worktrees", f.Store.Key, strings.Replace(gate.String, "/c", "-c", 1))) {
-		return nil
+		return false, nil
 	}
 	var marker int64
 	if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
@@ -117,7 +154,7 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 		marker, err = result.LastInsertId()
 		return err
 	}); err != nil {
-		return fmt.Errorf("outbox %d marker: %w", id, err)
+		return false, fmt.Errorf("outbox %d marker: %w", id, err)
 	}
 	callErr := backend.Call(ctx, f.Config.Runtime, "doorbell", contract.DoorbellReq{Handle: handle.String, Text: text.String}, nil)
 	err = f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
@@ -139,10 +176,10 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 		return tx.Log("side_effect", result, fmt.Sprintf("outbox %d: %v", id, callErr))
 	})
 	if err != nil {
-		return fmt.Errorf("outbox %d bookkeeping: %w", id, err)
+		return false, fmt.Errorf("outbox %d bookkeeping: %w", id, err)
 	}
 	if callErr != nil {
-		return fmt.Errorf("outbox %d doorbell: %w", id, callErr)
+		return false, fmt.Errorf("outbox %d doorbell: %w", id, callErr)
 	}
-	return os.Remove(file.Name())
+	return true, os.Remove(file.Name())
 }

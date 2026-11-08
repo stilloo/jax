@@ -89,6 +89,15 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		if _, err := tx.Exec("UPDATE assignment SET pr=?,ref=?,head=? WHERE ticket=? AND claim=?", pr, args.Ref, args.SHA, id, args.Claim); err != nil {
 			return "", err
 		}
+		dispatcher, err := f.dispatcher(tx)
+		if err != nil {
+			return "", err
+		}
+		if dispatcher != "" {
+			if err := tx.Outbox(dispatcher, fmt.Sprintf("%s done at %s (%s); review it", id, args.SHA, args.Ref), "", id); err != nil {
+				return "", err
+			}
+		}
 	case "needs-user", "blocked":
 		if t.Status != "in_progress" && t.Status != "done" {
 			return "", store.Rejected{Reason: "ticket is not in progress or done"}

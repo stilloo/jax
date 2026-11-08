@@ -388,14 +388,23 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 		if err != nil {
 			return "", err
 		}
+		if _, err := tx.Exec("DELETE FROM outbox WHERE agent=? AND delivered_at IS NULL AND text LIKE ?", a.Name, "You are "+a.Name+" in jax.%"); err != nil {
+			return "", err
+		}
 		if err := tx.Outbox(a.Name, fmt.Sprintf("You are %s in jax. Read %s, then run jax whoami", a.Name, filepath.Join(roles, applied.Role+".md")), "", ""); err != nil {
 			return "", err
 		}
 		return "applied", replayDoorbells(tx, a.Name, boundary)
 	})
-	if err == nil && !adopted {
+	if err != nil {
+		if _, cleanupErr := f.stopSession(ctx, a.Name, spawned.Handle, "", "unadopted", 0); stopError(cleanupErr) != nil {
+			_ = f.passFailure(ctx, "unadopted "+a.Name, cleanupErr)
+		}
+		return err
+	}
+	if !adopted {
 		_, err = f.stopSession(ctx, a.Name, spawned.Handle, "", "unadopted", 0)
-	} else if err == nil {
+	} else {
 		if warnings := f.AfterCommit(ctx, req, result.Effects); len(warnings) > 0 {
 			err = stopFailure{warnings[0]}
 		}

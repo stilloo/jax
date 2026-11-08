@@ -142,10 +142,18 @@ func TestForgeCheckGit(t *testing.T) {
 
 func TestRoleDoorbellPrecedesHumanAssignment(t *testing.T) {
 	h := newHarness(t)
-	h.scenario(`[[agent.worker-1.step]]
+	h.write(filepath.Join(h.fake, "scenario.toml"), `[[agent.dispatcher.step]]
+on='You are dispatcher in jax.'
+[[agent.worker-1.step]]
+on='You are worker-1 in jax.'
+[[agent.worker-1.step]]
 on='T-1 assigned'
 cd='{worktree T-1 2}'
 run=[['jax','req','start','T-1','--claim','2']]
+[[agent.worker-2.step]]
+on='T-1 assigned'
+[[agent.worker-2.step]]
+on='You are worker-2 in jax.'
 `)
 	tickets := h.write(filepath.Join(h.root, "tickets.toml"), `[[ticket]]
 id='T-1'

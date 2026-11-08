@@ -77,17 +77,22 @@ func (f Factory) passMessages(ctx context.Context) error {
 		return "applied", err
 	})
 }
-func (f Factory) passDispatcher(ctx context.Context) error {
-	dispatcher := ""
+func (f Factory) dispatcher(q SpecReader) (string, error) {
 	for _, a := range f.Config.Agents {
-		a, err := appliedConfig(f.Store.DB, a)
+		a, err := appliedConfig(q, a)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if a.Role == "dispatcher" {
-			dispatcher = a.Name
-			break
+			return a.Name, nil
 		}
+	}
+	return "", nil
+}
+func (f Factory) passDispatcher(ctx context.Context) error {
+	dispatcher, err := f.dispatcher(f.Store.DB)
+	if err != nil {
+		return err
 	}
 	if dispatcher == "" {
 		return nil
