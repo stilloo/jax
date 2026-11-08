@@ -65,6 +65,22 @@ func TestSizeBudgetsOncePerReasonAndClaim(t *testing.T) {
 		limit int
 	}{{"s", 7200}, {"m", 14400}, {"l", 28800}} {
 		t.Run(tc.size, func(t *testing.T) {
+			t.Run("reaches_limit", func(t *testing.T) {
+				f := inProgressFixture(t)
+				if _, err := f.Store.DB.Exec("UPDATE ticket SET size=?,active_s=? WHERE id='T-1'", tc.size, tc.limit-1); err != nil {
+					t.Fatal(err)
+				}
+				f = withWindow(t, f, 1, 1)
+				if err := f.passBudgets(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if got := specValue(t, f.Store.DB, "SELECT active_s FROM ticket WHERE id='T-1'"); got != fmt.Sprint(tc.limit) {
+					t.Fatal("one second must reach the exact budget", got)
+				}
+				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE kind='over_time'"); got != "0" {
+					t.Fatal("reaching the exact budget is allowed", got)
+				}
+			})
 			f := inProgressFixture(t)
 			if _, err := f.Store.DB.Exec("UPDATE ticket SET size=?,active_s=? WHERE id='T-1'", tc.size, tc.limit); err != nil {
 				t.Fatal(err)

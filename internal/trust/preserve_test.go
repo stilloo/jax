@@ -241,6 +241,34 @@ func TestJSONSharedCreatedParentsRestoreOriginalObjects(t *testing.T) {
 		})
 	}
 }
+func TestJSONTrustJournalEscapedPointerBytes(t *testing.T) {
+	env, _ := fixture(t)
+	file := configPath("claude", env)
+	const original = "{}\n"
+	put(t, file, original)
+	if err := Ensure("claude", []string{"/a/b~c/x"}, "one", env); err != nil {
+		t.Fatal(err)
+	}
+	fileJSON, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(os.Getenv("JAX_HOME"), "trust.json")
+	want := `{` + string(fileJSON) + `:{"/projects/~1a~1b~0c~1x/hasTrustDialogAccepted":{"prior":null,"stores":["one"],"created":["/projects","/projects/~1a~1b~0c~1x"]}}}`
+	if got := mustRead(t, journal); got != want {
+		t.Fatalf("journal bytes changed: got %s want %s", got, want)
+	}
+	if err := Release("one"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, file); got != original {
+		t.Fatalf("config bytes changed: got %q want %q", got, original)
+	}
+	if got := mustRead(t, journal); got != "{}" {
+		t.Fatalf("journal not empty: %s", got)
+	}
+}
+
 func TestTOMLHeadersInsideStringsDoNotSelectTrustTable(t *testing.T) {
 	env, path := fixture(t)
 	file := configPath("codex", env)
