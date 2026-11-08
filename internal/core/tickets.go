@@ -295,3 +295,13 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	}
 	return "applied", nil
 }
+
+func uniqueStrings(values []string) []string {
+	out := []string{}
+	for _, value := range values {
+		if !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}

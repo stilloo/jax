@@ -12,9 +12,6 @@ import (
 var ruleName = regexp.MustCompile(`^T[1-9][0-9]*$`)
 
 func (f Factory) Taste(tx *store.Tx, actor Actor, op, line, rule string) (string, error) {
-	if ok, _ := Allowed(actor, "taste "+op, PermissionArgs{}); !ok {
-		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
-	}
 	if !ruleName.MatchString(rule) {
 		return "", store.Rejected{Reason: "invalid taste rule: " + rule}
 	}

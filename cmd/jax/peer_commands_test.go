@@ -43,7 +43,13 @@ func TestBlockedTasteAndRuleAnswerCLI(t *testing.T) {
 	f.run(t, "worker-1", 0, "req", "start", "T-1", "--claim", "1")
 	f.run(t, "worker-1", 0, "req", "needs-user", "T-1", "--claim", "1", "which?")
 	f.run(t, "", 0, "answer", "N-2", "yes")
+	f.run(t, "worker-1", 3, "taste", "promote", "1", "T1")
+	f.run(t, "dispatcher", 0, "taste", "promote", "1", "T1")
 	f.run(t, "", 0, "taste", "promote", "1", "T1")
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND command='taste promote'"); got != "0" {
+		t.Fatal("human promotion counted as violation", got)
+	}
+	f.run(t, "dispatcher", 3, "taste", "strike", "T1")
 	f.run(t, "worker-1", 0, "req", "start", "T-1", "--claim", "1")
 	f.run(t, "worker-1", 0, "req", "needs-user", "T-1", "--claim", "1", "again?")
 	f.run(t, "", 0, "answer", "N-3", "yes", "--rule", "T1")

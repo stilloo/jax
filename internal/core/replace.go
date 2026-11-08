@@ -14,16 +14,12 @@ func replaceDependencies(deps, ids []string, old string) []string {
 	out := []string{}
 	for _, id := range deps {
 		if id == old {
-			for _, next := range ids {
-				if !slices.Contains(out, next) {
-					out = append(out, next)
-				}
-			}
-		} else if !slices.Contains(out, id) {
+			out = append(out, ids...)
+		} else {
 			out = append(out, id)
 		}
 	}
-	return out
+	return uniqueStrings(out)
 }
 func (f Factory) replaceTicket(tx *store.Tx, id string, epoch int, tickets []ticketInput) error {
 	t, err := ReadTicket(tx, id)
@@ -48,11 +44,7 @@ func (f Factory) replaceTicket(tx *store.Tx, id string, epoch int, tickets []tic
 	var ids, actual []string
 	for _, child := range tickets {
 		ids = append(ids, child.ID)
-		for _, own := range child.Owns {
-			if !slices.Contains(actual, own) {
-				actual = append(actual, own)
-			}
-		}
+		actual = uniqueStrings(append(actual, child.Owns...))
 	}
 	var missing, extra []string
 	for _, own := range expected {

@@ -72,6 +72,8 @@ func TestAllowedTable(t *testing.T) {
 		ok, violation string
 	}{
 		{"spec freeze", PermissionArgs{}, "10000", "00000"},
+		{"taste promote", PermissionArgs{}, "11000", "00000"},
+		{"taste strike", PermissionArgs{}, "10000", "00000"},
 		{"spec reject", PermissionArgs{}, "10000", "00000"},
 		{"spec accept", PermissionArgs{}, "10000", "00000"},
 		{"spec accept", PermissionArgs{Clarification: true}, "11000", "00000"},

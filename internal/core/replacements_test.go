@@ -41,6 +41,7 @@ func TestReplacementValidationAndRollback(t *testing.T) {
 	for _, tc := range []struct{ name, text, setup, want string }{
 		{"missing", strings.Replace(splitTickets, "owns=['S-2']", "owns=[]", 1), "", "S-2"},
 		{"extra", strings.Replace(splitTickets, "owns=['S-2']", "owns=['S-2','S-3']", 1), "", "S-3"},
+		{"cancelled", splitTickets, "UPDATE ticket SET status='cancelled' WHERE id='T-1'", "cancelled"},
 		{"terminal", splitTickets, "UPDATE ticket SET status='merged' WHERE id='T-1'", "merged"},
 		{"old epoch", splitTickets, "UPDATE ticket SET epoch=0 WHERE id='T-1'", "epoch"},
 		{"cycle", splitTickets + "deps=['T-after']\n", "", "cycle"},
@@ -58,6 +59,37 @@ func TestReplacementValidationAndRollback(t *testing.T) {
 			if before != domainSnapshot(t, f.Store) {
 				t.Fatal("failed replacement changed state")
 			}
+		})
+	}
+}
+
+func TestReplacementPreservesUnrelatedDepsAndAnsweredItems(t *testing.T) {
+	f := splitFixture(t)
+	execState(t, f, `INSERT INTO ticket(id,title,body,epoch,owns,deps,status,spec_read,updated_at) VALUES('T-other','','',1,'[]','["T-after"]','open',1,'old');UPDATE ticket SET deps='["T-1","T-2"]' WHERE id='T-after'`)
+	runBookkeep(t, f, func(tx *store.Tx) error { _, err := addItem(tx, "question", "T-1", "answered", false); return err })
+	execState(t, f, "UPDATE item SET state='answered',answer='keep' WHERE id='N-1'")
+	ticketWrite(t, f, "dispatcher", "ticket add", func(tx *store.Tx) (string, error) { return f.AddTickets(tx, []byte(splitTickets), "T-1") }, 0)
+	wantState(t, f, `["T-2","T-3"]`, "SELECT deps FROM ticket WHERE id='T-after'")
+	wantState(t, f, `["T-after"]/0`, "SELECT deps||'/'||rev FROM ticket WHERE id='T-other'")
+	wantState(t, f, "answered/keep", "SELECT state||'/'||answer FROM item WHERE id='N-1'")
+}
+
+func TestReplacementStopsOnlyWorkingOwner(t *testing.T) {
+	for _, tc := range []struct{ status, thread string }{{"assigned", "T-else"}, {"assigned", "T-1"}, {"in_progress", "T-else"}} {
+		t.Run(tc.status+"/"+tc.thread, func(t *testing.T) {
+			f := splitFixture(t)
+			execState(t, f, "UPDATE ticket SET status='"+tc.status+"' WHERE id='T-1'")
+			// A consumed doorbell for another thread removes the assigned claim from WorkingIn.
+			execState(t, f, `INSERT INTO log(at,actor,command,kind,result,ticket,detail) VALUES('old','worker-1','deliver','delivered','ok','`+tc.thread+`','{"marker":0}'),('old','worker-1','hook','hook','prompt',NULL,'{}')`)
+			ticketWrite(t, f, "dispatcher", "ticket add", func(tx *store.Tx) (string, error) { return f.AddTickets(tx, []byte(splitTickets), "T-1") }, 0)
+			stop := ""
+			bells := "0"
+			if tc.status == "in_progress" || tc.thread == "T-1" {
+				stop = "T-1/c1:lost"
+				bells = "1"
+			}
+			wantState(t, f, stop, "SELECT COALESCE(stop_for,'') FROM agent WHERE name='worker-1'")
+			wantState(t, f, bells, "SELECT count(*) FROM outbox WHERE text='T-1 replaced, stop'")
 		})
 	}
 }

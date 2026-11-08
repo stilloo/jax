@@ -16,10 +16,12 @@ import (
 )
 
 var secrets = []*regexp.Regexp{
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), regexp.MustCompile(`AKIA[0-9A-Z]{16}`), regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]+`), regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), regexp.MustCompile(`(?:github_pat_|gh[pousr]_)[A-Za-z0-9]{20,}`), regexp.MustCompile(`AKIA[0-9A-Z]{16}`), regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]+`), regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
 }
 var privateBegin = regexp.MustCompile(`-----BEGIN ([A-Z ]*PRIVATE KEY)-----`)
-var secretValue = regexp.MustCompile(`(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)(\S+)`)
+var basicAuth = regexp.MustCompile(`(?i)(Authorization:\s*Basic\s+)[A-Za-z0-9+/=]+`)
+var urlPassword = regexp.MustCompile(`(https?://[^\s/:@]+:)[^\s@]+(@)`)
+var secretValue = regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+_)*(?:api[_-]?key|token|secret(?:_access_key)?|password)["']?\s*(?:=>|[:=])\s*)["']?[^\s"',}]+["']?`)
 
 func redact(text string) string {
 	for {
@@ -38,7 +40,9 @@ func redact(text string) string {
 	for _, pattern := range secrets {
 		text = pattern.ReplaceAllString(text, "[redacted]")
 	}
-	return secretValue.ReplaceAllString(text, "${1}${2}[redacted]")
+	text = basicAuth.ReplaceAllString(text, "${1}[redacted]")
+	text = urlPassword.ReplaceAllString(text, "${1}[redacted]${2}")
+	return secretValue.ReplaceAllString(text, "${1}[redacted]")
 }
 func (f Factory) Peek(ctx context.Context, actor Actor, name string, lines int, out io.Writer) error {
 	if ok, _ := Allowed(actor, "peek", PermissionArgs{}); !ok {
@@ -68,9 +72,6 @@ func (f Factory) Peek(ctx context.Context, actor Actor, name string, lines int, 
 type SendArgs struct{ Expect, ReplyTo, Ticket string }
 
 func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args SendArgs) (string, error) {
-	if ok, _ := Allowed(actor, "send", PermissionArgs{}); !ok {
-		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
-	}
 	if strings.HasPrefix(recipient, "human/") || recipient == "human" {
 		return "", store.Rejected{Reason: "use req needs-user"}
 	}
@@ -117,9 +118,6 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 	return id, tx.Outbox(recipient, id+" from "+actor.Name+"; run jax inbox", "", args.Ticket)
 }
 func (f Factory) Inbox(tx *store.Tx, actor Actor) (string, error) {
-	if ok, _ := Allowed(actor, "inbox", PermissionArgs{}); !ok {
-		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
-	}
 	var text strings.Builder
 	rows, err := tx.Query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,'') FROM message WHERE recipient=? AND read_at IS NULL ORDER BY rowid", actor.Name)
 	if err := eachRow(rows, err, func() error {

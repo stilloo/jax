@@ -14,7 +14,7 @@ import (
 
 func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJSON bool, out io.Writer) error {
 	if name == "needs-you" {
-		return f.digest(ctx, asJSON, out)
+		return f.digest(ctx, actor, asJSON, out)
 	}
 
 	owner := ""

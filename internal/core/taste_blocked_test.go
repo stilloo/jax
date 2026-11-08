@@ -21,14 +21,17 @@ func TestTasteRulesPromoteStrikeAndAnswer(t *testing.T) {
 	}
 	human := Actor{"human", "human"}
 	taste(human, "promote", "1", "T1", 0)
+	taste(human, "promote", "1", "T2", 3)
 	taste(human, "promote", "1", "T1", 0)
-	taste(Actor{"dispatcher", "dispatcher"}, "strike", "", "T1", 3)
 	runBookkeep(t, f, func(tx *store.Tx) error { _, err := addItem(tx, "question", "T-1", "again?", false); return err })
 	ticketWrite(t, f, "dispatcher", "answer", func(tx *store.Tx) (string, error) {
 		return f.Answer(tx, Actor{"dispatcher", "dispatcher"}, "N-2", "yes", "", "", "T1")
 	}, 0)
 	wantState(t, f, "rule:T1", "SELECT answer_source FROM item WHERE id='N-2'")
 	taste(human, "strike", "", "T1", 0)
+	if r := ticketWrite(t, f, "human", "taste strike", func(tx *store.Tx) (string, error) { return f.Taste(tx, human, "strike", "", "T1") }, 0); r.Result != "no-op" {
+		t.Fatal(r)
+	}
 	wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='taste' AND result='struck' AND detail='T1 Which?'")
 	wantState(t, f, "0", "SELECT count(*) FROM taste WHERE rule IS NOT NULL")
 	taste(human, "promote", "1", "T1", 3)
@@ -91,5 +94,22 @@ func TestTasteRejectsActiveDuplicatesAndRuleSourceConflict(t *testing.T) {
 	runBookkeep(t, f, func(tx *store.Tx) error { _, err := addItem(tx, "question", "T-1", "question", false); return err })
 	ticketWrite(t, f, "dispatcher", "answer", func(tx *store.Tx) (string, error) {
 		return f.Answer(tx, Actor{"dispatcher", "dispatcher"}, "N-1", "yes", "", "docs", "T9")
+	}, 3)
+}
+
+func TestRuleAnswerRequiresQuestion(t *testing.T) {
+	f := inProgressFixture(t)
+	runBookkeep(t, f, func(tx *store.Tx) error {
+		if err := tx.Taste("", "fork", "pick", "why"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE taste SET rule='T1'"); err != nil {
+			return err
+		}
+		_, err := addItem(tx, "blocked", "T-1", "why", false)
+		return err
+	})
+	ticketWrite(t, f, "human", "answer", func(tx *store.Tx) (string, error) {
+		return f.Answer(tx, Actor{"human", "human"}, "N-1", "yes", "", "", "T1")
 	}, 3)
 }

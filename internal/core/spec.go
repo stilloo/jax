@@ -69,25 +69,13 @@ type ProposalArgs struct {
 	Clarify bool
 }
 
-func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string, options ...ProposalArgs) (string, error) {
+func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string, args ProposalArgs) (string, error) {
 	if strings.Contains(why, "\n\n") {
 		return "", store.Rejected{Reason: "proposal why must not contain a blank line"}
 	}
-	unique := make([]string, 0, len(tickets))
-	seen := make(map[string]bool)
-	for _, ticket := range tickets {
-		if !seen[ticket] {
-			unique = append(unique, ticket)
-			seen[ticket] = true
-		}
-	}
-	tickets = unique
+	tickets = uniqueStrings(tickets)
 	if len(tickets) == 0 || len(tickets) == 1 && tickets[0] == "" {
 		return "", store.Rejected{Reason: "proposal must name at least one ticket"}
-	}
-	args := ProposalArgs{}
-	if len(options) > 0 {
-		args = options[0]
 	}
 	body := why + "\n\ntickets: " + strings.Join(tickets, ",")
 	if len(args.Reopens) > 0 {
@@ -155,11 +143,6 @@ func proposalBody(body string) (p proposal, err error) {
 	return p, nil
 }
 
-// parseProposal also accepts proposals written before optional metadata existed.
-func parseProposal(body string) (string, []string, string, error) {
-	p, err := proposalBody(body)
-	return p.Why, p.Tickets, p.Patch, err
-}
 func openProposal(tx *store.Tx, id string) (proposal, error) {
 	var kind, state, body string
 	if err := tx.QueryRow("SELECT kind,state,body FROM item WHERE id=?", id).Scan(&kind, &state, &body); err != nil {
@@ -407,9 +390,6 @@ func applySpecPatch(ctx context.Context, text, patch string, reverse ...bool) (s
 	args := []string{"apply", "--whitespace=nowarn"}
 	if len(reverse) > 0 && reverse[0] {
 		args = append(args, "-R")
-	}
-	if _, err := gitOutput(ctx, dir, strings.Join(lines, "\n"), env, append(args, "--check", "-")...); err != nil {
-		return "", patchError(err)
 	}
 	if _, err := gitOutput(ctx, dir, strings.Join(lines, "\n"), env, append(args, "-")...); err != nil {
 		return "", patchError(err)

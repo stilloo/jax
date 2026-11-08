@@ -14,6 +14,14 @@ import (
 
 func TestPeekRedactionPatterns(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
+		{"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "AWS_SECRET_ACCESS_KEY=[redacted]"},
+		{"export OPENAI_API_KEY=abcd1234efgh", "export OPENAI_API_KEY=[redacted]"},
+		{`"api_key": "sk-live-abc"`, `"api_key": [redacted]`},
+		{"'password' => 'hunter22'", "'password' => [redacted]"},
+		{"github_pat_11AAAAAAA0abcdefghijklmnop", "[redacted]"},
+		{"Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Basic [redacted]"},
+		{"https://user:s3cret@github.com/x", "https://user:[redacted]@github.com/x"},
+		{"token_bucket = 5", "token_bucket = 5"}, {"the secret is out", "the secret is out"},
 		{"sk-abcdefgh_123", "[redacted]"}, {"ghp_12345678901234567890", "[redacted]"}, {"gho_12345678901234567890", "[redacted]"}, {"ghu_12345678901234567890", "[redacted]"}, {"ghs_12345678901234567890", "[redacted]"}, {"ghr_12345678901234567890", "[redacted]"},
 		{"AKIA1234567890123456", "[redacted]"}, {"xoxb-abc-123", "[redacted]"}, {"xoxa-abc-123 xoxp-abc-123 xoxr-abc-123 xoxs-abc-123", "[redacted] [redacted] [redacted] [redacted]"}, {"Bearer abcdefgh+/=", "[redacted]"}, {"BEARER\tabcdefgh", "[redacted]"},
 		{"-----BEGIN RSA PRIVATE KEY-----\nsecret data\n-----END RSA PRIVATE KEY-----\npublic", "[redacted]\npublic"},

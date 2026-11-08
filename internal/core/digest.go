@@ -12,7 +12,7 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
-func (f Factory) digest(ctx context.Context, asJSON bool, out io.Writer) error {
+func (f Factory) digest(ctx context.Context, actor Actor, asJSON bool, out io.Writer) error {
 	tx, err := f.Store.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -57,6 +57,9 @@ func (f Factory) digest(ctx context.Context, asJSON bool, out io.Writer) error {
 	}
 	if _, err := io.Copy(out, &text); err != nil {
 		return err
+	}
+	if actor.Role != "human" {
+		return nil
 	}
 	return f.Store.Bookkeep(ctx, store.Request{Actor: "digest", Command: "needs-you"}, func(tx *store.Tx) error {
 		if err := setKV(tx, "last_digest", tx.At()); err != nil {

@@ -17,7 +17,7 @@ func TestProposalReopensAnsweredDecisions(t *testing.T) {
 	addSpecTicket(t, s, "T-1", "done", "worker-1")
 	addSpecTicket(t, s, "T-2", "merged", "worker-2")
 	_, err := s.DB.Exec(`INSERT INTO item(id,kind,ticket,body,spec_version,state,answer,seen_at,pushed_at,created_at,created_by) VALUES
- ('N-1','question','T-1','one',1,'answered','yes','old','old','old','worker-1'),('N-2','blocked','T-2','two',1,'answered','go','old','old','old','worker-2'),('N-3','over_time','T-1','closed',1,'closed','ok',NULL,NULL,'old','human'),('N-4','question','T-1','open',1,'open',NULL,NULL,NULL,'old','worker-1')`)
+ ('N-1','question','T-1','one',1,'answered','yes','old','old','old','worker-1'),('N-2','blocked','T-2','two',1,'answered','go','old','old','old','worker-2'),('N-3','over_time','T-1','closed',1,'answered','ok',NULL,NULL,'old','human'),('N-4','question','T-1','open',1,'open',NULL,NULL,NULL,'old','worker-1')`)
 	if err != nil {
 		t.Fatal(err)
 	}

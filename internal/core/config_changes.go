@@ -48,6 +48,11 @@ func (f Factory) passConfigs(ctx context.Context) error {
 			if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key=?),'')", "agent_seen:"+a.Name).Scan(&seen); err != nil {
 				return err
 			}
+			if seen == "" {
+				if _, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", "agent_config:"+a.Name, raw); err != nil {
+					return err
+				}
+			}
 			if seen != raw {
 				old, next := map[string]any{}, map[string]any{}
 				if seen != "" {

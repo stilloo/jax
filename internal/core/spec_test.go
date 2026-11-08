@@ -80,7 +80,7 @@ func freezeSpec(t *testing.T, s *store.Store, spec Spec) {
 }
 func proposeSpec(t *testing.T, s *store.Store, spec Spec, why string, tickets []string, patch string) string {
 	t.Helper()
-	return specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, why, tickets, patch) }, 0).Result
+	return specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, why, tickets, patch, ProposalArgs{}) }, 0).Result
 }
 
 func TestFreezeSpec(t *testing.T) {
@@ -192,13 +192,17 @@ func TestProposalValidationAndDeduplication(t *testing.T) {
 	}{
 		{[]string{"T-1"}, "bad patch", 3}, {[]string{"missing"}, amendment, 4},
 	} {
-		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, "reason", tc.tickets, tc.patch) }, tc.code)
+		specWrite(t, s, func(tx *store.Tx) (string, error) {
+			return spec.Propose(tx, "reason", tc.tickets, tc.patch, ProposalArgs{})
+		}, tc.code)
 	}
 	for _, status := range []string{"merged", "cancelled"} {
 		if _, err := s.DB.Exec("UPDATE ticket SET status=? WHERE id='T-1'", status); err != nil {
 			t.Fatal(err)
 		}
-		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, "reason", []string{"T-1"}, amendment) }, 3)
+		specWrite(t, s, func(tx *store.Tx) (string, error) {
+			return spec.Propose(tx, "reason", []string{"T-1"}, amendment, ProposalArgs{})
+		}, 3)
 	}
 	if _, err := s.DB.Exec("UPDATE ticket SET status='assigned' WHERE id='T-1'"); err != nil {
 		t.Fatal(err)
@@ -409,10 +413,14 @@ func TestProposalBodyValidation(t *testing.T) {
 	addSpecTicket(t, s, "T-1", "done", "worker-1")
 	addSpecTicket(t, s, "T-2", "done", "worker-2")
 	for _, why := range []string{"reason\n\ntickets: T-2", "reason\n\ncontinued"} {
-		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, why, []string{"T-1"}, amendment) }, 3)
+		specWrite(t, s, func(tx *store.Tx) (string, error) {
+			return spec.Propose(tx, why, []string{"T-1"}, amendment, ProposalArgs{})
+		}, 3)
 	}
 	for _, tickets := range [][]string{nil, {}, {""}} {
-		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Propose(tx, "reason", tickets, amendment) }, 3)
+		specWrite(t, s, func(tx *store.Tx) (string, error) {
+			return spec.Propose(tx, "reason", tickets, amendment, ProposalArgs{})
+		}, 3)
 	}
 	if got := specValue(t, s.DB, "SELECT count(*) FROM item"); got != "0" {
 		t.Fatal("invalid proposal was stored")
@@ -423,7 +431,8 @@ func TestProposalBodyValidation(t *testing.T) {
 	if body != why+"\n\ntickets: T-1\n\n"+amendment {
 		t.Fatalf("canonical body=%q", body)
 	}
-	parsedWhy, tickets, patch, err := parseProposal(body)
+	p, err := proposalBody(body)
+	parsedWhy, tickets, patch := p.Why, p.Tickets, p.Patch
 	if err != nil || parsedWhy != why || len(tickets) != 1 || tickets[0] != "T-1" || patch != amendment {
 		t.Fatalf("round trip: %q %v %q %v", parsedWhy, tickets, patch, err)
 	}
@@ -488,7 +497,7 @@ func TestPatchRejectsMultipleFiles(t *testing.T) {
 	addSpecTicket(t, s, "T-1", "done", "worker-1")
 	extra := "diff --git a/added.md b/added.md\nnew file mode 100644\n--- /dev/null\n+++ b/added.md\n@@ -0,0 +1 @@\n+New file\n"
 	result := specWrite(t, s, func(tx *store.Tx) (string, error) {
-		return spec.Propose(tx, "reason", []string{"T-1"}, amendment+extra)
+		return spec.Propose(tx, "reason", []string{"T-1"}, amendment+extra, ProposalArgs{})
 	}, 3)
 	if result.Result != "rejected:patch must touch exactly one file" {
 		t.Fatalf("result=%q; want rejected:patch must touch exactly one file", result.Result)
@@ -571,7 +580,7 @@ exec "$JAX_TEST_REAL_GIT" "$@"
 			}
 			req := store.Request{Actor: "human/terminal", Command: "spec propose", RID: "git-result"}
 			fn := func(tx *store.Tx) (string, error) {
-				result, err := spec.Propose(tx, "reason", []string{"T-1"}, amendment)
+				result, err := spec.Propose(tx, "reason", []string{"T-1"}, amendment, ProposalArgs{})
 				if tc.status == "wait" && tx.Context().Err() != nil && !errors.Is(err, context.Canceled) {
 					t.Errorf("rule hid context cancellation: %v", err)
 				}
