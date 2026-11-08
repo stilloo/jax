@@ -52,3 +52,25 @@ esac
 		t.Fatalf("deadline error=%v", err)
 	}
 }
+
+func TestWaitUsesRequestedDeadline(t *testing.T) {
+	old := callTimeout
+	callTimeout = 20 * time.Millisecond
+	defer func() { callTimeout = old }()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := `#!/bin/sh
+ sleep .1
+ printf '{"exited":true,"code":3}'
+`
+	if err := os.WriteFile(filepath.Join(dir, "jax-runtime-slow"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var resp contract.WaitResp
+	if err := Call(context.Background(), "slow", "wait", contract.WaitReq{Handle: "h", TimeoutS: 1}, &resp); err != nil || !resp.Exited || resp.Code != 3 {
+		t.Fatalf("wait=%+v %v", resp, err)
+	}
+	if err := Call(context.Background(), "slow", "status", contract.StatusReq{Handle: "h"}, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ordinary op deadline=%v", err)
+	}
+}

@@ -19,12 +19,11 @@ type CapabilitiesResp struct {
 }
 
 type SpawnReq struct {
-	Name       string            `json:"name"`
-	Cwd        string            `json:"cwd"`
-	Argv       []string          `json:"argv"`
-	Env        map[string]string `json:"env"`
-	Headless   bool              `json:"headless"`
-	TrustPaths []string          `json:"trust_paths"`
+	Name     string            `json:"name"`
+	Cwd      string            `json:"cwd"`
+	Argv     []string          `json:"argv"`
+	Env      map[string]string `json:"env"`
+	Headless bool              `json:"headless"`
 }
 
 type SpawnResp struct {
@@ -56,4 +55,20 @@ type Error struct {
 
 type ErrorResp struct {
 	Error Error `json:"error"`
+}
+
+type CaptureReq struct {
+	Handle string `json:"handle"`
+	Lines  int    `json:"lines"`
+}
+type CaptureResp struct {
+	Text string `json:"text"`
+}
+type WaitReq struct {
+	Handle   string `json:"handle"`
+	TimeoutS int    `json:"timeout_s"`
+}
+type WaitResp struct {
+	Exited bool `json:"exited"`
+	Code   int  `json:"code"`
 }

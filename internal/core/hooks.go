@@ -31,12 +31,17 @@ func WriteHookConfigs(key, agent string) error {
 		}
 		hooks[event] = []any{group}
 	}
-	data, err := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	claude := map[string]any{"hooks": hooks, "skipDangerousModePermissionPrompt": true}
+	data, err := json.MarshalIndent(claude, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
 	for _, path := range []string{filepath.Join(home, "stores", key, "hooks", "claude.json"), filepath.Join(home, "homes", key, agent, ".codex", "hooks.json")} {
+		if filepath.Base(path) == "hooks.json" {
+			data, _ = json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+			data = append(data, '\n')
+		}
 		old, err := os.ReadFile(path)
 		if err == nil && bytes.Equal(old, data) {
 			continue

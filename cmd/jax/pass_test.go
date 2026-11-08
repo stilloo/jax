@@ -424,7 +424,7 @@ printf '%s' "$request" | "$JAX_TEST_FAKE_REAL" "$@"
 		Name, Cwd  string
 		Argv       []string
 		Env        map[string]string
-		TrustPaths []string `json:"trust_paths"`
+		TrustPaths json.RawMessage `json:"trust_paths"`
 	}
 	if err := json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("spawn ")), &request); err != nil {
 		t.Fatalf("spawn request: %v %s", err, data)
@@ -432,7 +432,7 @@ printf '%s' "$request" | "$JAX_TEST_FAKE_REAL" "$@"
 	paths, _ := filepath.Glob(filepath.Join(f.home, "stores", "*", "jax.db"))
 	key := filepath.Base(filepath.Dir(paths[0]))
 	home := filepath.Join(f.home, "homes", key, "worker-1")
-	if request.Name != "jax-"+key+"-worker-1-g0" || request.Cwd != home || strings.Join(request.Argv, " ") != "worker --flag" || request.Env["JAX_AGENT"] != "worker-1" || request.Env["KEY"] != "value" || len(request.TrustPaths) != 2 || request.TrustPaths[0] != home || request.TrustPaths[1] != filepath.Join(f.home, "worktrees", key) {
+	if request.Name != "jax-"+key+"-worker-1-g0" || request.Cwd != home || strings.Join(request.Argv, " ") != "worker --flag" || request.Env["JAX_AGENT"] != "worker-1" || request.Env["KEY"] != "value" || len(request.TrustPaths) != 0 || request.Env["JAX_KEY"] != key || request.Env["JAX_HOME"] != f.home {
 		t.Fatalf("spawn request=%+v", request)
 	}
 	if got := cliValue(t, db, "SELECT family FROM agent WHERE name='worker-1'"); got != "openai" {

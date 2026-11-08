@@ -23,13 +23,17 @@ func TestHookConfigs(t *testing.T) {
 			t.Fatal(err)
 		}
 		var cfg struct {
-			Hooks map[string][]struct {
+			SkipDangerous bool `json:"skipDangerousModePermissionPrompt"`
+			Hooks         map[string][]struct {
 				Matcher string
 				Hooks   []struct{ Type, Command string }
 			}
 		}
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			t.Fatal(err)
+		}
+		if strings.HasSuffix(path, "claude.json") && !cfg.SkipDangerous {
+			t.Fatal("Claude permission prompt not disabled")
 		}
 		events := map[string]string{"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "pre_tool", "PostToolUse": "post_tool", "Stop": "stop"}
 		if len(cfg.Hooks) != len(events) {

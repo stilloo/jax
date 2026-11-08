@@ -2,10 +2,19 @@ package runtime
 
 import (
 	"context"
+	"github.com/stilloo/jax/contract"
 	"github.com/stilloo/jax/internal/backend"
 	"time"
 )
 
+var callTimeout = 30 * time.Second
+
 func Call(ctx context.Context, runtime, op string, req, resp any) error {
-	return backend.Call(ctx, "jax-runtime-"+runtime, op, 30*time.Second, nil, req, resp)
+	timeout := callTimeout
+	if op == "wait" {
+		if wait, ok := req.(contract.WaitReq); ok {
+			timeout = time.Duration(wait.TimeoutS)*time.Second + 5*time.Second
+		}
+	}
+	return backend.Call(ctx, "jax-runtime-"+runtime, op, timeout, nil, req, resp)
 }

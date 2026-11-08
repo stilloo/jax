@@ -12,6 +12,7 @@ import (
 
 	"github.com/stilloo/jax/internal/core"
 	"github.com/stilloo/jax/internal/forge"
+	runtimebackend "github.com/stilloo/jax/internal/runtime"
 	"github.com/stilloo/jax/internal/store"
 )
 
@@ -23,6 +24,17 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	if name == "forge check" && flags.Arg(0) == "github" && !forge.SafeCheckRepo(flags.Lookup("repo").Value.String()) {
 		fmt.Fprintln(stderr, "github check requires --repo owner/name containing jax-forge-check")
 		return 2
+	}
+	if name == "runtime check" {
+		binary, err := os.Executable()
+		if err != nil {
+			return fail(err)
+		}
+		if err := runtimebackend.Check(context.Background(), flags.Arg(0), binary, out); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
 	}
 	cwd, err := os.Getwd()
 	if err != nil {

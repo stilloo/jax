@@ -328,13 +328,15 @@ func (f Factory) passAgents(ctx context.Context) error {
 			}
 			continue
 		}
-		env := map[string]string{}
-		for k, v := range a.Env {
-			env[k] = v
+		spawn, err := f.spawnRequest(a, gen, home)
+		if err != nil {
+			if err := f.passFailure(ctx, "trust "+a.Name, err); err != nil {
+				return err
+			}
+			continue
 		}
-		env["JAX_AGENT"] = a.Name
 		var spawned contract.SpawnResp
-		if err := backend.Call(ctx, f.Config.Runtime, "spawn", contract.SpawnReq{Name: fmt.Sprintf("jax-%s-%s-g%d", f.Store.Key, a.Name, gen), Cwd: home, Argv: a.CLI, Env: env, TrustPaths: []string{home, filepath.Join(f.Store.Home, "worktrees", f.Store.Key)}}, &spawned); err != nil {
+		if err := backend.Call(ctx, f.Config.Runtime, "spawn", spawn, &spawned); err != nil {
 			if err := f.passFailure(ctx, "runtime spawn "+a.Name, err); err != nil {
 				return err
 			}

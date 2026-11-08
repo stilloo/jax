@@ -1,0 +1,41 @@
+package core
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/stilloo/jax/contract"
+	"github.com/stilloo/jax/internal/trust"
+)
+
+func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.SpawnReq, error) {
+	env := map[string]string{}
+	for k, v := range a.Env {
+		env[k] = v
+	}
+	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
+	if value := os.Getenv("JAX_HOME"); value != "" {
+		env["JAX_HOME"] = value
+	}
+	argv := append([]string(nil), a.CLI...)
+	cli := ""
+	if len(argv) > 0 {
+		cli = filepath.Base(argv[0])
+	}
+	worktrees := filepath.Join(f.Store.Home, "worktrees", f.Store.Key)
+	switch cli {
+	case "claude":
+		if a.Model != "" {
+			argv = append(argv, "--model", a.Model)
+		}
+		argv = append(argv, "--settings", filepath.Join(f.Store.Home, "stores", f.Store.Key, "hooks", "claude.json"), "--add-dir", worktrees)
+	case "codex":
+		if a.Model != "" {
+			argv = append(argv, "-m", a.Model)
+		}
+		argv = append(argv, "--dangerously-bypass-hook-trust", "-c", "check_for_update_on_startup=false")
+	}
+	req := contract.SpawnReq{Name: fmt.Sprintf("jax-%s-%s-g%d", f.Store.Key, a.Name, gen), Cwd: home, Argv: argv, Env: env}
+	return req, trust.Ensure(cli, []string{home, worktrees}, f.Store.Key, env)
+}

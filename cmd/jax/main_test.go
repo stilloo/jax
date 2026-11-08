@@ -25,6 +25,7 @@ var commandCases = []struct {
 	{"needs-you", []string{"needs-you", "--json"}, []string{"json"}},
 	{"answer", []string{"answer", "N-1", "yes", "--why", "reason", "--source", "docs"}, []string{"why", "source"}},
 	{"review", []string{"review", "T-1", "--claim", "1", "--spec-version", "2", "--head", "abc", "--round", "1", "--file", "review.toml"}, []string{"claim", "spec-version", "head", "round", "file"}},
+	{"runtime check", []string{"runtime", "check", "probe"}, nil},
 	{"forge check", []string{"forge", "check", "git"}, []string{"repo"}},
 	{"ready", []string{"ready", "T-1"}, nil},
 	{"whoami", []string{"whoami"}, nil},
@@ -57,7 +58,7 @@ func TestHelp(t *testing.T) {
 
 func TestWrongUsage(t *testing.T) {
 	cases := [][]string{
-		nil, {"unknown"}, {"forge", "check", "git", "."}, {"forge", "check", "git", "--repo", "owner/jax-forge-check"}, {"req", "done", "T-1", "--claim", "1", "--sha", "abc", "--pr", "17"}, {"ready", "T-1", "--rid", "x"}, {"--rid", "x", "ready", "T-1"}, {"ready", "bad/id"}, {"spec"}, {"req", "blocked"}, {"whoami", "extra"},
+		nil, {"unknown"}, {"runtime"}, {"runtime", "check"}, {"runtime", "check", "probe", "--rid", "x"}, {"forge", "check", "git", "."}, {"forge", "check", "git", "--repo", "owner/jax-forge-check"}, {"req", "done", "T-1", "--claim", "1", "--sha", "abc", "--pr", "17"}, {"ready", "T-1", "--rid", "x"}, {"--rid", "x", "ready", "T-1"}, {"ready", "bad/id"}, {"spec"}, {"req", "blocked"}, {"whoami", "extra"},
 		{"list", "T-1", "T-2"}, {"pass", "--unknown"}, {"assign", "T-1"},
 		{"spec", "propose", "--patch", "p", "reason"},
 		{"req", "start", "T-1"}, {"req", "start", "T-1", "--claim", "bad"},

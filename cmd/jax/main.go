@@ -39,6 +39,7 @@ var commands = []command{
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source", "", "", true},
 	{"review", "<ticket> --claim n --spec-version v --head S --round r --file F", 1, 1, "head,file", "claim,spec-version,round", "", true},
+	{"runtime check", "<name>", 1, 1, "", "", "", false},
 	{"forge check", "<git|github> [--repo owner/name]", 1, 1, "repo", "", "", false},
 	{"ready", "<ticket>", 1, 1, "", "", "", false},
 	{"whoami", "", 0, 0, "", "", "", false},
@@ -58,6 +59,9 @@ func usage(w io.Writer, prefix string) {
 }
 
 func run(args []string, out, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "__echo-agent" {
+		return echoCommand(args[1:], os.Stdin, out, stderr)
+	}
 	if len(args) > 0 && args[0] == "__hook" {
 		return hookCommand(args[1:], os.Stdin, stderr)
 	}
@@ -88,7 +92,7 @@ func run(args []string, out, stderr io.Writer) int {
 			name += " "
 		}
 		name, args = name+args[0], args[1:]
-		if name != "spec" && name != "ticket" && name != "req" && name != "forge" {
+		if name != "spec" && name != "ticket" && name != "req" && name != "forge" && name != "runtime" {
 			break
 		}
 	}
