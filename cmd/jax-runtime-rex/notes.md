@@ -23,6 +23,11 @@ Codex doorbells longer than its paste threshold appear as
 `[Pasted Content N chars]`; Claude can show `[Pasted text #1 +N lines]`.
 Both placeholders count as pending even though the literal text is hidden.
 
+Composer bodies use Unicode whitespace trimming. Claude Code renders its
+empty composer as `❯\u00a0` (UTF-8 `E2 9D AF C2 A0`); the non-breaking space
+must count as empty. `strings.Fields` also normalizes non-breaking spaces
+within the captured input and the wanted text.
+
 An empty composer confirms submission; Codex's `Ask Codex to do anything`
 placeholder also confirms it. Earlier transcript echoes do not confirm a
 pending composer. Bordered composers, selection dialogs such as

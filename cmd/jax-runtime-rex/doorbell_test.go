@@ -27,6 +27,8 @@ func shortenDoorbellWaits(t *testing.T) *[]time.Duration {
 
 const roleDoorbell = "You are worker-2 in jax. Read …/worker.md, then run jax whoami"
 
+const claudeNBSPComposer = "────────────────────────────────────────────────────────────────────────────────\n❯\u00a0\n────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← 1 agent  worker-2."
+
 func TestComposerState(t *testing.T) {
 	for _, tc := range []struct{ name, screen, text, want string }{
 		{"codex empty with footer", "› Ask Codex to do anything\n\n  100% context left · ? for shortcuts", roleDoorbell, "submitted"},
@@ -36,6 +38,11 @@ func TestComposerState(t *testing.T) {
 		{"codex pending below same echo", "› " + roleDoorbell + "\nresponse\n› " + roleDoorbell, roleDoorbell, "pending"},
 		{"codex submitted echo", "› " + roleDoorbell + "\nresponse\n› Ask Codex to do anything\n? for shortcuts", roleDoorbell, "submitted"},
 		{"claude empty", "❯   ", roleDoorbell, "submitted"},
+		{"claude captured NBSP empty", claudeNBSPComposer, roleDoorbell, "submitted"},
+		{"claude captured NBSP pending", strings.Replace(claudeNBSPComposer, "❯\u00a0", "❯\u00a0"+roleDoorbell, 1), roleDoorbell, "pending"},
+		{"claude captured NBSP within pending text", strings.Replace(claudeNBSPComposer, "❯\u00a0", "❯\u00a0"+strings.ReplaceAll(roleDoorbell, " ", "\u00a0"), 1), roleDoorbell, "pending"},
+		{"claude captured NBSP within wanted text", strings.Replace(claudeNBSPComposer, "❯\u00a0", "❯\u00a0"+roleDoorbell, 1), strings.ReplaceAll(roleDoorbell, " ", "\u00a0"), "pending"},
+		{"claude NBSP selection dialog", "❯\u00a01. Yes, proceed", "Yes, proceed", "unknown"},
 		{"claude wrapped", "❯ You are worker-2 in jax. Read …/worker.md, then run jax\n  whoami", roleDoorbell, "pending"},
 		{"claude transcript", "> " + roleDoorbell + "\nresponse\n❯ ", roleDoorbell, "submitted"},
 		{"respaced", "❯ alpha   beta\n  gamma", "alpha beta gamma", "pending"},
@@ -58,7 +65,7 @@ func TestComposerState(t *testing.T) {
 		{"claude codex suggestion", "❯ Ask Codex to do anything", roleDoorbell, "unknown"},
 		{"empty text unrelated composer", "› unrelated", "", "unknown"},
 		{"empty text empty composer", "› ", "", "submitted"},
-		{"tab is not empty composer", "❯\t", roleDoorbell, "unknown"},
+		{"tab is empty composer", "❯\t", roleDoorbell, "submitted"},
 		{"echo empty", "echo>   ", roleDoorbell, "submitted"},
 		{"echo pending", "echo> " + roleDoorbell, roleDoorbell, "pending"},
 		{"echo unknown", "echo> unrelated", roleDoorbell, "unknown"},
@@ -92,6 +99,7 @@ func TestDoorbellSubmission(t *testing.T) {
 		phases        []phase
 	}{
 		{"claude first enter", "❯ ", false, false, []phase{{true, []string{"❯ " + roleDoorbell, "❯ "}}}},
+		{"claude NBSP first enter", claudeNBSPComposer, false, false, []phase{{true, []string{strings.Replace(claudeNBSPComposer, "❯\u00a0", "❯\u00a0"+roleDoorbell, 1), claudeNBSPComposer}}}},
 		{"codex first enter", "› Ask Codex to do anything", false, false, []phase{{true, []string{pending, "› Ask Codex to do anything"}}}},
 		{"codex submitted echo", "› ", false, false, []phase{{true, []string{pending, "› " + roleDoorbell + "\nresponse\n› "}}}},
 		{"codex second enter", "› ", false, false, []phase{{true, repeat(pending, 11)}, {true, []string{pending, "› "}}}},

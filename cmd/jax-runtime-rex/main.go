@@ -270,7 +270,7 @@ func composerState(screen, text string) string {
 		if marker == "" {
 			continue
 		}
-		body := strings.TrimPrefix(lines[i], marker)
+		body := strings.TrimSpace(strings.TrimPrefix(lines[i], marker))
 		if composerOption.MatchString(body) || strings.ContainsAny(lines[i], "│┃║┌┐└┘╭╮╰╯") {
 			return "unknown"
 		}
@@ -282,15 +282,14 @@ func composerState(screen, text string) string {
 				return "pending"
 			}
 		}
-		empty := strings.Trim(body, " ")
-		if marker == "›" && empty == "Ask Codex to do anything" {
+		if marker == "›" && body == "Ask Codex to do anything" {
 			return "submitted"
 		}
 		wanted := strings.Join(strings.Fields(text), "")
 		if wanted != "" && strings.Contains(strings.Join(strings.Fields(strings.Join(lines[i:], "")), ""), wanted) {
 			return "pending"
 		}
-		if empty == "" {
+		if body == "" {
 			return "submitted"
 		}
 		return "unknown"
