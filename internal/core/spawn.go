@@ -16,10 +16,15 @@ func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.Spa
 		env[k] = v
 	}
 	bin := filepath.Join(f.Store.Home, "bin")
-	if _, ok := env["PATH"]; !ok {
-		env["PATH"] = bin + string(os.PathListSeparator) + os.Getenv("PATH")
-	} else if !slices.Contains(filepath.SplitList(env["PATH"]), bin) {
-		env["PATH"] = bin + string(os.PathListSeparator) + env["PATH"]
+	path, configured := env["PATH"]
+	if !configured {
+		path = os.Getenv("PATH")
+	}
+	if !configured || !slices.Contains(filepath.SplitList(path), bin) {
+		env["PATH"] = bin
+		if path != "" {
+			env["PATH"] += string(os.PathListSeparator) + path
+		}
 	}
 	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
 	env["JAX_HOME"] = f.Store.Home

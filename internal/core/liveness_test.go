@@ -118,7 +118,7 @@ func TestStoppedAgentRetainsFailedStopAndRetries(t *testing.T) {
 		t.Fatal(got)
 	}
 }
-func TestHungThresholdsAndSilentRestart(t *testing.T) {
+func TestHungThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		hook    string
 		minute  int
@@ -137,23 +137,6 @@ func TestHungThresholdsAndSilentRestart(t *testing.T) {
 			}
 			if calls(t, "stop") != want || calls(t, "spawn") != want {
 				t.Fatal("hung decision", calls(t, "stop"), calls(t, "spawn"))
-			}
-			if !tc.restart {
-				return
-			}
-			setNow(t, tc.minute+15)
-			agentsPass(t, f)
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE kind='dead'"); got != "0" {
-				t.Fatal(got)
-			}
-			setNow(t, tc.minute+16)
-			agentsPass(t, f)
-			agentsPass(t, f)
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='worker-1 silent since spawn'"); got != "1" {
-				t.Fatal(got)
-			}
-			if calls(t, "spawn") != 1 {
-				t.Fatal("silent agent restarted in loop")
 			}
 		})
 	}

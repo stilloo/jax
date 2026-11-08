@@ -198,9 +198,10 @@ Run `jax runtime check rex` and require every check to pass. Install the
 chosen jax build at `$JAX_HOME/bin/jax`, with `jax-runtime-rex` and
 `jax-forge-git` also on `PATH`. The default `JAX_HOME` is `~/.jax`.
 In the human shell use `export PATH="${JAX_HOME:-$HOME/.jax}/bin:$PATH"`; that shell must
-have `~/.jax/bin`, `claude`, `codex`, and `rex` on `PATH` before `jax up`.
+have `$JAX_HOME/bin`, `claude`, `codex`, and `rex` on `PATH` before `jax up`.
 Jax prepends `$JAX_HOME/bin` to each agent's PATH and otherwise passes the
-PATH of the shell that ran `jax up`. Role files and human commands use bare
+PATH of the process that runs the spawning pass (the shell that ran `jax up`,
+which the timer inherits). Role files and human commands use bare
 `jax`; only hooks use its absolute path. Agents must
 already be logged into their CLIs. Configure `$JAX_HOME/config.toml` with a
 Claude dispatcher, one Claude worker and one Codex worker:

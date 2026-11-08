@@ -190,24 +190,6 @@ func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 	if a.Desired != "running" || !a.Eligible {
 		return false, nil
 	}
-	var id int64
-	var restart string
-	err = f.Store.DB.QueryRowContext(ctx, "SELECT id,at FROM log WHERE kind='restart' AND actor=? AND json_extract(detail,'$.reason')='hung' ORDER BY id DESC LIMIT 1", a.Name).Scan(&id, &restart)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	if id > 0 {
-		var hooks int
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM log WHERE kind='hook' AND actor=? AND id>?", a.Name, id).Scan(&hooks); err != nil {
-			return false, err
-		}
-		if hooks == 0 {
-			if w.At.Sub(later(later(parsed(restart), parsed(a.SpawnAt)), w.Floor)) > 15*time.Minute {
-				err = f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass hung"}, func(tx *store.Tx) error { return agentDead(tx, a.Name, "silent", a.Name+" silent after restart", id) })
-			}
-			return false, err
-		}
-	}
 	return hungAt(w.At, w.Floor, a.Hook, a.HookAt, a.SpawnAt), nil
 }
 func (f Factory) passStops(ctx context.Context) error {

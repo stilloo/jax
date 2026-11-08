@@ -11,18 +11,32 @@ as transcribed in the handoff (including its abbreviated role path):
 
 This is a deterministic reproduction of the reported composer contents, not
 a new live capture. The first Enter arrived during Codex's paste burst and
-was swallowed. Submission now waits 1.5 seconds after the paste, sends Enter,
-and captures every 500 ms for five seconds. Pending text gets one more Enter
-and three more seconds. A stuck composer returns the last ten screen lines.
-The overall operation still has its 30-second budget.
+was swallowed. Doorbell delivery first captures the composer; if the text is
+already pending, it skips the paste and goes straight to Enter. Otherwise it
+sends the text and waits 1.5 seconds before Enter.
 
-Only the last Claude `❯` or Codex `›` prompt is considered pending input;
-submitted messages above a later prompt do not trigger another Enter.
-Whitespace is removed for matching so terminal line wrapping does not hide
-pending text, including text concatenated with another doorbell. Screens
-without these composers (including the runtime-check echo agent) need no
-submission retry. `doorbellPause` and `doorbellNow` let stub tests advance a
-fake clock through both waits without sleeping or launching real agents.
+`composerState` recognizes `❯`, `›`, and the check agent's `echo>` only at
+column zero. It examines the bottom-most prompt through the screen end and
+returns `pending`, `submitted`, or `unknown`. Literal text is matched without
+whitespace so wrapping, re-spacing, and concatenated notices remain visible.
+Codex doorbells longer than its paste threshold appear as
+`[Pasted Content N chars]`; Claude can show `[Pasted text #1 +N lines]`.
+Both placeholders count as pending even though the literal text is hidden.
+
+An empty composer confirms submission; Codex's `Ask Codex to do anything`
+placeholder also confirms it. Earlier transcript echoes do not confirm a
+pending composer. Bordered composers, selection dialogs such as
+`❯ 1. Yes, proceed`, dialogs without a prompt, and unrecognized prompt text
+remain `unknown`. Indented continuation markers are not new prompts.
+
+Delivery polls every 500 ms for five seconds. Pending input at that deadline
+gets one more Enter, followed by three more seconds of polling. Unknown
+screens keep polling without another Enter. Only `submitted` succeeds;
+unconfirmed delivery returns the last ten screen lines for the core's retry.
+The overall operation budget remains 30 seconds. `doorbellPause` and
+`doorbellNow` let stub tests advance through both waits without sleeping or
+launching real agents. Empty `echo>` remains supported so the live runtime
+check can confirm its built-in echo agent's submissions.
 
 Every Rex invocation resolves the binary through PATH first, then `REX_BIN`,
 then the standard Rex Server install:

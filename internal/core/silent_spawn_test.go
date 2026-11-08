@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stilloo/jax/internal/store"
@@ -193,4 +194,19 @@ func TestSilentSpawnDedupeIsPerAgent(t *testing.T) {
 	silentCount(t, f, "1")
 	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='dead' AND body='dispatcher silent since spawn'")
 	wantState(t, f, "2", "SELECT count(*) FROM log WHERE kind='dead' AND json_extract(detail,'$.reason')='silent_spawn'")
+}
+
+func TestSilentSpawnDedupeQueryErrorReachesPass(t *testing.T) {
+	f := silentSpawnFixture(t)
+	setNow(t, 16)
+	agentLog(t, f, "worker-1", "dead", "applied", "", "invalid JSON")
+	_, err := f.passAgents(context.Background())
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) || coded.Code() != 1 || !strings.Contains(err.Error(), "malformed JSON") {
+		t.Fatalf("expected malformed JSON dedupe query failure: %v", err)
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='dead'")
+	if calls(t, "spawn") != 1 || calls(t, "stop") != 0 {
+		t.Fatal("query failure restarted agent")
+	}
 }

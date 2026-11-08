@@ -25,39 +25,105 @@ func shortenDoorbellWaits(t *testing.T) *[]time.Duration {
 	return &waits
 }
 
+const roleDoorbell = "You are worker-2 in jax. Read …/worker.md, then run jax whoami"
+
+func TestComposerState(t *testing.T) {
+	for _, tc := range []struct{ name, screen, text, want string }{
+		{"codex empty with footer", "› Ask Codex to do anything\n\n  100% context left · ? for shortcuts", roleDoorbell, "submitted"},
+		{"codex empty", "›", roleDoorbell, "submitted"},
+		{"codex placeholder contains short text", "› Ask Codex to do anything", "Codex", "submitted"},
+		{"codex live wrapped", "› You are worker-2 in jax. Read …/worker.md, then run jax\n  whoamiT-2 assigned, claim 1; run jax whoami\n\n  100% context left", roleDoorbell, "pending"},
+		{"codex pending below same echo", "› " + roleDoorbell + "\nresponse\n› " + roleDoorbell, roleDoorbell, "pending"},
+		{"codex submitted echo", "› " + roleDoorbell + "\nresponse\n› Ask Codex to do anything\n? for shortcuts", roleDoorbell, "submitted"},
+		{"claude empty", "❯   ", roleDoorbell, "submitted"},
+		{"claude wrapped", "❯ You are worker-2 in jax. Read …/worker.md, then run jax\n  whoami", roleDoorbell, "pending"},
+		{"claude transcript", "> " + roleDoorbell + "\nresponse\n❯ ", roleDoorbell, "submitted"},
+		{"respaced", "❯ alpha   beta\n  gamma", "alpha beta gamma", "pending"},
+		{"newlines in text", "❯ alpha beta gamma", "alpha\nbeta\ngamma", "pending"},
+		{"indented continuation marker", "› alpha\n  ❯ beta", "alpha ❯ beta", "pending"},
+		{"indented prompt only", "  › ", roleDoorbell, "unknown"},
+		{"dialog", "Do you trust this directory?\nYes / No", roleDoorbell, "unknown"},
+		{"selection dialog", "❯ 1. Yes, proceed\n  2. Cancel", "Yes, proceed", "unknown"},
+		{"codex selection", "› 12. Yes, proceed", "Yes, proceed", "unknown"},
+		{"bordered composer", "│ › " + roleDoorbell + " │", roleDoorbell, "unknown"},
+		{"bordered prompt line", "› " + roleDoorbell + " │", roleDoorbell, "unknown"},
+		{"wide line", "› " + strings.Repeat("x", 4096) + roleDoorbell, roleDoorbell, "pending"},
+		{"wide dialog", strings.Repeat("x", 4096), roleDoorbell, "unknown"},
+		{"codex paste placeholder", "› [Pasted Content 8192 chars]", roleDoorbell, "pending"},
+		{"claude paste placeholder", "❯ [Pasted text #1 +23 lines]", roleDoorbell, "pending"},
+		{"paste continuation", "❯ \n  [Pasted text #1 +23 lines]", roleDoorbell, "pending"},
+		{"placeholder without composer", "[Pasted Content 8192 chars]", roleDoorbell, "unknown"},
+		{"quoted placeholder", "› unrelated [Pasted Content 8192 chars]", roleDoorbell, "unknown"},
+		{"unknown codex suggestion", "› Summarize recent commits", roleDoorbell, "unknown"},
+		{"claude codex suggestion", "❯ Ask Codex to do anything", roleDoorbell, "unknown"},
+		{"empty text unrelated composer", "› unrelated", "", "unknown"},
+		{"empty text empty composer", "› ", "", "submitted"},
+		{"tab is not empty composer", "❯\t", roleDoorbell, "unknown"},
+		{"echo empty", "echo>   ", roleDoorbell, "submitted"},
+		{"echo pending", "echo> " + roleDoorbell, roleDoorbell, "pending"},
+		{"echo unknown", "echo> unrelated", roleDoorbell, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := composerState(tc.screen, tc.text); got != tc.want {
+				t.Fatalf("state=%q want %q; screen=%q", got, tc.want, tc.screen)
+			}
+		})
+	}
+}
+
 func TestDoorbellSubmission(t *testing.T) {
-	text := "You are worker-2 in jax. Read …/worker.md, then run jax whoami"
+	pending := "› " + roleDoorbell
+	stuck := "discard\n" + strings.Repeat("screen line\n", 9) + pending
+	dialog := "discard\n" + strings.Repeat("screen line\n", 9) + "Do you trust this directory?"
+	repeat := func(screen string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = screen
+		}
+		return out
+	}
+	type phase struct {
+		enter   bool
+		screens []string
+	}
 	for _, tc := range []struct {
-		name, pending, consumed string
-		enters                  int
-		fail                    bool
+		name, initial string
+		reuse, fail   bool
+		phases        []phase
 	}{
-		{"claude first enter", "❯ " + text, "❯ ", 1, false},
-		{"codex first enter", "› " + text, "› ", 1, false},
-		{"codex submitted history", "› " + text, "› " + text + "\nresponse\n› Summarize recent commits", 1, false},
-		{"codex second enter", "› You are worker-2 in jax. Read …/worker.md, then run jax\n  whoamiT-2 assigned, claim 1; run jax whoami", "› " + text + "\nresponse\n› ", 2, false},
-		{"claude second enter", "❯ " + text, "❯ ", 2, false},
-		{"never consumed", "discard\n" + strings.Repeat("screen line\n", 9) + "› " + text, "", 2, true},
+		{"claude first enter", "❯ ", false, false, []phase{{true, []string{"❯ " + roleDoorbell, "❯ "}}}},
+		{"codex first enter", "› Ask Codex to do anything", false, false, []phase{{true, []string{pending, "› Ask Codex to do anything"}}}},
+		{"codex submitted echo", "› ", false, false, []phase{{true, []string{pending, "› " + roleDoorbell + "\nresponse\n› "}}}},
+		{"codex second enter", "› ", false, false, []phase{{true, repeat(pending, 11)}, {true, []string{pending, "› "}}}},
+		{"never consumed", "› ", false, true, []phase{{true, repeat(stuck, 11)}, {true, repeat(stuck, 7)}}},
+		{"reuse pending text", pending, true, false, []phase{{true, []string{"› "}}}},
+		{"reuse paste placeholder", "› [Pasted Content 8192 chars]", true, false, []phase{{true, []string{"› "}}}},
+		{"unknown keeps polling", "Do you trust this directory?", false, false, []phase{{true, []string{dialog, dialog, "❯ "}}}},
+		{"unknown deadline no second enter", "❯ ", false, true, []phase{{true, repeat(dialog, 11)}, {false, repeat(dialog, 7)}}},
+		{"unknown later submitted", "❯ ", false, false, []phase{{true, repeat(dialog, 11)}, {false, []string{dialog, "❯ "}}}},
+		{"unknown after second enter", "❯ ", false, false, []phase{{true, repeat(pending, 11)}, {true, []string{dialog, "❯ "}}}},
+		{"echo check agent", "echo> ", false, false, []phase{{true, []string{"echo> " + roleDoorbell, "echo> "}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			waits := shortenDoorbellWaits(t)
-			plan := []reply{{[]string{"send", "-s", "s", "-b", "b", text}, "", 0}}
-			for attempt := 1; attempt <= tc.enters; attempt++ {
-				plan = append(plan, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0})
-				polls := 11
-				if attempt == 2 {
-					polls = 7
+			plan := []reply{{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, tc.initial, 0}}
+			if !tc.reuse {
+				plan = append(plan, reply{[]string{"send", "-s", "s", "-b", "b", roleDoorbell}, "", 0})
+			}
+			expectedWaits := 0
+			if !tc.reuse {
+				expectedWaits++
+			}
+			last := ""
+			for _, phase := range tc.phases {
+				if phase.enter {
+					plan = append(plan, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0})
 				}
-				if attempt == tc.enters && !tc.fail {
-					polls = 2
-				}
-				for i := 0; i < polls; i++ {
-					screen := tc.pending
-					if attempt == tc.enters && !tc.fail && i == polls-1 {
-						screen = tc.consumed
-					}
+				for _, screen := range phase.screens {
 					plan = append(plan, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, screen, 0})
+					last = screen
 				}
+				expectedWaits += len(phase.screens) - 1
 			}
 			file := stub(t, plan...)
 			advance := doorbellPause
@@ -79,28 +145,26 @@ func TestDoorbellSubmission(t *testing.T) {
 				}
 				return advance(ctx, d)
 			}
-			_, err := run(context.Background(), "doorbell", strings.NewReader(`{"handle":"s/b","text":"`+text+`"}`))
+			req, _ := json.Marshal(map[string]string{"handle": "s/b", "text": roleDoorbell})
+			_, err := run(context.Background(), "doorbell", strings.NewReader(string(req)))
 			if tc.fail {
-				if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(tc.pending, "discard\n")) || strings.Contains(err.Error(), "discard") {
+				if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(last, "discard\n")) || strings.Contains(err.Error(), "discard") {
 					t.Fatalf("missing screen tail: %v", err)
 				}
 			} else if err != nil {
 				t.Fatal(err)
 			}
 			finished(t, file)
-			polls := 1
-			if tc.enters == 2 {
-				polls += 10
+			if len(*waits) != expectedWaits {
+				t.Fatalf("waits=%v want %d", *waits, expectedWaits)
 			}
-			if tc.fail {
-				polls = 16
-			}
-			if len(*waits) != polls+1 || (*waits)[0] != 1500*time.Millisecond {
-				t.Fatalf("waits=%v", *waits)
-			}
-			for _, wait := range (*waits)[1:] {
-				if wait != 500*time.Millisecond {
-					t.Fatalf("poll interval=%v", wait)
+			for i, wait := range *waits {
+				want := 500 * time.Millisecond
+				if !tc.reuse && i == 0 {
+					want = 1500 * time.Millisecond
+				}
+				if wait != want {
+					t.Fatalf("wait=%v want %v", wait, want)
 				}
 			}
 		})
@@ -108,17 +172,30 @@ func TestDoorbellSubmission(t *testing.T) {
 }
 
 func TestDoorbellFailures(t *testing.T) {
-	for _, stage := range []string{"settle", "enter", "capture", "poll"} {
+	for _, stage := range []string{"initial capture", "send", "settle", "enter", "capture", "poll", "second enter"} {
 		t.Run(stage, func(t *testing.T) {
 			shortenDoorbellWaits(t)
-			plan := []reply{{[]string{"send", "-s", "s", "-b", "b", "hello"}, "", 0}}
-			if stage != "settle" {
-				plan = append(plan, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0})
+			capture := func(screen string) reply {
+				return reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, screen, 0}
+			}
+			enter := reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0}
+			plan := []reply{capture("› ")}
+			if stage != "initial capture" {
+				plan = append(plan, reply{[]string{"send", "-s", "s", "-b", "b", "hello"}, "", 0})
+			}
+			if stage != "initial capture" && stage != "send" && stage != "settle" {
+				plan = append(plan, enter)
 			}
 			if stage == "capture" || stage == "poll" {
-				plan = append(plan, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "› hello", 0})
+				plan = append(plan, capture("› hello"))
 			}
-			if stage == "enter" || stage == "capture" {
+			if stage == "second enter" {
+				for i := 0; i < 11; i++ {
+					plan = append(plan, capture("› hello"))
+				}
+				plan = append(plan, enter)
+			}
+			if stage != "settle" && stage != "poll" {
 				plan[len(plan)-1].Out = "Error: disconnected"
 				plan[len(plan)-1].Code = 1
 			}
@@ -142,25 +219,5 @@ func TestDoorbellFailures(t *testing.T) {
 			}
 			finished(t, file)
 		})
-	}
-}
-
-func TestPendingDoorbell(t *testing.T) {
-	for _, tc := range []struct {
-		screen, text string
-		want         bool
-	}{
-		{"› hello", "hello", true},
-		{" ❯ hel\n  lo", "hello", true},
-		{"› hello\n› ", "hello", false},
-		{"❯ hello\n❯ ", "hello", false},
-		{"quoted › hello", "hello", false},
-		{"echo> ", "hello", false},
-		{"› ", "", false},
-		{"› other", "hello", false},
-	} {
-		if got := pendingDoorbell(tc.screen, tc.text); got != tc.want {
-			t.Errorf("pending(%q,%q)=%v", tc.screen, tc.text, got)
-		}
 	}
 }

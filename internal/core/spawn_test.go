@@ -166,7 +166,8 @@ func TestSpawnRequestPATH(t *testing.T) {
 		{"configured", "/agent/bin", bin + ":/agent/bin", "", true},
 		{"already present", "/agent/bin:" + bin + ":/other", "/agent/bin:" + bin + ":/other", "", true},
 		{"similar directory", bin + "-other", bin + ":" + bin + "-other", "", true},
-		{"empty override", "", bin + ":", "", true},
+		{"empty override", "", bin, "", true},
+		{"empty inherited", "", bin, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PATH", tc.inherited)

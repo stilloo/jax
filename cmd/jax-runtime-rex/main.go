@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -253,27 +254,67 @@ func awaitPrompt(ctx context.Context, sid, id, cli string) error {
 		}
 	}
 }
-func pendingDoorbell(screen, text string) bool {
+
+var composerOption = regexp.MustCompile(`^[ \t]*[0-9]+\.`)
+
+func composerState(screen, text string) string {
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(line, "❯") || strings.HasPrefix(line, "›") {
-			return text != "" && strings.Contains(strings.Join(strings.Fields(strings.Join(lines[i:], "")), ""), strings.Join(strings.Fields(text), ""))
+		marker := ""
+		for _, candidate := range []string{"❯", "›", "echo>"} {
+			if strings.HasPrefix(lines[i], candidate) {
+				marker = candidate
+				break
+			}
 		}
+		if marker == "" {
+			continue
+		}
+		body := strings.TrimPrefix(lines[i], marker)
+		if composerOption.MatchString(body) || strings.ContainsAny(lines[i], "│┃║┌┐└┘╭╮╰╯") {
+			return "unknown"
+		}
+		for j, line := range lines[i:] {
+			if j == 0 {
+				line = body
+			}
+			if strings.HasPrefix(strings.TrimSpace(line), "[Pasted") {
+				return "pending"
+			}
+		}
+		empty := strings.Trim(body, " ")
+		if marker == "›" && empty == "Ask Codex to do anything" {
+			return "submitted"
+		}
+		wanted := strings.Join(strings.Fields(text), "")
+		if wanted != "" && strings.Contains(strings.Join(strings.Fields(strings.Join(lines[i:], "")), ""), wanted) {
+			return "pending"
+		}
+		if empty == "" {
+			return "submitted"
+		}
+		return "unknown"
 	}
-	return false
+	return "unknown"
 }
 func doorbell(ctx context.Context, s, b, text string) error {
-	if _, err := rex(ctx, "send", "-s", s, "-b", b, text); err != nil {
+	screen, err := rex(ctx, "capture", "-s", s, "-b", b, "--trim")
+	if err != nil {
 		return err
 	}
-	if err := doorbellPause(ctx, 1500*time.Millisecond); err != nil {
-		return err
-	}
-	screen := ""
-	for _, budget := range []time.Duration{5 * time.Second, 3 * time.Second} {
-		if _, err := rex(ctx, "send-key", "-s", s, "-b", b, "enter"); err != nil {
+	if composerState(screen, text) != "pending" {
+		if _, err := rex(ctx, "send", "-s", s, "-b", b, text); err != nil {
 			return err
+		}
+		if err := doorbellPause(ctx, 1500*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	for attempt, budget := range []time.Duration{5 * time.Second, 3 * time.Second} {
+		if attempt == 0 || composerState(screen, text) == "pending" {
+			if _, err := rex(ctx, "send-key", "-s", s, "-b", b, "enter"); err != nil {
+				return err
+			}
 		}
 		deadline := doorbellNow().Add(budget)
 		for {
@@ -282,7 +323,7 @@ func doorbell(ctx context.Context, s, b, text string) error {
 				return err
 			}
 			screen = out
-			if !pendingDoorbell(screen, text) {
+			if composerState(screen, text) == "submitted" {
 				return nil
 			}
 			if !doorbellNow().Before(deadline) {
@@ -293,7 +334,7 @@ func doorbell(ctx context.Context, s, b, text string) error {
 			}
 		}
 	}
-	return fmt.Errorf("doorbell still pending after two Enters\n%s", tail(screen, 10))
+	return fmt.Errorf("doorbell submission unconfirmed\n%s", tail(screen, 10))
 }
 func status(ctx context.Context, s, b string) (contract.StatusResp, error) {
 	resp := contract.StatusResp{State: contract.StateUnsupported}

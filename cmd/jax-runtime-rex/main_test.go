@@ -173,13 +173,13 @@ func TestPromptRecognitionAndTimeout(t *testing.T) {
 func TestDoorbellAndCapture(t *testing.T) {
 	shortenDoorbellWaits(t)
 	text := "hello 'literal' $(no-shell)"
-	file := stub(t, reply{[]string{"send", "-s", "s", "-b", "b", text}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "› ", 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "old\nline\nlast\n", 0})
+	file := stub(t, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "› ", 0}, reply{[]string{"send", "-s", "s", "-b", "b", text}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "› ", 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "old\nline\nlast\n", 0})
 	call(t, "doorbell", contract.DoorbellReq{Handle: "s/b", Text: text})
 	if got := call(t, "capture", contract.CaptureReq{Handle: "s/b", Lines: 2}).(contract.CaptureResp); got.Text != "line\nlast" {
 		t.Fatal(got)
 	}
 	finished(t, file)
-	file = stub(t, reply{[]string{"send", "-s", "s", "-b", "b", "hello"}, "Error: block gone", 3})
+	file = stub(t, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "› ", 0}, reply{[]string{"send", "-s", "s", "-b", "b", "hello"}, "Error: block gone", 3})
 	_, err := run(context.Background(), "doorbell", strings.NewReader(`{"handle":"s/b","text":"hello"}`))
 	if err == nil || !strings.Contains(err.Error(), "block gone") {
 		t.Fatalf("missing block error: %v", err)
