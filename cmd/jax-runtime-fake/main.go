@@ -27,6 +27,7 @@ type agent struct {
 }
 type step struct {
 	On   string     `toml:"on"`
+	Hook string     `toml:"hook"`
 	Cd   string     `toml:"cd"`
 	Run  [][]string `toml:"run"`
 	Exit []int      `toml:"exit"`
@@ -238,6 +239,20 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		for key, value := range selected.Env {
 			if key != "JAX_AGENT" {
 				entries = append(entries, key+"="+value)
+			}
+		}
+		if next.Hook != "" {
+			payload, _ := json.Marshal(map[string]string{"cwd": selected.Cwd})
+			cmd := exec.Command("jax", "__hook", next.Hook)
+			cmd.Dir = selected.Cwd
+			cmd.Stdin = strings.NewReader(string(payload))
+			cmd.Env = append(append([]string{}, entries...), "JAX_AGENT="+selected.Env["JAX_AGENT"])
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return failStep(dir, req.Handle, selected.Cursor, fmt.Errorf("hook: %w: %s", err, out))
+			}
+			if err := appendLog(dir, event{Op: "hook", Name: req.Handle, Cwd: selected.Cwd, Argv: []string{"jax", "__hook", next.Hook}, Output: string(out)}); err != nil {
+				return err
 			}
 		}
 		for i, argv := range next.Run {

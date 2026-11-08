@@ -270,7 +270,7 @@ func TestAcceptSpec(t *testing.T) {
 	if got := specValue(t, s.DB, "SELECT pr FROM assignment WHERE ticket='T-1'"); got != "12" {
 		t.Fatal("assignment PR was cleared")
 	}
-	if got := specValue(t, s.DB, "SELECT count(*) FROM outbox WHERE text='spec v2, reread' AND needs_worktree IS NULL AND delivered_at IS NULL"); got != "4" {
+	if got := specValue(t, s.DB, "SELECT count(*) FROM outbox WHERE text='spec v2, reread' AND needs_worktree IS NULL AND delivered_at IS NULL AND ticket=(SELECT id FROM ticket WHERE owner=outbox.agent)"); got != "4" {
 		t.Fatalf("queued outbox=%s", got)
 	}
 	if got := specValue(t, s.DB, "SELECT group_concat(agent,',') FROM (SELECT agent FROM outbox ORDER BY agent)"); got != "worker-1,worker-2,worker-3,worker-4" {

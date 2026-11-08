@@ -9,7 +9,7 @@ func TestDrill4ForcedStall(t *testing.T) {
 	for _, kind := range []string{"plateau", "recurrence"} {
 		t.Run(kind, func(t *testing.T) {
 			h := staffedHarness(t)
-			h.scenario(startWorkers)
+			h.scenario(strings.Replace(startWorkers, "on='T-1 assigned'", "on='T-1 assigned'\nhook='prompt'", 1))
 			h.assign("T-1", "worker-1")
 			head := h.done("T-1", 1, 17)
 			open := finding("F-1", "open") + finding("F-2", "open")
@@ -41,6 +41,11 @@ func TestDrill4ForcedStall(t *testing.T) {
 				t.Fatalf("review after block=%s", out)
 			}
 			h.want("1", "SELECT count(*) FROM review_round WHERE verdict='stalled'")
+			h.want("1", "SELECT count(*) FROM log WHERE kind='hook' AND actor='worker-1' AND result='prompt'")
+			h.want(h.agentHome("worker-1"), "SELECT last_hook_cwd FROM agent WHERE name='worker-1'")
+			h.want("T-1/c1:stall", "SELECT stop_for FROM agent WHERE name='worker-1'")
+			h.want("1", "SELECT count(*) FROM outbox WHERE text='review of T-1 stalled; stop work on T-1' AND ticket IS NULL")
+
 		})
 	}
 }

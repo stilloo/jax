@@ -23,7 +23,7 @@ func TestWriteReplayAndEffects(t *testing.T) {
 		if _, err := tx.Exec("INSERT INTO kv(key,value) VALUES('test','value')"); err != nil {
 			return "", err
 		}
-		if err := tx.Outbox("worker-1", "assigned", "T-1/c2"); err != nil {
+		if err := tx.Outbox("worker-1", "assigned", "T-1/c2", ""); err != nil {
 			return "", err
 		}
 		if err := tx.Taste("N-1", "which?", "A", "because"); err != nil {
@@ -74,7 +74,7 @@ func TestRejectedWriteRollsBackCallbackAndReplays(t *testing.T) {
 	req := Request{Actor: "worker-1", Command: "req start", RID: "rejected-1"}
 	first, err := s.Write(ctx, req, func(tx *Tx) (string, error) {
 		tx.Exec("INSERT INTO kv(key,value) VALUES('discard','value')")
-		tx.Outbox("worker-1", "discard", "")
+		tx.Outbox("worker-1", "discard", "", "")
 		tx.Taste("N-1", "discard", "discard", "discard")
 		tx.Violation("discard")
 		tx.AddEffect(Effect{Kind: "github"})
@@ -105,7 +105,7 @@ func TestWriteFailureRollsBack(t *testing.T) {
 	failure := errors.New("failed")
 	_, err := s.Write(ctx, Request{Actor: "test", Command: "test"}, func(tx *Tx) (string, error) {
 		tx.Exec("INSERT INTO kv(key,value) VALUES('discard','value')")
-		tx.Outbox("worker-1", "discard", "")
+		tx.Outbox("worker-1", "discard", "", "")
 		return "", failure
 	})
 	if !errors.Is(err, failure) {

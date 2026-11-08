@@ -278,9 +278,9 @@ func (f Factory) passAgents(ctx context.Context) error {
 	}
 	for _, a := range f.Config.Agents {
 		var desired string
-		var handle sql.NullString
+		var handle, lastState sql.NullString
 		var gen int
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT desired,handle,spawn_gen FROM agent WHERE name=?", a.Name).Scan(&desired, &handle, &gen); err != nil {
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT desired,handle,spawn_gen,last_state FROM agent WHERE name=?", a.Name).Scan(&desired, &handle, &gen, &lastState); err != nil {
 			return err
 		}
 		if desired != "running" {
@@ -313,11 +313,18 @@ func (f Factory) passAgents(ctx context.Context) error {
 			if status.State != contract.StateExited {
 				continue
 			}
+			lastState.String = contract.StateExited
 			gen++
 		}
 		home := filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name)
 		if err := os.MkdirAll(home, 0700); err != nil {
 			if err := f.passFailure(ctx, "agent home "+a.Name, err); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := WriteHookConfigs(f.Store.Key, a.Name); err != nil {
+			if err := f.passFailure(ctx, "hook configs "+a.Name, err); err != nil {
 				return err
 			}
 			continue
@@ -336,8 +343,25 @@ func (f Factory) passAgents(ctx context.Context) error {
 		}
 		f.passCrash("after-spawn")
 		if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
-			_, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=? WHERE name=? AND handle IS NULL AND spawn_gen=?", spawned.Handle, tx.At(), a.Family, a.Name, gen)
-			return err
+			var boundary int64
+			if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM log WHERE kind='spawn' AND actor=?", a.Name).Scan(&boundary); err != nil {
+				return err
+			}
+			result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=? WHERE name=? AND handle IS NULL AND spawn_gen=?", spawned.Handle, tx.At(), a.Family, a.Name, gen)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			if err != nil || count == 0 {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO log(at,actor,command,kind,result,detail) VALUES(?,?,'pass agents','spawn','applied',?)", tx.At(), a.Name, spawned.Handle); err != nil {
+				return err
+			}
+			if lastState.String == contract.StateExited {
+				return replayDoorbells(tx, a.Name, boundary)
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -348,12 +372,12 @@ func (f Factory) passNudges(ctx context.Context) error {
 	for _, a := range f.Config.Agents {
 		req := store.Request{Actor: "pass", Command: "pass nudge"}
 		result, err := f.Store.Write(ctx, req, func(tx *store.Tx) (string, error) {
-			var state sql.NullString
+			var state, hook sql.NullString
 			var nudged sql.NullString
-			if err := tx.QueryRow("SELECT last_state,nudged_at FROM agent WHERE name=?", a.Name).Scan(&state, &nudged); err != nil {
+			if err := tx.QueryRow("SELECT last_state,last_hook,nudged_at FROM agent WHERE name=?", a.Name).Scan(&state, &hook, &nudged); err != nil {
 				return "", err
 			}
-			if state.String != contract.StateIdle {
+			if state.String != contract.StateIdle && !(state.String == contract.StateUnsupported && hook.String == "stop") {
 				return "no-op", nil
 			}
 			now, _ := time.Parse(time.RFC3339, tx.At())
@@ -385,7 +409,7 @@ func (f Factory) passNudges(ctx context.Context) error {
 				text = fmt.Sprintf("%s: spec v%d, reread", id, version)
 				gate = ""
 			}
-			if err := tx.Outbox(a.Name, text, gate); err != nil {
+			if err := tx.Outbox(a.Name, text, gate, id); err != nil {
 				return "", err
 			}
 			_, err = tx.Exec("UPDATE agent SET nudged_at=? WHERE name=?", tx.At(), a.Name)

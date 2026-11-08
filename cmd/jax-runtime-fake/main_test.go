@@ -284,3 +284,34 @@ run=[['/bin/sh','-c','printf must-not-run']]
 		t.Fatalf("later step ran: %s, %v", log, err)
 	}
 }
+
+func TestScenarioHookUsesSessionEnvironmentAndHome(t *testing.T) {
+	f := newFakeFixture(t)
+	bin := t.TempDir()
+	record := filepath.Join(bin, "hook")
+	script := `#!/bin/sh
+payload=$(cat)
+printf '{"args":"%s","agent":"%s","payload":%s}' "$*" "$JAX_AGENT" "$payload" > "$JAX_TEST_HOOK_RECORD"
+`
+	if err := os.WriteFile(filepath.Join(bin, "jax"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "JAX_TEST_HOOK_RECORD="+record)
+	f.scenario(t, "[[agent.worker-1.step]]\non='assigned'\nhook='prompt'\nrun=[]\n")
+	f.call(t, "spawn", contract.SpawnReq{Name: "jax-key-worker-1-g0", Cwd: f.home, Env: map[string]string{"JAX_AGENT": "worker-1"}}, &contract.SpawnResp{}, false)
+	f.call(t, "doorbell", contract.DoorbellReq{Handle: "jax-key-worker-1-g0", Text: "assigned"}, &struct{}{}, false)
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Args, Agent string
+		Payload     struct{ Cwd string }
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Args != "__hook prompt" || result.Agent != "worker-1" || result.Payload.Cwd != f.home {
+		t.Fatalf("%s", data)
+	}
+}

@@ -210,6 +210,17 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 	} else if (round >= 3 && u >= previous[0] && previous[0] >= previous[1]) || recurs || (round >= 3 && newHigh && highs == 0) {
 		verdict = "stalled"
 	}
+	stopOwner := false
+	if verdict == "stalled" && t.Owner != "" {
+		if err := f.EnsureAgents(tx); err != nil {
+			return "", err
+		}
+		working, err := WorkingIn(tx, t.Owner)
+		if err != nil {
+			return "", err
+		}
+		stopOwner = slices.Contains(working, id)
+	}
 	for _, detail := range changes {
 		if err := tx.Log("review", "applied", detail); err != nil {
 			return "", err
@@ -231,17 +242,10 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			return "", err
 		}
 		if t.Owner != "" {
-			if err := tx.Outbox(t.Owner, fmt.Sprintf("review of %s stalled; stop work on %s", id, id), ""); err != nil {
+			if err := tx.Outbox(t.Owner, fmt.Sprintf("review of %s stalled; stop work on %s", id, id), "", ""); err != nil {
 				return "", err
 			}
-			if err := f.EnsureAgents(tx); err != nil {
-				return "", err
-			}
-			var hook sql.NullString
-			if err := tx.QueryRow("SELECT last_hook_cwd FROM agent WHERE name=?", t.Owner).Scan(&hook); err != nil {
-				return "", err
-			}
-			if hook.Valid && hook.String != "" && store.RelativeWithin(f.Worktree(id, claim), hook.String) != "" {
+			if stopOwner {
 				if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", fmt.Sprintf("%s/c%d:stall", id, claim), t.Owner); err != nil {
 					return "", err
 				}

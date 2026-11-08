@@ -58,6 +58,9 @@ func usage(w io.Writer, prefix string) {
 }
 
 func run(args []string, out, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "__hook" {
+		return hookCommand(args[1:], os.Stdin, stderr)
+	}
 	var globals []string
 	var name string
 	// Global flags may precede either word of a grouped command.

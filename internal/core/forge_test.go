@@ -362,7 +362,7 @@ func TestForgeOutboxRollback(t *testing.T) {
 			if err := f.passMerges(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE ticket IS NOT NULL"); got != "1" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE ticket IS NOT NULL AND (text LIKE '%: checks red,%' OR text LIKE '% merged, merge main%')"); got != "1" {
 				t.Fatal(got)
 			}
 		})
@@ -441,7 +441,7 @@ func TestChecksOnlyDoneRed(t *testing.T) {
 					t.Fatalf("checks called for noncurrent done claim: %s", calls)
 				}
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE ticket IS NOT NULL"); got != "0" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE ticket IS NOT NULL AND (text LIKE '%: checks red,%' OR text LIKE '% merged, merge main%')"); got != "0" {
 				t.Fatal(got)
 			}
 		})

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -252,6 +253,14 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	if t.Status == "needs_user" || t.Status == "blocked" {
 		status = t.Status
 	}
+	stopOld := false
+	if t.Owner != "" {
+		working, err := WorkingIn(tx, t.Owner)
+		if err != nil {
+			return "", err
+		}
+		stopOld = slices.Contains(working, id)
+	}
 	claim := t.Claim + 1
 	if err := tx.CAS(id, t.Rev, "owner=?, claim=?, status=?, spec_read=?, done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", target, claim, status, version, tx.At()); err != nil {
 		return "", err
@@ -263,14 +272,14 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 		return "", err
 	}
 	tx.AddEffect(store.Effect{Kind: "worktree", Ticket: id, Claim: claim})
-	if err := tx.Outbox(target, fmt.Sprintf("%s assigned, claim %d; run jax whoami", id, claim), fmt.Sprintf("%s/c%d", id, claim)); err != nil {
+	if err := tx.Outbox(target, fmt.Sprintf("%s assigned, claim %d; run jax whoami", id, claim), fmt.Sprintf("%s/c%d", id, claim), id); err != nil {
 		return "", err
 	}
-	if t.Status == "in_progress" && t.Owner != "" {
+	if stopOld && t.Owner != "" {
 		if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", fmt.Sprintf("%s/c%d:lost", id, t.Claim), t.Owner); err != nil {
 			return "", err
 		}
-		if err := tx.Outbox(t.Owner, id+" reassigned, stop", ""); err != nil {
+		if err := tx.Outbox(t.Owner, id+" reassigned, stop", "", ""); err != nil {
 			return "", err
 		}
 	}

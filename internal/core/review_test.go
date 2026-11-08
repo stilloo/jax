@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -161,34 +159,26 @@ func TestReviewPermissions(t *testing.T) {
 	}
 }
 func TestReviewStallEffects(t *testing.T) {
-	for _, where := range []string{"none", "inside", "elsewhere", "sibling", "alias", "parent", "root"} {
+	for _, where := range []string{"fresh", "T-1", "T-2", "unconsumed-T-1", "lost-ticket"} {
 		t.Run(where, func(t *testing.T) {
-			f := completedFactory(t)
-			path := f.Worktree("T-1", 1)
-			cwd := ""
-			if err := os.MkdirAll(filepath.Join(path, "src"), 0700); err != nil {
+			f := workingFixture(t)
+			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_cwd=? WHERE name='worker-1'", f.Worktree("T-1", 1)); err != nil {
 				t.Fatal(err)
 			}
-			switch where {
-			case "inside":
-				cwd = filepath.Join(path, "src")
-			case "root":
-				cwd = path
-			case "elsewhere":
-				cwd = t.TempDir()
-			case "parent":
-				cwd = filepath.Dir(path)
-			case "sibling":
-				cwd = path + "-other"
-			case "alias":
-				cwd = filepath.Join(t.TempDir(), "alias")
-				if err := os.Symlink(filepath.Join(path, "src"), cwd); err != nil {
-					t.Fatal(err)
+			if where != "fresh" {
+				target := "T-2"
+				if where == "T-1" {
+					target = "T-1"
 				}
-			}
-			if where != "none" {
-				if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_cwd=? WHERE name='worker-1'", cwd); err != nil {
-					t.Fatal(err)
+				agentLog(t, f, "worker-1", "delivered", "applied", target, "{}")
+				agentLog(t, f, "worker-1", "hook", "prompt", "", "{}")
+				if where == "unconsumed-T-1" {
+					agentLog(t, f, "worker-1", "delivered", "applied", "T-1", "{}")
+				}
+				if where == "lost-ticket" {
+					if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-2' WHERE id='T-2'"); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			for round := 1; round <= 3; round++ {
@@ -203,11 +193,11 @@ func TestReviewStallEffects(t *testing.T) {
 			if got := specValue(t, f.Store.DB, "SELECT body FROM item WHERE kind='stalled'"); got != "review of T-1 stalled at round 3" {
 				t.Fatalf("stall item=%s", got)
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE text='review of T-1 stalled; stop work on T-1'"); got != "1" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE text='review of T-1 stalled; stop work on T-1' AND ticket IS NULL"); got != "1" {
 				t.Fatalf("stall outbox=%s", got)
 			}
 			want := "NULL"
-			if where == "inside" || where == "alias" || where == "root" {
+			if where == "fresh" || where == "T-1" {
 				want = "T-1/c1:stall"
 			}
 			if got := specValue(t, f.Store.DB, "SELECT COALESCE(stop_for,'NULL') FROM agent WHERE name='worker-1'"); got != want {

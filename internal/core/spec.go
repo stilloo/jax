@@ -157,7 +157,7 @@ func (s Spec) Accept(tx *store.Tx, id string) (string, error) {
 			}
 		}
 		if t.Owner != "" {
-			if err := tx.Outbox(t.Owner, fmt.Sprintf("spec v%d, reread", version+1), ""); err != nil {
+			if err := tx.Outbox(t.Owner, fmt.Sprintf("spec v%d, reread", version+1), "", ticket); err != nil {
 				return "", err
 			}
 		}

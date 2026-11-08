@@ -166,17 +166,11 @@ func TestAssignTransitions(t *testing.T) {
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE agent='worker-2' AND text='T-1 assigned, claim 2; run jax whoami' AND needs_worktree='T-1/c2'"); got != "1" {
 				t.Fatal("missing worktree-gated doorbell")
 			}
-			wantStop := ""
-			if status == "in_progress" {
-				wantStop = "T-1/c1:lost"
-			}
+			wantStop := "T-1/c1:lost"
 			if got := specValue(t, f.Store.DB, "SELECT COALESCE(stop_for,'') FROM agent WHERE name='worker-1'"); got != wantStop {
 				t.Fatalf("stop_for=%s", got)
 			}
-			wantRows := "0"
-			if status == "in_progress" {
-				wantRows = "1"
-			}
+			wantRows := "1"
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE agent='worker-1' AND text='T-1 reassigned, stop'"); got != wantRows {
 				t.Fatalf("stop doorbells=%s", got)
 			}

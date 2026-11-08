@@ -83,9 +83,10 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 		return err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	var handle, state, text, gate sql.NullString
+	var handle, state, text, gate, ticket sql.NullString
+	var agent string
 	var attempts int
-	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL AND o.attempts<5", id).Scan(&handle, &state, &text, &gate, &attempts)
+	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.ticket,o.agent,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL AND o.attempts<5", id).Scan(&handle, &state, &text, &gate, &ticket, &agent, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -101,7 +102,11 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 	callErr := backend.Call(ctx, f.Config.Runtime, "doorbell", contract.DoorbellReq{Handle: handle.String, Text: text.String}, nil)
 	err = f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
 		if callErr == nil {
-			_, err := tx.Exec("UPDATE outbox SET delivered_at=? WHERE id=?", tx.At(), id)
+			if _, err := tx.Exec("UPDATE outbox SET delivered_at=? WHERE id=?", tx.At(), id); err != nil {
+				return err
+			}
+			detail := fmt.Sprintf(`{"outbox":%d}`, id)
+			_, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivered','applied',?)", tx.At(), agent, ticket, detail)
 			return err
 		}
 		if _, err := tx.Exec("UPDATE outbox SET attempts=attempts+1 WHERE id=?", id); err != nil {
