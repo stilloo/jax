@@ -21,34 +21,15 @@ var readySleep = time.Sleep
 func (f Factory) forge(ctx context.Context, op string, req, resp any) error {
 	return forge.Call(ctx, f.Config.Forge, f.Config.ForgeEnv, op, req, resp)
 }
-func (f Factory) readyLanded(ctx context.Context, req contract.ForgeLandedReq) contract.ForgeLandedResp {
-	var r contract.ForgeLandedResp
+func readyRetry(call func() string) {
 	for n := 0; n <= 3; n++ {
 		if n > 0 {
 			readySleep(5 * time.Second)
 		}
-		f.forge(ctx, "landed", req, &r)
-		if r.State != "unknown" {
-			break
+		if call() != "unknown" {
+			return
 		}
 	}
-	return r
-}
-func (f Factory) readyChecks(ctx context.Context, req contract.ForgeChecksReq) contract.ForgeChecksResp {
-	var r contract.ForgeChecksResp
-	for n := 0; n <= 3; n++ {
-		if n > 0 {
-			readySleep(5 * time.Second)
-		}
-		f.forge(ctx, "checks", req, &r)
-		if r.State != "unknown" {
-			break
-		}
-	}
-	if r.State == "unknown" {
-		r.Detail = "unknown, retry"
-	}
-	return r
 }
 func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr io.Writer) (int, error) {
 	names := [6]string{"claim and ref current", "head current", "spec current", "review accepted", "cross-family", "checks"}
@@ -67,7 +48,17 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 		}
 		ref = t.DoneRef.String
 		pass[0], reasons[0] = true, "current claim and ref"
-		landed := f.readyLanded(ctx, contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: ref, Head: t.DoneSHA.String})
+		var base string
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT base_sha FROM assignment WHERE ticket=? AND claim=?", id, t.Claim).Scan(&base); err != nil {
+			return 0, err
+		}
+		landed := contract.ForgeLandedResp{State: "unknown"}
+		if t.DoneSHA.String != "" {
+			readyRetry(func() string {
+				f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: ref, Head: t.DoneSHA.String, Base: base}, &landed)
+				return landed.State
+			})
+		}
 		head = landed.Head
 		pass[1] = landed.State == "open" && t.DoneSHA.Valid && head == t.DoneSHA.String
 		reasons[1] = "head matches completion"
@@ -140,7 +131,14 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 				}
 			}
 		}
-		checks := f.readyChecks(ctx, contract.ForgeChecksReq{Repo: f.Store.RepoPath, Ref: ref, Head: head})
+		var checks contract.ForgeChecksResp
+		readyRetry(func() string {
+			f.forge(ctx, "checks", contract.ForgeChecksReq{Repo: f.Store.RepoPath, Ref: ref, Head: head}, &checks)
+			return checks.State
+		})
+		if checks.State == "unknown" {
+			checks.Detail = "unknown, retry"
+		}
 		pass[5], reasons[5] = checks.State == "green", checks.Detail
 	}
 	result, description, code := "pass", "all checks pass", 0

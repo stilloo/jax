@@ -294,7 +294,7 @@ func TestReadyNoTicketAndGitHub(t *testing.T) {
 				pr["statusCheckRollup"] = []any{}
 				want = 0
 			case "neutral skipped":
-				pr["statusCheckRollup"] = []any{map[string]string{"conclusion": "NEUTRAL"}, map[string]string{"conclusion": "SKIPPED"}, map[string]string{"state": "SUCCESS"}}
+				pr["statusCheckRollup"] = []any{map[string]string{"status": "COMPLETED", "conclusion": "NEUTRAL"}, map[string]string{"status": "COMPLETED", "conclusion": "SKIPPED"}, map[string]string{"state": "SUCCESS"}}
 				want = 0
 			case "pending":
 				pr["statusCheckRollup"] = []any{map[string]string{"status": "IN_PROGRESS"}}

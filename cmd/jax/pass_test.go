@@ -190,8 +190,8 @@ func TestPassMergeDetection(t *testing.T) {
 				if got := cliValue(t, db, "SELECT status||'/'||pr_merged_seen FROM ticket JOIN assignment ON ticket.id=assignment.ticket WHERE ticket.id='T-1' AND assignment.claim=1"); got != "done/0" {
 					t.Fatalf("unknown transitioned=%s", got)
 				}
-				if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%'"); got != "0" {
-					t.Fatal("unknown read should not be a failed side effect")
+				if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%'"); got != "2" {
+					t.Fatal("unknown forge failure not logged for each claim")
 				}
 				return
 			}

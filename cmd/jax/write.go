@@ -20,6 +20,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		fmt.Fprintln(stderr, err)
 		return store.ExitCode(err)
 	}
+	if name == "forge check" && flags.Arg(0) == "github" && !forge.SafeCheckRepo(flags.Lookup("repo").Value.String()) {
+		fmt.Fprintln(stderr, "github check requires --repo owner/name containing jax-forge-check")
+		return 2
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fail(err)
@@ -29,7 +33,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		return fail(err)
 	}
 	if name == "forge check" {
-		if err := forge.Check(context.Background(), flags.Arg(0), flags.Arg(1), config.ForgeEnv, out); err != nil {
+		if err := forge.Check(context.Background(), flags.Arg(0), flags.Lookup("repo").Value.String(), config.ForgeEnv, out); err != nil {
 			return 1
 		}
 		return 0

@@ -5,10 +5,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/stilloo/jax/internal/core"
 	"io"
 	"os"
 	"strings"
+
+	"github.com/stilloo/jax/internal/core"
 )
 
 const (
@@ -38,7 +39,7 @@ var commands = []command{
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source", "", "", true},
 	{"review", "<ticket> --claim n --spec-version v --head S --round r --file F", 1, 1, "head,file", "claim,spec-version,round", "", true},
-	{"forge check", "<name> <clone-dir>", 2, 2, "", "", "", false},
+	{"forge check", "<git|github> [--repo owner/name]", 1, 1, "repo", "", "", false},
 	{"ready", "<ticket>", 1, 1, "", "", "", false},
 	{"whoami", "", 0, 0, "", "", "", false},
 	{"list", "[<ticket>]", 0, 1, "", "", "", false},
@@ -160,7 +161,7 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
-		if name != "" && c.name != "answer" && !seen[name] {
+		if name != "" && c.name != "answer" && c.name != "forge check" && !seen[name] {
 			fmt.Fprintf(stderr, "missing required flag: --%s\n", name)
 			fs.SetOutput(stderr)
 			fs.Usage()
@@ -168,6 +169,11 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		}
 	}
 	if fs.NArg() < c.min || fs.NArg() > c.max {
+		fs.SetOutput(stderr)
+		fs.Usage()
+		return ExitUsage
+	}
+	if c.name == "forge check" && fs.Arg(0) == "git" && seen["repo"] {
 		fs.SetOutput(stderr)
 		fs.Usage()
 		return ExitUsage

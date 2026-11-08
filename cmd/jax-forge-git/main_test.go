@@ -71,7 +71,7 @@ func TestGitLanding(t *testing.T) {
 	gitTest(t, repo, "checkout", "-qb", "unmerged")
 	unmerged := commitTest(t, repo)
 	gitTest(t, repo, "push", "-q", "origin", "HEAD:refs/heads/unmerged")
-	gitTest(t, repo, "push", "-q", "origin", "--delete", "unmerged")
+	gitTest(t, origin, "update-ref", "-d", "refs/heads/unmerged")
 	req.Ref, req.Head = "unmerged", unmerged
 	if got := landedTest(t, req); got.State != "closed" {
 		t.Fatalf("deleted unmerged=%+v", got)
@@ -126,5 +126,49 @@ func TestGitProtocol(t *testing.T) {
 	req := contract.ForgeLandedReq{Repo: t.TempDir(), Ref: "feature"}
 	if got := landedTest(t, req); got.State != "unknown" || got.Detail == "" {
 		t.Fatalf("fetch failure=%+v", got)
+	}
+}
+
+func TestVerdictValidation(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "jax-forge-git")
+	if raw, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, raw)
+	}
+	for _, field := range []string{"result", "head", "ref", "ticket", "spec_version", "repo"} {
+		t.Run(field, func(t *testing.T) {
+			req := contract.ForgeVerdictReq{Repo: t.TempDir(), Ref: "feature", Head: "abc", Ticket: "T-1", SpecVersion: 1, Result: "pass"}
+			switch field {
+			case "result":
+				req.Result = "invalid"
+			case "head":
+				req.Head = ""
+			case "ref":
+				req.Ref = ""
+			case "ticket":
+				req.Ticket = ""
+			case "spec_version":
+				req.SpecVersion = 0
+			case "repo":
+				req.Repo = "relative"
+			}
+			data, _ := json.Marshal(req)
+			cmd := exec.Command(bin, "verdict")
+			cmd.Stdin = bytes.NewReader(data)
+			raw, err := cmd.Output()
+			var response contract.ErrorResp
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 || json.Unmarshal(raw, &response) != nil || response.Error.Code != "forge" {
+				t.Fatalf("exit=%v body=%s", err, raw)
+			}
+			expected := "verdict requires head"
+			if field == "ref" {
+				expected = "ref is required"
+			}
+			if field == "repo" {
+				expected = "repo must be absolute"
+			}
+			if !strings.Contains(response.Error.Message, expected) {
+				t.Fatalf("wrong validation error: %s", raw)
+			}
+		})
 	}
 }

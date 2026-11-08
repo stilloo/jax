@@ -11,11 +11,13 @@ import (
 	"github.com/stilloo/jax/internal/backend"
 )
 
+var callTimeout = 30 * time.Second
+
 func Call(ctx context.Context, name string, env map[string]string, op string, req, resp any) error {
 	if name == "" {
 		name = "git"
 	}
-	err := backend.Call(ctx, "jax-forge-"+name, op, 30*time.Second, env, req, resp)
+	err := backend.Call(ctx, "jax-forge-"+name, op, callTimeout, env, req, resp)
 	if op == "verdict" {
 		return err
 	}

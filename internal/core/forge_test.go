@@ -414,7 +414,7 @@ func TestChecksOnlyDoneRed(t *testing.T) {
 			case "green":
 				pr["checks"] = "SUCCESS"
 			case "pending":
-				pr["checks"] = "PENDING"
+				pr["statusCheckRollup"] = []any{map[string]string{"state": "PENDING"}}
 			case "unknown":
 				pr["checks"] = "SUCCESS"
 				pr["mergeable"] = "UNKNOWN"

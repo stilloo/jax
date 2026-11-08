@@ -18,12 +18,15 @@ func main() {
 	}
 }
 func run(args []string) error {
-	repository := ""
+	repository, hostname := "", ""
 	var filtered []string
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-R" && i+1 < len(args) {
 			i++
 			repository = args[i]
+		} else if args[i] == "--hostname" && i+1 < len(args) {
+			i++
+			hostname = args[i]
 		} else {
 			filtered = append(filtered, args[i])
 		}
@@ -47,7 +50,8 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(calls).Encode(map[string]any{"args": original, "repo": repository, "gh_config_dir": os.Getenv("GH_CONFIG_DIR")})
+	cwd, _ := os.Getwd()
+	err = json.NewEncoder(calls).Encode(map[string]any{"cwd": cwd, "args": original, "repo": repository, "hostname": hostname, "gh_config_dir": os.Getenv("GH_CONFIG_DIR")})
 	calls.Close()
 	if err != nil {
 		return err
@@ -84,15 +88,33 @@ func run(args []string) error {
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	if len(args) >= 2 && args[0] == "repo" && args[1] == "view" {
-		branch, err := git("symbolic-ref", "HEAD")
-		if err != nil {
-			return err
+	if len(args) >= 3 && args[0] == "repo" {
+		switch args[1] {
+		case "create":
+			if _, err := os.Stat(remote); os.IsNotExist(err) {
+				if raw, err := exec.Command("git", "init", "--bare", "--initial-branch=main", "-q", remote).CombinedOutput(); err != nil {
+					return fmt.Errorf("%v: %s", err, raw)
+				}
+			}
+			return os.WriteFile(filepath.Join(dir, "repo-created"), []byte(args[2]), 0600)
+		case "clone":
+			if os.Getenv("JAX_FAKE_GH_REPO_ABSENT") == "1" {
+				if _, err := os.Stat(filepath.Join(dir, "repo-created")); err != nil {
+					return fmt.Errorf("repo not found")
+				}
+			}
+			if len(args) != 4 {
+				return fmt.Errorf("repo clone requires repository and directory")
+			}
+			if raw, err := exec.Command("git", "clone", "-q", remote, args[3]).CombinedOutput(); err != nil {
+				return fmt.Errorf("%v: %s", err, raw)
+			}
+			if raw, err := exec.Command("git", "-C", args[3], "remote", "set-url", "origin", "git@github.invalid:"+args[2]+".git").CombinedOutput(); err != nil {
+				return fmt.Errorf("%v: %s", err, raw)
+			}
+			return nil
 		}
-		if repository == "" {
-			repository = "fixture/repo"
-		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"nameWithOwner": repository, "defaultBranchRef": map[string]string{"name": strings.TrimPrefix(branch, "refs/heads/")}})
+		return fmt.Errorf("unsupported repo op")
 	}
 	if len(args) >= 2 && args[0] == "pr" && args[1] == "create" {
 		head := value("--head")

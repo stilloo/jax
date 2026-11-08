@@ -38,26 +38,29 @@ func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	}
 	return out.Bytes(), nil
 }
-func repository(origin string) (string, error) {
+func repository(origin string) (repo, host string, err error) {
 	var path string
 	if strings.Contains(origin, "://") {
-		u, err := url.Parse(origin)
-		if err != nil {
-			return "", err
+		u, e := url.Parse(origin)
+		if e != nil {
+			return "", "", e
 		}
 		if u.Scheme != "https" && u.Scheme != "ssh" {
-			return "", fmt.Errorf("unsupported origin %q", origin)
+			return "", "", fmt.Errorf("unsupported origin %q", origin)
 		}
-		path = u.Path
-	} else if host, p, ok := strings.Cut(origin, ":"); ok && strings.Contains(host, "@") {
-		path = p
+		host, path = u.Host, u.Path
+	} else if h, p, ok := strings.Cut(origin, ":"); ok && !strings.Contains(h, "/") {
+		host, path = h, p
+		if i := strings.LastIndex(host, "@"); i >= 0 {
+			host = host[i+1:]
+		}
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 	parts := strings.Split(path, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("cannot derive owner/repo from origin %q", origin)
+	if host == "" || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("cannot derive owner/repo from origin %q", origin)
 	}
-	return path, nil
+	return path, host, nil
 }
 
 type pull struct {
@@ -73,16 +76,22 @@ func checks(p pull) contract.ForgeChecksResp {
 		if c.Context == "jax/ready" {
 			continue
 		}
-		conclusion := c.Conclusion
-		if conclusion == "" {
-			conclusion = c.State
-		}
-		switch conclusion {
-		case "FAILURE", "ERROR", "CANCELLED", "TIMED_OUT":
-			return contract.ForgeChecksResp{State: "red", Detail: "CI is not green"}
-		}
-		if (c.Status != "" && c.Status != "COMPLETED") || (conclusion != "SUCCESS" && conclusion != "NEUTRAL" && conclusion != "SKIPPED") {
-			pending = true
+		if c.Status != "" || c.Conclusion != "" {
+			if c.Status != "COMPLETED" {
+				pending = true
+				continue
+			}
+			if c.Conclusion != "SUCCESS" && c.Conclusion != "NEUTRAL" && c.Conclusion != "SKIPPED" {
+				return contract.ForgeChecksResp{State: "red", Detail: "CI is not green"}
+			}
+		} else {
+			switch c.State {
+			case "SUCCESS":
+			case "FAILURE", "ERROR":
+				return contract.ForgeChecksResp{State: "red", Detail: "CI is not green"}
+			default:
+				pending = true
+			}
 		}
 	}
 	if p.Mergeable == "CONFLICTING" {
@@ -124,13 +133,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		if err != nil {
 			return err
 		}
-		repo, err := repository(strings.TrimSpace(string(raw)))
+		repo, host, err := repository(strings.TrimSpace(string(raw)))
 		if err != nil {
 			return err
 		}
 		gh := func(resp any, args ...string) error {
 			if args[0] != "api" {
-				args = append(args, "-R", repo)
+				selection := repo
+				if host != "github.com" {
+					selection = host + "/" + repo
+				}
+				args = append(args, "-R", selection)
+			} else if host != "github.com" {
+				args = append(args, "--hostname", host)
 			}
 			raw, err := command(ctx, "gh", args...)
 			if err == nil && resp != nil {

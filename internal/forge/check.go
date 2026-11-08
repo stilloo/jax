@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,8 +16,15 @@ import (
 	"github.com/stilloo/jax/contract"
 )
 
-// Check exercises the forge in a disposable clone against the target's origin.
-func Check(ctx context.Context, name, cloneDir string, env map[string]string, out io.Writer) (err error) {
+var checkRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func SafeCheckRepo(repo string) bool {
+	_, name, _ := strings.Cut(repo, "/")
+	return checkRepo.MatchString(repo) && strings.Contains(name, "jax-forge-check")
+}
+
+// Check exercises the forge using a dedicated repository.
+func Check(ctx context.Context, name, repository string, env map[string]string, out io.Writer) (err error) {
 	defer func() {
 		if err != nil {
 			fmt.Fprintln(out, "FAIL", strings.Join(strings.Fields(err.Error()), " "))
@@ -25,6 +32,12 @@ func Check(ctx context.Context, name, cloneDir string, env map[string]string, ou
 	}()
 	if name != "git" && name != "github" {
 		return fmt.Errorf("unknown forge: %s", name)
+	}
+	if name == "github" && !SafeCheckRepo(repository) {
+		return fmt.Errorf("github check requires --repo owner/name containing jax-forge-check")
+	}
+	if name == "github" {
+		defer fmt.Fprintf(out, "Cleanup: gh repo delete %s --yes\n", repository)
 	}
 	scratch, err := os.MkdirTemp("", "jax-forge-check-")
 	if err != nil {
@@ -50,21 +63,48 @@ func Check(ctx context.Context, name, cloneDir string, env map[string]string, ou
 		}
 		return strings.TrimSpace(string(raw)), nil
 	}
-	cloneDir, err = filepath.Abs(cloneDir)
-	if err != nil {
-		return err
-	}
-	origin, err := command(cloneDir, "git", "remote", "get-url", "origin")
-	if err != nil {
-		return err
-	}
 	clone := filepath.Join(scratch, "clone")
-	if _, err = command(scratch, "git", "clone", "--no-local", "-q", cloneDir, clone); err != nil {
-		return err
+	gh := func(args ...string) (string, error) {
+		dir := scratch
+		if args[0] == "pr" {
+			dir = clone
+			args = append(args, "-R", repository)
+		}
+		return command(dir, "gh", args...)
+	}
+	if name == "github" {
+		if _, err = gh("repo", "clone", repository, clone); err != nil {
+			if _, err = gh("repo", "create", repository, "--private"); err != nil {
+				return err
+			}
+			if _, err = gh("repo", "clone", repository, clone); err != nil {
+				return err
+			}
+		}
+	} else {
+		origin := filepath.Join(scratch, "origin.git")
+		if _, err = command(scratch, "git", "init", "--bare", "--initial-branch=main", "-q", origin); err != nil {
+			return err
+		}
+		if _, err = command(scratch, "git", "clone", "-q", origin, clone); err != nil {
+			return err
+		}
 	}
 	git := func(args ...string) (string, error) { return command(clone, "git", args...) }
-	if _, err = git("remote", "set-url", "origin", origin); err != nil {
+	commit := func() error {
+		_, err := git("-c", "user.name=jax forge check", "-c", "user.email=jax@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "Check forge contract")
 		return err
+	}
+	if _, err = git("rev-parse", "--verify", "HEAD"); err != nil {
+		if _, err = git("symbolic-ref", "HEAD", "refs/heads/main"); err != nil {
+			return err
+		}
+		if err = commit(); err != nil {
+			return err
+		}
+		if _, err = git("push", "-qu", "origin", "HEAD:refs/heads/main"); err != nil {
+			return err
+		}
 	}
 	if _, err = git("fetch", "-q", "--prune", "origin"); err != nil {
 		return err
@@ -81,24 +121,6 @@ func Check(ctx context.Context, name, cloneDir string, env map[string]string, ou
 	if err != nil {
 		return err
 	}
-	owner := ""
-	if name == "github" {
-		path := origin
-		if strings.Contains(path, "://") {
-			u, e := url.Parse(path)
-			if e != nil {
-				return e
-			}
-			path = u.Path
-		} else {
-			_, path, _ = strings.Cut(path, ":")
-		}
-		owner = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-		if parts := strings.Split(owner, "/"); len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			return fmt.Errorf("cannot derive owner/repo from origin")
-		}
-	}
-	gh := func(args ...string) (string, error) { return command(clone, "gh", append(args, "-R", owner)...) }
 	prefix := fmt.Sprintf("jax-check-%d", time.Now().UnixNano())
 	var branches, prs []string
 	defer func() {
@@ -126,7 +148,13 @@ func Check(ctx context.Context, name, cloneDir string, env map[string]string, ou
 			return
 		}
 		branches = append(branches, branch)
-		_, err = git("-c", "user.name=jax forge check", "-c", "user.email=jax@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "Check forge contract")
+		if err = os.WriteFile(filepath.Join(clone, "jax-forge-check.txt"), []byte(branch+"\n"), 0600); err != nil {
+			return
+		}
+		if _, err = git("add", "--", "jax-forge-check.txt"); err != nil {
+			return
+		}
+		err = commit()
 		if err != nil {
 			return
 		}

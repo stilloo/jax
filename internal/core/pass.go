@@ -95,6 +95,11 @@ func (f Factory) passMerges(ctx context.Context) error {
 	for _, c := range claims {
 		var landed contract.ForgeLandedResp
 		f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: c.head, Base: c.base}, &landed)
+		if landed.State == "unknown" {
+			if err := f.passFailure(ctx, "forge landed "+c.ref, errors.New(landed.Detail)); err != nil {
+				return err
+			}
+		}
 		if landed.State == "open" {
 			c.live = landed.Head
 			open = append(open, c)
@@ -147,11 +152,23 @@ func (f Factory) passMerges(ctx context.Context) error {
 					return "", err
 				}
 			} else {
-				var carried int
-				if err := tx.QueryRow("SELECT count(*) FROM assignment WHERE ticket=? AND claim>? AND base_sha=?", c.ticket, c.claim, landed.Head).Scan(&carried); err != nil {
+				carried := false
+				bases, err := tx.Query("SELECT base_sha FROM assignment WHERE ticket=? AND claim>?", c.ticket, c.claim)
+				if err := eachRow(bases, err, func() error {
+					var base string
+					if err := bases.Scan(&base); err != nil {
+						return err
+					}
+					if base == landed.Head {
+						carried = true
+					} else if _, err := repoGit(ctx, f.Store.RepoPath, "merge-base", "--is-ancestor", "--", landed.Head, base); err == nil {
+						carried = true
+					}
+					return nil
+				}); err != nil {
 					return "", err
 				}
-				if carried > 0 {
+				if carried {
 					return "no-op", nil
 				}
 				if err := tx.Log("violation", "old_claim_merged", detail); err != nil {
@@ -192,6 +209,11 @@ func (f Factory) passMerges(ctx context.Context) error {
 		}
 		var checks contract.ForgeChecksResp
 		f.forge(ctx, "checks", contract.ForgeChecksReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: c.live}, &checks)
+		if checks.State == "unknown" {
+			if err := f.passFailure(ctx, "forge checks "+c.ref, errors.New(checks.Detail)); err != nil {
+				return err
+			}
+		}
 		if checks.State != "red" {
 			continue
 		}

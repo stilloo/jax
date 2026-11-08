@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,5 +65,42 @@ func TestForgeEnvironment(t *testing.T) {
 	var response contract.ForgeChecksResp
 	if err := Call(context.Background(), "", map[string]string{"GH_CONFIG_DIR": "isolated"}, "checks", contract.ForgeChecksReq{}, &response); err != nil || response.State != "green" || !strings.Contains(response.Detail, "isolated") {
 		t.Fatalf("response=%+v %v", response, err)
+	}
+}
+
+func TestConfiguredTimeout(t *testing.T) {
+	if callTimeout != 30*time.Second {
+		t.Fatalf("default timeout=%v", callTimeout)
+	}
+	old := callTimeout
+	callTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { callTimeout = old })
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(dir, "jax-forge-test"), []byte("#!/bin/sh\nexec sleep 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"landed", "checks", "verdict"} {
+		start := time.Now()
+		var response any
+		switch op {
+		case "landed":
+			response = &contract.ForgeLandedResp{}
+		case "checks":
+			response = &contract.ForgeChecksResp{}
+		}
+		err := Call(context.Background(), "test", nil, op, struct{}{}, response)
+		if op == "verdict" && err == nil {
+			t.Fatal("verdict timeout suppressed")
+		}
+		if time.Since(start) > time.Second {
+			t.Fatal("configured timeout was not enforced")
+		}
+		if response != nil {
+			data, _ := json.Marshal(response)
+			if !strings.Contains(string(data), `"state":"unknown"`) || !strings.Contains(string(data), "deadline exceeded") {
+				t.Fatalf("%s", data)
+			}
+		}
 	}
 }
