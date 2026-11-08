@@ -17,15 +17,19 @@ import (
 )
 
 var opTimeout = 30 * time.Second
+var promptTimeout = 25 * time.Second
+var termGrace = 5 * time.Second
+var killGroup = syscall.Kill
 
 // Rex state -> runtime state. Done and error leave the CLI at its input prompt;
 // blocked includes questions, permission requests, and authentication prompts.
 var programStates = map[string]string{
-	"working": contract.StateWorking,
-	"idle":    contract.StateIdle,
-	"done":    contract.StateIdle,
-	"error":   contract.StateIdle,
-	"blocked": contract.StateBlocked,
+	"working":         contract.StateWorking,
+	"idle":            contract.StateIdle,
+	"done":            contract.StateIdle,
+	"error":           contract.StateIdle,
+	"blocked":         contract.StateBlocked,
+	"waiting-on-user": contract.StateBlocked,
 }
 
 func main() {
@@ -49,6 +53,9 @@ func rex(ctx context.Context, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		err = fmt.Errorf("rex %s: %w: %s", args[0], err, stderr.String())
 	}
@@ -62,25 +69,31 @@ func query(ctx context.Context, result any, args ...string) error {
 	return json.Unmarshal([]byte(out), result)
 }
 
+type session struct {
+	ID      string `json:"session_id"`
+	Label   string
+	Windows []struct {
+		Blocks []string `json:"block_ids"`
+	} `json:"initial_windows"`
+}
+
+func sessions(ctx context.Context) ([]session, error) {
+	var r struct{ Sessions []session }
+	err := query(ctx, &r, "session", "ls", "--json")
+	return r.Sessions, err
+}
+
 type block struct {
 	ID    string `json:"block_id"`
 	Label string `json:"label"`
 }
 
-func blocks(ctx context.Context, session string) ([]block, error) {
+func blocks(ctx context.Context, id string) ([]block, error) {
 	var r struct{ Blocks []block }
-	err := query(ctx, &r, "block", "list", "-s", session, "--json")
+	err := query(ctx, &r, "block", "list", "-s", id, "--json")
 	if err != nil {
-		var known struct {
-			Sessions []struct {
-				ID string `json:"session_id"`
-			}
-		}
-		if query(ctx, &known, "session", "ls", "--json") == nil && !slices.ContainsFunc(known.Sessions, func(s struct {
-			ID string `json:"session_id"`
-		}) bool {
-			return s.ID == session
-		}) {
+		known, e := sessions(ctx)
+		if e == nil && !slices.ContainsFunc(known, func(s session) bool { return s.ID == id }) {
 			return nil, nil
 		}
 	}
@@ -123,92 +136,91 @@ func spawn(ctx context.Context, r contract.SpawnReq) (contract.SpawnResp, error)
 	if r.Env["JAX_KEY"] == "" || len(r.Argv) == 0 {
 		return resp, fmt.Errorf("spawn requires JAX_KEY and argv")
 	}
-	var sessions struct {
-		Sessions []struct {
-			ID    string `json:"session_id"`
-			Label string
-		}
-	}
-	if err := query(ctx, &sessions, "session", "ls", "--json"); err != nil {
+	known, err := sessions(ctx)
+	if err != nil {
 		return resp, err
 	}
-	session := ""
-	for _, s := range sessions.Sessions {
+	sid := ""
+	for _, s := range known {
 		if s.Label == "jax-"+r.Env["JAX_KEY"] {
-			session = s.ID
+			sid = s.ID
 			break
 		}
 	}
-	if session == "" {
-		var made struct {
-			ID      string `json:"session_id"`
-			Windows []struct {
-				Blocks []string `json:"block_ids"`
-			} `json:"initial_windows"`
-		}
+	if sid == "" {
+		var made session
 		if err := query(ctx, &made, "new", "jax-"+r.Env["JAX_KEY"], "--json"); err != nil {
 			return resp, err
 		}
-		session = made.ID
-		if session == "" {
+		sid = made.ID
+		if sid == "" {
 			return resp, fmt.Errorf("rex new returned no session")
 		}
 		for _, w := range made.Windows {
 			for _, id := range w.Blocks {
-				if _, err := rex(ctx, "block", "close", "-s", session, id); err != nil {
+				if _, err := rex(ctx, "block", "close", "-s", sid, id); err != nil {
 					return resp, err
 				}
 			}
 		}
 	}
-	bs, err := blocks(ctx, session)
+	bs, err := blocks(ctx, sid)
 	if err != nil {
 		return resp, err
 	}
+	id := ""
 	for _, b := range bs {
 		if b.Label == r.Name {
-			p, err := inspect(ctx, session, b.ID)
+			p, err := inspect(ctx, sid, b.ID)
 			if err != nil {
 				return resp, err
 			}
 			if p.LastExit == nil {
-				return contract.SpawnResp{Handle: session + "/" + b.ID}, nil
+				id = b.ID
+				break
 			}
 		}
 	}
-	args := []string{"run", "-s", session, "--label", r.Name, "-c", r.Cwd, "--focus=false", "--json", "--shell=none"}
-	if r.Headless {
-		args = append(args, "--keep-open")
-	}
-	args = append(args, "--", "env", "--")
-	var names []string
-	for k := range r.Env {
-		names = append(names, k)
-	}
-	slices.Sort(names)
-	for _, k := range names {
-		if k == "" || strings.ContainsAny(k, "=\x00") {
-			return resp, fmt.Errorf("invalid env key")
+	if id == "" {
+		args := []string{"run", "-s", sid, "--label", r.Name, "-c", r.Cwd, "--focus=false", "--json", "--shell=none"}
+		if r.Headless {
+			args = append(args, "--keep-open")
 		}
-		args = append(args, k+"="+r.Env[k])
+		args = append(args, "--", "env", "--")
+		var names []string
+		for k := range r.Env {
+			names = append(names, k)
+		}
+		slices.Sort(names)
+		for _, k := range names {
+			if k == "" || strings.ContainsAny(k, "=\x00") {
+				return resp, fmt.Errorf("invalid env key")
+			}
+			args = append(args, k+"="+r.Env[k])
+		}
+		args = append(args, r.Argv...)
+		var made struct {
+			IDs []string `json:"block_ids"`
+		}
+		if err := query(ctx, &made, args...); err != nil {
+			return resp, err
+		}
+		if len(made.IDs) == 0 {
+			return resp, fmt.Errorf("rex run returned no block")
+		}
+		id = made.IDs[0]
 	}
-	args = append(args, r.Argv...)
-	var made struct {
-		IDs []string `json:"block_ids"`
-	}
-	if err := query(ctx, &made, args...); err != nil {
-		return resp, err
-	}
-	if len(made.IDs) == 0 {
-		return resp, fmt.Errorf("rex run returned no block")
-	}
-	id := made.IDs[0]
-	resp.Handle = session + "/" + id
+	resp.Handle = sid + "/" + id
 	if r.Headless {
 		return resp, nil
 	}
+	return resp, awaitPrompt(ctx, sid, id, r.Argv[0])
+}
+func awaitPrompt(ctx context.Context, sid, id, cli string) error {
+	ctx, cancel := context.WithTimeout(ctx, promptTimeout)
+	defer cancel()
 	prompt := "echo>"
-	switch filepath.Base(r.Argv[0]) {
+	switch filepath.Base(cli) {
 	case "claude":
 		prompt = "❯"
 	case "codex":
@@ -216,18 +228,18 @@ func spawn(ctx context.Context, r contract.SpawnReq) (contract.SpawnResp, error)
 	}
 	screen := ""
 	for {
-		out, err := rex(ctx, "capture", "-s", session, "-b", id, "--trim")
+		out, err := rex(ctx, "capture", "-s", sid, "-b", id, "--trim")
 		if err != nil {
-			return resp, fmt.Errorf("prompt: %w\n%s", err, tail(screen, 20))
+			return fmt.Errorf("prompt: %w\n%s", err, tail(screen, 20))
 		}
 		screen = out
 		for _, line := range strings.Split(screen, "\n") {
 			if strings.HasPrefix(line, prompt) {
-				return resp, nil
+				return nil
 			}
 		}
 		if err := pause(ctx, 500*time.Millisecond); err != nil {
-			return resp, fmt.Errorf("prompt: %w\n%s", err, tail(screen, 20))
+			return fmt.Errorf("prompt: %w\n%s", err, tail(screen, 20))
 		}
 	}
 }
@@ -247,7 +259,8 @@ func status(ctx context.Context, s, b string) (contract.StatusResp, error) {
 	}
 	if p.LastExit != nil {
 		resp.State = contract.StateExited
-		return resp, nil
+		_, err := rex(ctx, "block", "close", "-s", s, b)
+		return resp, err
 	}
 	var reports struct {
 		Records []struct {
@@ -268,10 +281,37 @@ func status(ctx context.Context, s, b string) (contract.StatusResp, error) {
 	}
 	return resp, nil
 }
-func stop(ctx context.Context, s, b string) error {
-	live, err := present(ctx, s, b)
-	if err != nil || !live {
+func waitGone(ctx context.Context, group int, deadline time.Time) error {
+	for group > 1 && killGroup(-group, 0) == nil {
+		if !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		if err := pause(ctx, 20*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func removeEmpty(ctx context.Context, s string, bs []block) error {
+	if len(bs) > 0 {
+		return nil
+	}
+	known, err := sessions(ctx)
+	if err != nil {
 		return err
+	}
+	if slices.ContainsFunc(known, func(item session) bool { return item.ID == s }) {
+		_, err = rex(ctx, "kill", s)
+	}
+	return err
+}
+func stop(ctx context.Context, s, b string) error {
+	bs, err := blocks(ctx, s)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(bs, func(item block) bool { return item.ID == b }) {
+		return removeEmpty(ctx, s, bs)
 	}
 	p, err := inspect(ctx, s, b)
 	if err != nil {
@@ -290,34 +330,30 @@ func stop(ctx context.Context, s, b string) error {
 	}
 	rex(ctx, "send-key", "-s", s, "-b", b, "ctrl+c")
 	_, closeErr := rex(ctx, "block", "close", "-s", s, b)
-	if group > 1 && syscall.Kill(-group, 0) == nil {
-		if err := syscall.Kill(-group, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+	if group > 1 && killGroup(-group, 0) == nil {
+		if err := killGroup(-group, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 			return err
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for syscall.Kill(-group, 0) == nil && time.Now().Before(deadline) {
-			if err := pause(ctx, 20*time.Millisecond); err != nil {
+		if err := waitGone(ctx, group, time.Now().Add(termGrace)); err != nil {
+			if err != context.DeadlineExceeded {
+				return err
+			}
+			if err := killGroup(-group, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
 				return err
 			}
 		}
-		if syscall.Kill(-group, 0) == nil {
-			if err := syscall.Kill(-group, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-				return err
-			}
-		}
-	}
-	for group > 1 && syscall.Kill(-group, 0) == nil {
-		if err := pause(ctx, 20*time.Millisecond); err != nil {
+		deadline, _ := ctx.Deadline()
+		if err := waitGone(ctx, group, deadline); err != nil {
 			return err
 		}
 	}
 	for {
-		live, err = present(ctx, s, b)
+		bs, err = blocks(ctx, s)
 		if err != nil {
 			return err
 		}
-		if !live {
-			return nil
+		if !slices.ContainsFunc(bs, func(item block) bool { return item.ID == b }) {
+			return removeEmpty(ctx, s, bs)
 		}
 		if closeErr != nil {
 			return closeErr
@@ -327,6 +363,7 @@ func stop(ctx context.Context, s, b string) error {
 		}
 	}
 }
+
 func run(ctx context.Context, op string, input io.Reader) (any, error) {
 	var r struct {
 		contract.SpawnReq
@@ -369,17 +406,10 @@ func run(ctx context.Context, op string, input io.Reader) (any, error) {
 		out, err := rex(ctx, "capture", "-s", s, "-b", b, "--trim")
 		return contract.CaptureResp{Text: tail(out, r.Lines)}, err
 	case "doorbell":
-		live, err := present(ctx, s, b)
-		if err != nil {
-			return nil, err
-		}
-		if !live {
-			return nil, fmt.Errorf("block gone")
-		}
 		if _, err := rex(ctx, "send", "-s", s, "-b", b, r.Text); err != nil {
 			return nil, err
 		}
-		_, err = rex(ctx, "send-key", "-s", s, "-b", b, "enter")
+		_, err := rex(ctx, "send-key", "-s", s, "-b", b, "enter")
 		return struct{}{}, err
 	case "wait":
 		out, err := rex(ctx, "wait", "-s", s, b, "--for", fmt.Sprintf("%ds", r.TimeoutS), "--json")

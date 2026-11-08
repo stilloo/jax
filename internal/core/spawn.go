@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/stilloo/jax/contract"
@@ -15,9 +14,7 @@ func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.Spa
 		env[k] = v
 	}
 	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
-	if value := os.Getenv("JAX_HOME"); value != "" {
-		env["JAX_HOME"] = value
-	}
+	env["JAX_HOME"] = f.Store.Home
 	argv := append([]string(nil), a.CLI...)
 	cli := ""
 	if len(argv) > 0 {

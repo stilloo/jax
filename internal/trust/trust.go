@@ -7,30 +7,27 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
-	"github.com/BurntSushi/toml"
+	"github.com/stilloo/jax/internal/store"
 )
 
 type entry struct {
-	Prior  any      `json:"prior"`
-	Stores []string `json:"stores"`
+	Prior   any       `json:"prior"`
+	Stores  []string  `json:"stores"`
+	Created []string  `json:"created,omitempty"`
+	Text    *textEdit `json:"text,omitempty"`
 }
 type journal map[string]map[string]*entry
 
 var writeConfig = atomicWrite
 
-func location() string {
-	if home := os.Getenv("JAX_HOME"); home != "" {
-		return home
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".jax")
-}
 func locked(fn func(journal, string) error) error {
-	home := location()
+	home, err := store.Home()
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return err
 	}
@@ -55,7 +52,7 @@ func locked(fn func(journal, string) error) error {
 	records := journal{}
 	data, err := os.ReadFile(path)
 	if err == nil {
-		err = json.Unmarshal(data, &records)
+		err = decodeJSON(data, &records)
 	} else if os.IsNotExist(err) {
 		err = nil
 	}
@@ -65,18 +62,46 @@ func locked(fn func(journal, string) error) error {
 	if records == nil {
 		return fmt.Errorf("invalid trust journal")
 	}
+	for _, entries := range records {
+		for _, e := range entries {
+			if e == nil {
+				return fmt.Errorf("invalid trust entry")
+			}
+		}
+	}
 	return fn(records, path)
 }
 func atomicWrite(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	mode := os.FileMode(0600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
+	} else {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("dangling config symlink: %s", path)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		path = filepath.Join(parent, filepath.Base(path))
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".jax-trust-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	_, err = file.Write(data)
+	if err = file.Chmod(mode); err == nil {
+		_, err = file.Write(data)
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
@@ -92,99 +117,39 @@ func writeJournal(records journal, path string) error {
 	}
 	return atomicWrite(path, data)
 }
-func readConfig(file string) (map[string]any, error) {
-	m := map[string]any{}
-	data, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
-		return m, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if filepath.Ext(file) == ".toml" {
-		_, err = toml.Decode(string(data), &m)
-	} else {
-		err = json.Unmarshal(data, &m)
-	}
-	if err == nil && m == nil {
-		err = fmt.Errorf("config must be an object: %s", file)
-	}
-	return m, err
-}
-func encode(file string, m map[string]any) ([]byte, error) {
-	if filepath.Ext(file) == ".toml" {
-		return toml.Marshal(m)
-	}
-	return json.Marshal(m)
-}
-func keys(pointer string) []string {
-	parts := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
-	for i, p := range parts {
-		parts[i] = strings.ReplaceAll(strings.ReplaceAll(p, "~1", "/"), "~0", "~")
-	}
-	return parts
-}
-func alter(m map[string]any, parts []string, value any) (any, error) {
-	key := parts[0]
-	if len(parts) == 1 {
-		prior := m[key]
-		if value == nil {
-			delete(m, key)
-		} else {
-			m[key] = value
-		}
-		return prior, nil
-	}
-	child, exists := m[key]
-	nested, ok := child.(map[string]any)
-	if exists && !ok {
-		return nil, fmt.Errorf("trust config %s must be a table", key)
-	}
-	if !exists {
-		nested = map[string]any{}
-	}
-	prior, err := alter(nested, parts[1:], value)
-	if err != nil {
-		return nil, err
-	}
-	if len(nested) == 0 {
-		delete(m, key)
-	} else {
-		m[key] = nested
-	}
-	return prior, nil
-}
 func setting(env map[string]string, key string) string {
 	if value, ok := env[key]; ok {
 		return value
 	}
 	return os.Getenv(key)
 }
-
-func Ensure(cli string, paths []string, store string, env map[string]string) error {
-	cli = filepath.Base(cli)
-	if cli != "claude" && cli != "codex" {
-		return nil
-	}
-	home := setting(env, "HOME")
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	dir, file := setting(env, "CLAUDE_CONFIG_DIR"), ".claude.json"
-	if cli == "codex" {
-		dir, file = setting(env, "CODEX_HOME"), "config.toml"
-		if dir == "" {
-			dir = filepath.Join(home, ".codex")
+func configFile(cli string, env map[string]string) (string, error) {
+	for _, row := range []struct{ cli, key, dir, file string }{{"claude", "CLAUDE_CONFIG_DIR", "", ".claude.json"}, {"codex", "CODEX_HOME", ".codex", "config.toml"}} {
+		if cli == row.cli {
+			dir := setting(env, row.key)
+			if dir == "" {
+				home := setting(env, "HOME")
+				if home == "" {
+					var err error
+					home, err = os.UserHomeDir()
+					if err != nil {
+						return "", err
+					}
+				}
+				dir = filepath.Join(home, row.dir)
+			}
+			return filepath.Abs(filepath.Join(dir, row.file))
 		}
-	} else if dir == "" {
-		dir = home
 	}
-	file, err := filepath.Abs(filepath.Join(dir, file))
-	if err != nil {
+	return "", nil
+}
+func Ensure(cli string, paths []string, key string, env map[string]string) error {
+	file, err := configFile(filepath.Base(cli), env)
+	if err != nil || file == "" {
 		return err
 	}
 	return locked(func(records journal, path string) error {
-		m, err := readConfig(file)
+		d, err := readDocument(file)
 		if err != nil {
 			return err
 		}
@@ -192,28 +157,21 @@ func Ensure(cli string, paths []string, store string, env map[string]string) err
 			records[file] = map[string]*entry{}
 		}
 		for _, project := range paths {
-			pointer := "/projects/" + strings.ReplaceAll(strings.ReplaceAll(project, "~", "~0"), "/", "~1")
-			var desired any = true
-			if cli == "claude" {
-				pointer += "/hasTrustDialogAccepted"
-			} else {
-				pointer += "/trust_level"
-				desired = "trusted"
+			leaf := "hasTrustDialogAccepted"
+			if d.toml {
+				leaf = "trust_level"
 			}
-			prior, err := alter(m, keys(pointer), desired)
+			p := pointer(project, leaf)
+			e, err := d.ensure(project, records[file][p], records[file])
 			if err != nil {
 				return err
 			}
-			e := records[file][pointer]
-			if e == nil {
-				e = &entry{Prior: prior}
-				records[file][pointer] = e
-			}
-			if !slices.Contains(e.Stores, store) {
-				e.Stores = append(e.Stores, store)
+			records[file][p] = e
+			if !slices.Contains(e.Stores, key) {
+				e.Stores = append(e.Stores, key)
 			}
 		}
-		data, err := encode(file, m)
+		data, err := d.bytes()
 		if err != nil {
 			return err
 		}
@@ -223,38 +181,36 @@ func Ensure(cli string, paths []string, store string, env map[string]string) err
 		return writeConfig(file, data)
 	})
 }
-func Release(store string) error {
+func Release(key string) error {
 	return locked(func(records journal, path string) error {
 		configs := map[string][]byte{}
 		for file, entries := range records {
-			held := false
-			for _, e := range entries {
-				held = held || slices.Contains(e.Stores, store)
-			}
-			if !held {
-				continue
-			}
-			m, err := readConfig(file)
-			if err != nil {
-				return err
-			}
+			var d *document
 			changed := false
-			for pointer, e := range entries {
-				if !slices.Contains(e.Stores, store) {
+			for p, e := range entries {
+				if !slices.Contains(e.Stores, key) {
 					continue
 				}
-				e.Stores = slices.DeleteFunc(e.Stores, func(s string) bool { return s == store })
+				if d == nil {
+					var err error
+					d, err = readDocument(file)
+					if err != nil {
+						return err
+					}
+				}
+				e.Stores = slices.DeleteFunc(e.Stores, func(s string) bool { return s == key })
 				if len(e.Stores) > 0 {
 					continue
 				}
-				if _, err := alter(m, keys(pointer), e.Prior); err != nil {
+
+				if err := d.restore(p, e); err != nil {
 					return err
 				}
-				delete(entries, pointer)
+				delete(entries, p)
 				changed = true
 			}
 			if changed {
-				data, err := encode(file, m)
+				data, err := d.bytes()
 				if err != nil {
 					return err
 				}
@@ -264,7 +220,7 @@ func Release(store string) error {
 				delete(records, file)
 			}
 		}
-		// Keep the recovery record until all prior values have been restored.
+		// Keep recovery records until every config restoration has committed.
 		for file, data := range configs {
 			if err := writeConfig(file, data); err != nil {
 				return err

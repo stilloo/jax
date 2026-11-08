@@ -131,3 +131,23 @@ func TestPassTrustBeforeSpawnAndFailureLog(t *testing.T) {
 		})
 	}
 }
+
+func TestSpawnJAXHomeIsAbsolute(t *testing.T) {
+	f := assignedFixture(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, f.Store.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAX_HOME", relative)
+	req, err := f.spawnRequest(AgentConfig{Name: "worker-1", CLI: []string{"echo"}}, 0, "/home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Env["JAX_HOME"] != f.Store.Home || !filepath.IsAbs(req.Env["JAX_HOME"]) {
+		t.Fatal(req.Env)
+	}
+}

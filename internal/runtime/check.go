@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,7 +25,7 @@ func Check(ctx context.Context, name, binary string, out io.Writer) error {
 	var handles []string
 	defer func() {
 		for _, handle := range handles {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			Call(cleanup, name, "stop", contract.StopReq{Handle: handle}, nil)
 			cancel()
 		}
@@ -35,7 +36,7 @@ func Check(ctx context.Context, name, binary string, out io.Writer) error {
 		if err == nil && resp.Handle == "" {
 			err = fmt.Errorf("empty handle")
 		}
-		if err == nil {
+		if err == nil && !slices.Contains(handles, resp.Handle) {
 			handles = append(handles, resp.Handle)
 		}
 		return resp.Handle, err
@@ -44,9 +45,6 @@ func Check(ctx context.Context, name, binary string, out io.Writer) error {
 		var resp contract.CaptureResp
 		err := Call(ctx, name, "capture", contract.CaptureReq{Handle: handle, Lines: 200}, &resp)
 		return resp.Text, err
-	}
-	doorbell := func(handle, text string) error {
-		return Call(ctx, name, "doorbell", contract.DoorbellReq{Handle: handle, Text: text}, nil)
 	}
 	poll := func(handle, needle string, timeout time.Duration) (string, error) {
 		deadline := time.Now().Add(timeout)
@@ -68,127 +66,118 @@ func Check(ctx context.Context, name, binary string, out io.Writer) error {
 			}
 		}
 	}
-	step := func(label string, fn func() error) error {
-		if err := fn(); err != nil {
-			fmt.Fprintf(out, "FAIL %s: %v\n", label, err)
-			return err
-		}
-		fmt.Fprintln(out, "PASS", label)
-		return nil
-	}
 	var handle, screen string
-	if err := step("prompt", func() error {
-		var err error
-		handle, err = spawn(req)
-		if err != nil {
-			return err
-		}
-		screen, err = poll(handle, "echo>", 30*time.Second)
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := step("doorbell", func() error {
-		if err := doorbell(handle, "hello"); err != nil {
-			return err
-		}
-		_, err := poll(handle, "echo: hello", 5*time.Second)
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := step("idempotent spawn", func() error {
-		other, err := spawn(req)
-		if err == nil && other != handle {
-			err = fmt.Errorf("different handle")
-		}
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := step("status", func() error {
-		var resp contract.StatusResp
-		err := Call(ctx, name, "status", contract.StatusReq{Handle: handle}, &resp)
-		if err == nil && (resp.State == "" || resp.State == contract.StateExited) {
-			err = fmt.Errorf("agent not live: %s", resp.State)
-		}
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := step("busy doorbell", func() error {
-		if err := doorbell(handle, "sleep 3"); err != nil {
-			return err
-		}
-		if _, err := poll(handle, "busy", 5*time.Second); err != nil {
-			return err
-		}
-		if err := doorbell(handle, "after-busy"); err != nil {
-			return err
-		}
-		text, err := poll(handle, "echo: after-busy", 10*time.Second)
-		if err == nil && (!strings.Contains(text, "awake") || strings.Index(text, "awake") > strings.Index(text, "echo: after-busy")) {
-			err = fmt.Errorf("doorbell was not held until awake")
-		}
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := step("stop and children", func() error {
-		if err := Call(ctx, name, "stop", contract.StopReq{Handle: handle}, nil); err != nil {
-			return err
-		}
-		matches := regexp.MustCompile(`(?m)^(agent|child): ([0-9]+)`).FindAllStringSubmatch(screen, -1)
-		if len(matches) != 2 {
-			return fmt.Errorf("missing agent or child pid")
-		}
-		for _, m := range matches {
-			pid, _ := strconv.Atoi(m[2])
-			if pid <= 1 || syscall.Kill(pid, 0) == nil {
-				return fmt.Errorf("%s pid %d still alive", m[1], pid)
+	steps := []struct {
+		label string
+		fn    func() error
+	}{
+		{"prompt", func() error {
+			var err error
+			handle, err = spawn(req)
+			if err != nil {
+				return err
 			}
-		}
-		var resp contract.StatusResp
-		if err := Call(ctx, name, "status", contract.StatusReq{Handle: handle}, &resp); err != nil {
+			screen, err = poll(handle, "echo>", 30*time.Second)
 			return err
-		}
-		if resp.State != contract.StateExited {
-			return fmt.Errorf("stopped status %s", resp.State)
-		}
-		return nil
-	}); err != nil {
-		return err
+		}},
+		{"doorbell", func() error {
+			if err := Call(ctx, name, "doorbell", contract.DoorbellReq{Handle: handle, Text: "hello"}, nil); err != nil {
+				return err
+			}
+			_, err := poll(handle, "echo: hello", 5*time.Second)
+			return err
+		}},
+		{"idempotent spawn", func() error {
+			other, err := spawn(req)
+			if err == nil && other != handle {
+				err = fmt.Errorf("different handle")
+			}
+			return err
+		}},
+		{"status", func() error {
+			var resp contract.StatusResp
+			err := Call(ctx, name, "status", contract.StatusReq{Handle: handle}, &resp)
+			if err == nil && (resp.State == "" || resp.State == contract.StateExited) {
+				err = fmt.Errorf("agent not live: %s", resp.State)
+			}
+			return err
+		}},
+		{"busy doorbell", func() error {
+			if err := Call(ctx, name, "doorbell", contract.DoorbellReq{Handle: handle, Text: "sleep 3"}, nil); err != nil {
+				return err
+			}
+			if _, err := poll(handle, "busy", 5*time.Second); err != nil {
+				return err
+			}
+			if err := Call(ctx, name, "doorbell", contract.DoorbellReq{Handle: handle, Text: "after-busy"}, nil); err != nil {
+				return err
+			}
+			text, err := poll(handle, "echo: after-busy", 10*time.Second)
+			if err == nil && (!strings.Contains(text, "awake") || strings.Index(text, "awake") > strings.Index(text, "echo: after-busy")) {
+				err = fmt.Errorf("doorbell was not held until awake")
+			}
+			return err
+		}},
+		{"stop and children", func() error {
+			if err := Call(ctx, name, "stop", contract.StopReq{Handle: handle}, nil); err != nil {
+				return err
+			}
+			matches := regexp.MustCompile(`(?m)^(agent|child): ([0-9]+)`).FindAllStringSubmatch(screen, -1)
+			if len(matches) != 2 {
+				return fmt.Errorf("missing agent or child pid")
+			}
+			for _, m := range matches {
+				pid, _ := strconv.Atoi(m[2])
+				if pid <= 1 || syscall.Kill(pid, 0) == nil {
+					return fmt.Errorf("%s pid %d still alive", m[1], pid)
+				}
+			}
+			var resp contract.StatusResp
+			if err := Call(ctx, name, "status", contract.StatusReq{Handle: handle}, &resp); err != nil {
+				return err
+			}
+			if resp.State != contract.StateExited {
+				return fmt.Errorf("stopped status %s", resp.State)
+			}
+			return nil
+		}},
+		{"headless exit", func() error {
+			req.Headless = true
+			req.Name += "-headless"
+			req.Argv = append(req.Argv, "--headless", "--exit", "3")
+			h, err := spawn(req)
+			if err != nil {
+				return err
+			}
+			var resp contract.WaitResp
+			err = Call(ctx, name, "wait", contract.WaitReq{Handle: h, TimeoutS: 5}, &resp)
+			if err == nil && (!resp.Exited || resp.Code != 3) {
+				err = fmt.Errorf("wait=%+v", resp)
+			}
+			return err
+		}},
+		{"long wait", func() error {
+			req.Name += "-long"
+			req.Argv = []string{binary, "__echo-agent", "--headless", "--delay", "35", "--exit", "0"}
+			h, err := spawn(req)
+			if err != nil {
+				return err
+			}
+			var resp contract.WaitResp
+			started := time.Now()
+			err = Call(ctx, name, "wait", contract.WaitReq{Handle: h, TimeoutS: 40}, &resp)
+			if err == nil && (!resp.Exited || resp.Code != 0 || time.Since(started) < 30*time.Second) {
+				err = fmt.Errorf("long wait=%+v", resp)
+			}
+			return err
+		}},
 	}
-	req.Headless = true
-	req.Name += "-headless"
-	req.Argv = append(req.Argv, "--headless", "--exit", "3")
-	if err := step("headless exit", func() error {
-		h, err := spawn(req)
-		if err != nil {
+	for _, step := range steps {
+		if err := step.fn(); err != nil {
+			fmt.Fprintf(out, "FAIL %s: %v\n", step.label, err)
 			return err
 		}
-		var resp contract.WaitResp
-		err = Call(ctx, name, "wait", contract.WaitReq{Handle: h, TimeoutS: 5}, &resp)
-		if err == nil && (!resp.Exited || resp.Code != 3) {
-			err = fmt.Errorf("wait=%+v", resp)
-		}
-		return err
-	}); err != nil {
-		return err
+		fmt.Fprintln(out, "PASS", step.label)
 	}
-	req.Name += "-long"
-	req.Argv = []string{binary, "__echo-agent", "--headless", "--delay", "35", "--exit", "0"}
-	return step("long wait", func() error {
-		h, err := spawn(req)
-		if err != nil {
-			return err
-		}
-		var resp contract.WaitResp
-		started := time.Now()
-		err = Call(ctx, name, "wait", contract.WaitReq{Handle: h, TimeoutS: 40}, &resp)
-		if err == nil && (!resp.Exited || resp.Code != 0 || time.Since(started) < 30*time.Second) {
-			err = fmt.Errorf("long wait=%+v", resp)
-		}
-		return err
-	})
+	return nil
 }

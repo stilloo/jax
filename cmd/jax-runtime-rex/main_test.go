@@ -120,6 +120,7 @@ func TestSpawnAndIdempotence(t *testing.T) {
 		{[]string{"session", "ls", "--json"}, `{"sessions":[{"session_id":"s","label":"jax-key"}]}`, 0},
 		{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[{"block_id":"b","label":"jax-key-worker-1-g0"}]}`, 0},
 		{[]string{"block", "call", "-s", "s", "-b", "b", "process"}, `{"last_exit":null,"child":{"pid":1}}`, 0},
+		{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "❯ ", 0},
 	}
 	file := stub(t, plan...)
 	trace := filepath.Join(t.TempDir(), "captures")
@@ -160,7 +161,7 @@ func TestPromptRecognitionAndTimeout(t *testing.T) {
 	}
 	file := stub(t, reply{[]string{"session", "ls", "--json"}, `{"sessions":[{"session_id":"s","label":"jax-key"}]}`, 0}, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0}, reply{[]string{"run", "-s", "s", "--label", "n", "-c", "/home", "--focus=false", "--json", "--shell=none", "--", "env", "--", "JAX_KEY=key", "claude"}, `{"block_ids":["b"]}`, 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "discard\n" + strings.Repeat("loading\n", 19) + "last screen", 0})
 	t.Setenv("REX_STUB_REPEAT", "discard\n"+strings.Repeat("loading\n", 19)+"last screen")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	data, _ := json.Marshal(contract.SpawnReq{Name: "n", Cwd: "/home", Argv: []string{"claude"}, Env: map[string]string{"JAX_KEY": "key"}})
 	_, err := run(ctx, "spawn", bytes.NewReader(data))
@@ -171,13 +172,13 @@ func TestPromptRecognitionAndTimeout(t *testing.T) {
 }
 func TestDoorbellAndCapture(t *testing.T) {
 	text := "hello 'literal' $(no-shell)"
-	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[{"block_id":"b"}]}`, 0}, reply{[]string{"send", "-s", "s", "-b", "b", text}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "old\nline\nlast\n", 0})
+	file := stub(t, reply{[]string{"send", "-s", "s", "-b", "b", text}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "enter"}, "", 0}, reply{[]string{"capture", "-s", "s", "-b", "b", "--trim"}, "old\nline\nlast\n", 0})
 	call(t, "doorbell", contract.DoorbellReq{Handle: "s/b", Text: text})
 	if got := call(t, "capture", contract.CaptureReq{Handle: "s/b", Lines: 2}).(contract.CaptureResp); got.Text != "line\nlast" {
 		t.Fatal(got)
 	}
 	finished(t, file)
-	file = stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0})
+	file = stub(t, reply{[]string{"send", "-s", "s", "-b", "b", "hello"}, "Error: block gone", 3})
 	_, err := run(context.Background(), "doorbell", strings.NewReader(`{"handle":"s/b","text":"hello"}`))
 	if err == nil || !strings.Contains(err.Error(), "block gone") {
 		t.Fatalf("missing block error: %v", err)
@@ -189,6 +190,7 @@ func TestStatusMapping(t *testing.T) {
 		{"error", `{"last_exit":null}`, `{"records":[{"app":"claude-code","state":"error","updated_at":"now"}]}`, "idle"},
 		{"permission", `{"last_exit":null}`, `{"records":[{"app":"claude-code","state":"blocked","kind":"permission","updated_at":"now"}]}`, "blocked"},
 		{"input", `{"last_exit":null}`, `{"records":[{"effective_app":"claude-code","state":"blocked","kind":"question","updated_at":"now"}]}`, "blocked"},
+		{"waiting", `{"last_exit":null}`, `{"records":[{"app":"claude-code","state":"waiting-on-user","updated_at":"now"}]}`, "blocked"},
 		{"unsupported", `{"last_exit":null}`, `{"records":[{"app":"codex","state":"idle"}]}`, "unsupported"}, {"unknown report", `{"last_exit":null}`, `{"records":[{"app":"claude-code","state":"future"}]}`, "unsupported"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			blocks := `{"blocks":[{"block_id":"b"}]}`
@@ -198,6 +200,9 @@ func TestStatusMapping(t *testing.T) {
 			plan := []reply{{[]string{"block", "list", "-s", "s", "--json"}, blocks, 0}}
 			if tc.process != "" {
 				plan = append(plan, reply{[]string{"block", "call", "-s", "s", "-b", "b", "process"}, tc.process, 0})
+			}
+			if tc.name == "exited" {
+				plan = append(plan, reply{[]string{"block", "close", "-s", "s", "b"}, "", 0})
 			}
 			if tc.program != "" {
 				plan = append(plan, reply{[]string{"block", "call", "-s", "s", "-b", "b", "program_status"}, tc.program, 0})
@@ -245,7 +250,7 @@ func TestStopSequenceAndGroupCleanup(t *testing.T) {
 	defer descendant.Process.Kill()
 	descendantDone := make(chan error, 1)
 	go func() { descendantDone <- descendant.Wait() }()
-	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[{"block_id":"b"}]}`, 0}, reply{[]string{"block", "call", "-s", "s", "-b", "b", "process"}, fmt.Sprintf(`{"last_exit":null,"child":{"pid":%d}}`, child.Process.Pid), 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"block", "close", "-s", "s", "b"}, "", 0}, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0})
+	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[{"block_id":"b"}]}`, 0}, reply{[]string{"block", "call", "-s", "s", "-b", "b", "process"}, fmt.Sprintf(`{"last_exit":null,"child":{"pid":%d}}`, child.Process.Pid), 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"block", "close", "-s", "s", "b"}, "", 0}, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0}, reply{[]string{"session", "ls", "--json"}, `{"sessions":[{"session_id":"s"}]}`, 0}, reply{[]string{"kill", "s"}, "", 0})
 	start := time.Now()
 	call(t, "stop", contract.StopReq{Handle: "s/b"})
 	if elapsed := time.Since(start); elapsed < time.Second || elapsed > 3*time.Second {
@@ -288,7 +293,7 @@ func TestInvalidRequests(t *testing.T) {
 
 func TestWaitHasIndependentDeadline(t *testing.T) {
 	file := stub(t, reply{[]string{"wait", "-s", "s", "b", "--for", "1s", "--json"}, `{"exit_code":0}`, 0})
-	t.Setenv("REX_STUB_DELAY", "100ms")
+	t.Setenv("REX_STUB_DELAY", "1.1s")
 	old := opTimeout
 	opTimeout = 20 * time.Millisecond
 	defer func() { opTimeout = old }()
@@ -321,7 +326,7 @@ func TestStopEscalatesToKill(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
-	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[{"block_id":"b"}]}`, 0}, reply{[]string{"block", "call", "-s", "s", "-b", "b", "process"}, fmt.Sprintf(`{"last_exit":null,"child":{"pid":%d}}`, child.Process.Pid), 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"block", "close", "-s", "s", "b"}, "", 0}, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0})
+	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[{"block_id":"b"}]}`, 0}, reply{[]string{"block", "call", "-s", "s", "-b", "b", "process"}, fmt.Sprintf(`{"last_exit":null,"child":{"pid":%d}}`, child.Process.Pid), 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"send-key", "-s", "s", "-b", "b", "ctrl+c"}, "", 0}, reply{[]string{"block", "close", "-s", "s", "b"}, "", 0}, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0}, reply{[]string{"session", "ls", "--json"}, `{"sessions":[{"session_id":"s"}]}`, 0}, reply{[]string{"kill", "s"}, "", 0})
 	start := time.Now()
 	call(t, "stop", contract.StopReq{Handle: "s/b"})
 	if time.Since(start) < 6*time.Second {
@@ -348,7 +353,7 @@ func TestStatusWhenSessionIsGone(t *testing.T) {
 	finished(t, file)
 }
 func TestStopMissingBlock(t *testing.T) {
-	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0})
+	file := stub(t, reply{[]string{"block", "list", "-s", "s", "--json"}, `{"blocks":[]}`, 0}, reply{[]string{"session", "ls", "--json"}, `{"sessions":[{"session_id":"s"}]}`, 0}, reply{[]string{"kill", "s"}, "", 0})
 	call(t, "stop", contract.StopReq{Handle: "s/b"})
 	finished(t, file)
 }

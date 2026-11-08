@@ -55,7 +55,7 @@ func (w captureWriter) Write(b []byte) (int, error) {
 	defer w.p.mu.Unlock()
 	return w.p.text.Write(b)
 }
-func echoRuntime(t *testing.T, lose string) {
+func echoRuntime(t *testing.T, lose string) func() {
 	t.Helper()
 	var mu sync.Mutex
 	stops := 0
@@ -70,6 +70,7 @@ func echoRuntime(t *testing.T, lose string) {
 		t.Cleanup(func() { child.Process.Kill(); child.Wait() })
 	}
 	agents := map[string]*echoProcess{}
+	stopped := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			contract.SpawnReq
@@ -178,8 +179,12 @@ func echoRuntime(t *testing.T, lose string) {
 				default:
 				}
 			}
+			if lose == "stopped-idle" && stops > 0 {
+				state = contract.StateIdle
+			}
 			resp = contract.StatusResp{State: state}
 		case "stop":
+			stopped[req.Handle]++
 			stops++
 			if lose == "stop" && stops == 1 {
 				break
@@ -191,6 +196,13 @@ func echoRuntime(t *testing.T, lose string) {
 				case <-time.After(time.Second):
 					syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 					<-p.done
+				}
+				if lose != "group" {
+					syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+				}
+				deadline := time.Now().Add(time.Second)
+				for lose != "group" && syscall.Kill(-p.cmd.Process.Pid, 0) == nil && time.Now().Before(deadline) {
+					time.Sleep(5 * time.Millisecond)
 				}
 			}
 		case "wait":
@@ -231,7 +243,15 @@ func echoRuntime(t *testing.T, lose string) {
 	t.Setenv("JAX_CHECK_STUB", "1")
 	t.Setenv("JAX_CHECK_URL", server.URL)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for name := range agents {
+			if stopped[name] == 0 {
+				t.Errorf("spawned handle not stopped: %s", name)
+			}
+		}
+	}
 }
 func TestRuntimeCheckWithoutStore(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "jax")
@@ -244,7 +264,7 @@ func TestRuntimeCheckWithoutStore(t *testing.T) {
 				t.Setenv(k, t.TempDir())
 			}
 
-			echoRuntime(t, lose)
+			assertStopped := echoRuntime(t, lose)
 			home := filepath.Join(t.TempDir(), "no-jax-home")
 			t.Setenv("JAX_HOME", home)
 			cmd := exec.Command(bin, "runtime", "check", "probe")
@@ -276,6 +296,7 @@ func TestRuntimeCheckWithoutStore(t *testing.T) {
 					t.Fatalf("lost doorbell passed: %v %s", err, &out)
 				}
 			}
+			assertStopped()
 			if _, err := os.Stat(home); !os.IsNotExist(err) {
 				t.Fatal("runtime check opened a store")
 			}
@@ -297,15 +318,27 @@ func TestEchoAgentHeadlessAndBusy(t *testing.T) {
 	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 3 || strings.Contains(string(out), "echo>") {
 		t.Fatalf("headless: %v %s", err, out)
 	}
-	assertEchoChildGone(t, out)
+	if strings.Contains(string(out), "child:") {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(line, "child: ") {
+				pid, _ := strconv.Atoi(strings.TrimPrefix(line, "child: "))
+				if pid > 1 {
+					syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}
+		}
+		t.Fatal("headless run spawned a child")
+	}
 	cmd = exec.Command(bin, "__echo-agent")
 	cmd.Stdin = strings.NewReader("sleep 3\nhello\nexit\n")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	start := time.Now()
 	out, err = cmd.CombinedOutput()
 	if err != nil || time.Since(start) < 3*time.Second || !strings.Contains(string(out), "echo: hello") || !strings.Contains(string(out), "echo>") {
 		t.Fatalf("echo: %v %s", err, out)
 	}
-	assertEchoChildGone(t, out)
+	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	assertEchoChildSurvives(t, out)
 	if _, err := os.Stat(os.Getenv("JAX_HOME")); !os.IsNotExist(err) {
 		t.Fatal("echo agent opened store")
 	}
@@ -320,27 +353,28 @@ func TestRuntimeCheckRejectsBrokenContract(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	for _, mode := range []string{"idempotence", "status", "stop", "child", "exit", "long"} {
+	for _, mode := range []string{"idempotence", "status", "stop", "child", "group", "stopped-idle", "exit", "long"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, k := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 				t.Setenv(k, t.TempDir())
 			}
 			t.Setenv("JAX_HOME", filepath.Join(t.TempDir(), "missing"))
-			echoRuntime(t, mode)
+			assertStopped := echoRuntime(t, mode)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, "runtime", "check", "probe")
 			cmd.Dir = t.TempDir()
 			out, err := cmd.CombinedOutput()
-			labels := map[string]string{"idempotence": "idempotent spawn", "status": "status", "stop": "stop and children", "child": "stop and children", "exit": "headless exit", "long": "long wait"}
+			labels := map[string]string{"idempotence": "idempotent spawn", "status": "status", "stop": "stop and children", "child": "stop and children", "group": "stop and children", "stopped-idle": "stop and children", "exit": "headless exit", "long": "long wait"}
 			if err == nil || !strings.Contains(string(out), "FAIL "+labels[mode]) {
 				t.Fatalf("bad %s accepted: %v %s", mode, err, out)
 			}
+			assertStopped()
 		})
 	}
 }
 
-func assertEchoChildGone(t *testing.T, out []byte) {
+func assertEchoChildSurvives(t *testing.T, out []byte) {
 	t.Helper()
 	found := false
 	for _, line := range strings.Split(string(out), "\n") {
@@ -350,9 +384,15 @@ func assertEchoChildGone(t *testing.T, out []byte) {
 			if pid <= 1 {
 				t.Fatal("invalid child pid")
 			}
-			if syscall.Kill(pid, 0) == nil {
-				syscall.Kill(pid, syscall.SIGKILL)
-				t.Fatal("echo child survived exit")
+			if syscall.Kill(pid, 0) != nil {
+				t.Fatal("agent reaped its child")
+			}
+			syscall.Kill(pid, syscall.SIGINT)
+			syscall.Kill(pid, syscall.SIGTERM)
+			syscall.Kill(pid, syscall.SIGHUP)
+			time.Sleep(50 * time.Millisecond)
+			if syscall.Kill(pid, 0) != nil {
+				t.Fatal("child did not resist terminal signals")
 			}
 		}
 	}

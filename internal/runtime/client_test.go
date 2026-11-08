@@ -60,7 +60,7 @@ func TestWaitUsesRequestedDeadline(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	script := `#!/bin/sh
- sleep .1
+ sleep 1.1
  printf '{"exited":true,"code":3}'
 `
 	if err := os.WriteFile(filepath.Join(dir, "jax-runtime-slow"), []byte(script), 0700); err != nil {

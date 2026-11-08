@@ -20,28 +20,22 @@ func echoCommand(args []string, in io.Reader, out, stderr io.Writer) int {
 	code := fs.Int("exit", 0, "exit code")
 	headless := fs.Bool("headless", false, "exit without input")
 	delay := fs.Int("delay", 0, "delay before exit in seconds")
-	child := fs.Bool("child", false, "sleeping child")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *delay < 0 {
 		return ExitUsage
 	}
-	if *child {
-		time.Sleep(time.Hour)
-		return 0
+	fmt.Fprintf(out, "agent: %d\n", os.Getpid())
+	if !*headless {
+		// The runtime must remove this child, even after interrupts or PTY closure.
+		signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		cmd := exec.Command("sleep", "3600")
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintf(out, "child: %d\n", cmd.Process.Pid)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	binary, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	cmd := exec.Command(binary, "__echo-agent", "--child")
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
-	fmt.Fprintf(out, "agent: %d\nchild: %d\n", os.Getpid(), cmd.Process.Pid)
 	if *headless {
 		select {
 		case <-ctx.Done():
