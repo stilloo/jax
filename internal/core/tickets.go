@@ -67,7 +67,7 @@ type ticketInput struct {
 	ExternalID      string `toml:"external_id"`
 }
 
-func (f Factory) AddTickets(tx *store.Tx, data []byte) (string, error) {
+func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (string, error) {
 	version, text, err := currentSpec(tx)
 	if err != nil {
 		return "", err
@@ -82,6 +82,11 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte) (string, error) {
 	var input struct{ Ticket []ticketInput }
 	if _, err := toml.Decode(string(data), &input); err != nil {
 		return "", store.Rejected{Reason: "invalid tickets: " + err.Error()}
+	}
+	if len(replaces) > 0 && replaces[0] != "" {
+		if err := f.replaceTicket(tx, replaces[0], epoch, input.Ticket); err != nil {
+			return "", err
+		}
 	}
 	graph := make(map[string][]string)
 	owners := make(map[string]string)
@@ -237,6 +242,10 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	a, found := f.Config.Agent(target)
 	if !found {
 		return "", store.NotFound{What: target}
+	}
+	a, err = appliedConfig(tx, a)
+	if err != nil {
+		return "", err
 	}
 	if a.Role != "worker" {
 		return "", store.Rejected{Reason: "agent is not a worker"}

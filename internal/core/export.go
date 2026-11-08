@@ -112,7 +112,17 @@ func (f Factory) Export(ctx context.Context) error {
 		taste = []map[string]any{}
 	}
 	sort.SliceStable(taste, func(i, j int) bool { return taste[i]["rule"] != nil && taste[j]["rule"] == nil })
-	if err := os.WriteFile(filepath.Join(root, "taste.md"), render("Taste", taste), 0600); err != nil {
+	tasteText := render("Taste", taste)
+	var struck []string
+	for _, row := range data["log"] {
+		if row["kind"] == "taste" && row["result"] == "struck" {
+			struck = append(struck, fmt.Sprint(row["detail"]))
+		}
+	}
+	if len(struck) > 0 {
+		tasteText = append(tasteText, []byte("\n## Struck\n\n"+strings.Join(struck, "\n")+"\n")...)
+	}
+	if err := os.WriteFile(filepath.Join(root, "taste.md"), tasteText, 0600); err != nil {
 		return err
 	}
 	for _, spec := range data["spec"] {

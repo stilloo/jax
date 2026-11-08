@@ -289,6 +289,9 @@ func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
 	if err = f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass agents"}, f.EnsureAgents); err != nil {
 		return nil, err
 	}
+	if err := f.passConfigs(ctx); err != nil {
+		return nil, err
+	}
 	agents := append([]AgentConfig(nil), f.Config.Agents...)
 	var timer bool
 	if err = f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent WHERE name='timer')").Scan(&timer); err != nil {
@@ -365,6 +368,11 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 			return err
 		}
 		adopted = true
+		if a.Name != "timer" {
+			if err := applySpawnConfig(tx, a); err != nil {
+				return err
+			}
+		}
 		if _, err := event(tx, a.Name, "spawn", "", 0, spawned.Handle); err != nil {
 			return err
 		}
@@ -434,11 +442,15 @@ func (f Factory) passNudges(ctx context.Context) error {
 }
 func (f Factory) passAssign(ctx context.Context) error {
 	for _, a := range f.Config.Agents {
+		a, err := appliedConfig(f.Store.DB, a)
+		if err != nil {
+			return err
+		}
 		if a.Role != "worker" {
 			continue
 		}
 		var id string
-		err := f.Store.DB.QueryRowContext(ctx, "SELECT t.id FROM ticket AS t JOIN agent ON agent.name=? WHERE "+availableSQL+" AND t.status='open' AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) AS d LEFT JOIN ticket AS dep ON dep.id=d.value WHERE COALESCE(dep.status,'')<>'merged') ORDER BY t.rowid LIMIT 1", a.Name, true, true).Scan(&id)
+		err = f.Store.DB.QueryRowContext(ctx, "SELECT t.id FROM ticket AS t JOIN agent ON agent.name=? WHERE "+availableSQL+" AND t.status='open' AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) AS d LEFT JOIN ticket AS dep ON dep.id=d.value WHERE COALESCE(dep.status,'')<>'merged') ORDER BY t.rowid LIMIT 1", a.Name, true, true).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

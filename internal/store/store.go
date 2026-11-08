@@ -52,8 +52,9 @@ func RelativeWithin(root, path string) string {
 	}
 	return rel
 }
-func Open(repoDir string) (*Store, error) { return open(repoDir, Migrations) }
-func open(repoDir string, migrations fs.FS) (*Store, error) {
+func Open(repoDir string) (*Store, error)         { return open(repoDir, Migrations) }
+func OpenExisting(repoDir string) (*Store, error) { return open(repoDir, Migrations, true) }
+func open(repoDir string, migrations fs.FS, existing ...bool) (*Store, error) {
 	if _, err := migrationNames(migrations); err != nil {
 		return nil, err
 	}
@@ -84,6 +85,12 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	common := filepath.Clean(strings.TrimSpace(string(output)))
 	key := repoKey(common)
 	path := filepath.Join(home, "stores", key, "jax.db")
+	if len(existing) > 0 && existing[0] {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return nil, NotFound{What: "store"}
+		}
+		return openExisting(ctx, home, key, common, migrations, 5000)
+	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}

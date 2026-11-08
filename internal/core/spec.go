@@ -63,7 +63,13 @@ func (s Spec) Freeze(tx *store.Tx, text string) (string, error) {
 	}
 	return "applied", s.save(tx, version+1, text, []string{"*"})
 }
-func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string) (string, error) {
+
+type ProposalArgs struct {
+	Reopens []string
+	Clarify bool
+}
+
+func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string, options ...ProposalArgs) (string, error) {
 	if strings.Contains(why, "\n\n") {
 		return "", store.Rejected{Reason: "proposal why must not contain a blank line"}
 	}
@@ -79,7 +85,18 @@ func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string) 
 	if len(tickets) == 0 || len(tickets) == 1 && tickets[0] == "" {
 		return "", store.Rejected{Reason: "proposal must name at least one ticket"}
 	}
-	body := why + "\n\ntickets: " + strings.Join(tickets, ",") + "\n\n" + patch
+	args := ProposalArgs{}
+	if len(options) > 0 {
+		args = options[0]
+	}
+	body := why + "\n\ntickets: " + strings.Join(tickets, ",")
+	if len(args.Reopens) > 0 {
+		body += "\nreopens: " + strings.Join(args.Reopens, ",")
+	}
+	if args.Clarify {
+		body += "\nclarify: true"
+	}
+	body += "\n\n" + patch
 	var id string
 	err := tx.QueryRow("SELECT id FROM item WHERE kind='proposal' AND state='open' AND body=?", body).Scan(&id)
 	if err == nil {
@@ -102,83 +119,218 @@ func (s Spec) Propose(tx *store.Tx, why string, tickets []string, patch string) 
 			return "", store.Rejected{Reason: ticket + " is " + t.Status}
 		}
 	}
+	for _, id := range args.Reopens {
+		if err := reopenable(tx, id); err != nil {
+			return "", err
+		}
+	}
 	if _, err := applySpecPatch(tx.Context(), text, patch); err != nil {
 		return "", err
 	}
 	return addItem(tx, "proposal", "", body, false)
 }
 
-// parseProposal is the single reader of the proposal body's stored format.
-func parseProposal(body string) (why string, tickets []string, patch string, err error) {
-	why, rest, ok := strings.Cut(body, "\n\ntickets: ")
-	list, patch, complete := strings.Cut(rest, "\n\n")
-	if !ok || !complete {
-		return "", nil, "", store.Rejected{Reason: "invalid proposal body"}
-	}
-	return why, strings.Split(list, ","), patch, nil
+type proposal struct {
+	Why, Patch string
+	Tickets    []string
+	ProposalArgs
 }
-func openProposal(tx *store.Tx, id string) (string, []string, string, error) {
+
+func proposalBody(body string) (p proposal, err error) {
+	why, rest, ok := strings.Cut(body, "\n\ntickets: ")
+	metadata, patch, complete := strings.Cut(rest, "\n\n")
+	if !ok || !complete {
+		return p, store.Rejected{Reason: "invalid proposal body"}
+	}
+	lines := strings.Split(metadata, "\n")
+	p.Why, p.Patch, p.Tickets = why, patch, strings.Split(lines[0], ",")
+	for _, line := range lines[1:] {
+		if ids, ok := strings.CutPrefix(line, "reopens: "); ok {
+			p.Reopens = strings.Split(ids, ",")
+		}
+		if line == "clarify: true" {
+			p.Clarify = true
+		}
+	}
+	return p, nil
+}
+
+// parseProposal also accepts proposals written before optional metadata existed.
+func parseProposal(body string) (string, []string, string, error) {
+	p, err := proposalBody(body)
+	return p.Why, p.Tickets, p.Patch, err
+}
+func openProposal(tx *store.Tx, id string) (proposal, error) {
 	var kind, state, body string
 	if err := tx.QueryRow("SELECT kind,state,body FROM item WHERE id=?", id).Scan(&kind, &state, &body); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = store.NotFound{What: id}
 		}
-		return "", nil, "", err
+		return proposal{}, err
 	}
 	if kind != "proposal" || state != "open" {
-		return "", nil, "", store.Rejected{Reason: id + " is not an open proposal"}
+		return proposal{}, store.Rejected{Reason: id + " is not an open proposal"}
 	}
-	return parseProposal(body)
+	return proposalBody(body)
 }
-func (s Spec) Accept(tx *store.Tx, id string) (string, error) {
-	why, tickets, patch, err := openProposal(tx, id)
+func reopenable(tx *store.Tx, id string) error {
+	var valid bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE id=? AND state='answered' AND kind IN('question','blocked','stalled'))", id).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return store.Rejected{Reason: id + " is not an answered decision"}
+	}
+	return nil
+}
+func (s Spec) Accept(tx *store.Tx, id string, actors ...Actor) (string, error) {
+	p, err := openProposal(tx, id)
 	if err != nil {
 		return "", err
+	}
+	actor := Actor{tx.Actor(), "human"}
+	if len(actors) > 0 {
+		actor = actors[0]
+	}
+	if ok, _ := Allowed(actor, "spec accept", PermissionArgs{Clarification: p.Clarify}); !ok {
+		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
+	}
+	for _, id := range p.Reopens {
+		if err := reopenable(tx, id); err != nil {
+			return "", err
+		}
 	}
 	version, text, err := currentSpec(tx)
 	if err != nil {
 		return "", err
 	}
-	text, err = applySpecPatch(tx.Context(), text, patch)
+	text, err = applySpecPatch(tx.Context(), text, p.Patch)
 	if err != nil {
 		return "", err
 	}
+	if err := s.invalidate(tx, version+1, p.Tickets); err != nil {
+		return "", err
+	}
+	for _, id := range p.Reopens {
+		var ticket string
+		if err := tx.QueryRow("SELECT COALESCE(ticket,'') FROM item WHERE id=?", id).Scan(&ticket); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec("UPDATE item SET state='open',seen_at=NULL,pushed_at=NULL WHERE id=?", id); err != nil {
+			return "", err
+		}
+		if ticket != "" {
+			t, err := ReadTicket(tx, ticket)
+			if err != nil {
+				return "", err
+			}
+			if t.Status == "assigned" || t.Status == "in_progress" || t.Status == "done" || t.Status == "blocked" {
+				if err := tx.CAS(ticket, t.Rev, "status='needs_user',updated_at=?", tx.At()); err != nil {
+					return "", err
+				}
+				if t.Owner != "" {
+					if err := tx.Outbox(t.Owner, ticket+" waiting on "+id+", stop that thread", "", ""); err != nil {
+						return "", err
+					}
+				}
+			}
+		}
+	}
+	if p.Clarify {
+		clarified, err := addItem(tx, "clarified", "", p.Why, false)
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec("UPDATE item SET spec_version=? WHERE id=?", version+1, clarified); err != nil {
+			return "", err
+		}
+		if _, err := event(tx, tx.Actor(), "clarification", "", 0, map[string]string{"item": clarified, "proposal": id}); err != nil {
+			return "", err
+		}
+	}
+
+	if _, err := tx.Exec("UPDATE item SET state='accepted',answered_by=?,answered_at=? WHERE id=?", tx.Actor(), tx.At(), id); err != nil {
+		return "", err
+	}
+	if err := tx.Taste(id, p.Why, "accepted", p.Why); err != nil {
+		return "", err
+	}
+	return "applied", s.save(tx, version+1, text, p.Tickets)
+}
+func (s Spec) invalidate(tx *store.Tx, version int, tickets []string) error {
 	for _, ticket := range tickets {
 		t, err := ReadTicket(tx, ticket)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if t.Status == "merged" || t.Status == "cancelled" {
 			continue
 		}
 		if status := map[string]string{"done": "assigned", "needs_user": "needs_user", "blocked": "blocked"}[t.Status]; status != "" {
 			if err := tx.CAS(ticket, t.Rev, "status=?, done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", status, tx.At()); err != nil {
-				return "", err
+				return err
 			}
 		}
 		if t.Owner != "" {
-			if err := tx.Outbox(t.Owner, fmt.Sprintf("spec v%d, reread", version+1), "", ticket); err != nil {
-				return "", err
+			if err := tx.Outbox(t.Owner, fmt.Sprintf("spec v%d, reread", version), "", ticket); err != nil {
+				return err
 			}
 		}
 	}
-	if _, err := tx.Exec("UPDATE item SET state='accepted',answered_by=?,answered_at=? WHERE id=?", tx.Actor(), tx.At(), id); err != nil {
-		return "", err
-	}
-	if err := tx.Taste(id, why, "accepted", why); err != nil {
-		return "", err
-	}
-	return "applied", s.save(tx, version+1, text, tickets)
+	return nil
 }
 func (s Spec) Reject(tx *store.Tx, id, reason string) (string, error) {
-	why, _, _, err := openProposal(tx, id)
-	if err != nil {
+	var kind, state string
+	if err := tx.QueryRow("SELECT kind,state FROM item WHERE id=?", id).Scan(&kind, &state); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = store.NotFound{What: id}
+		}
 		return "", err
+	}
+	var p proposal
+	var err error
+	var version int
+	var text string
+	if kind == "clarified" && state == "open" {
+		var body string
+		if err := tx.QueryRow("SELECT p.body FROM log l JOIN item p ON p.id=json_extract(l.detail,'$.proposal') WHERE l.kind='clarification' AND json_extract(l.detail,'$.item')=? ORDER BY l.id DESC LIMIT 1", id).Scan(&body); err != nil {
+			return "", err
+		}
+		p, err = proposalBody(body)
+		if err != nil {
+			return "", err
+		}
+		version, text, err = currentSpec(tx)
+		if err != nil {
+			return "", err
+		}
+		text, err = applySpecPatch(tx.Context(), text, p.Patch, true)
+		if err != nil {
+			var rejected store.Rejected
+			if errors.As(err, &rejected) {
+				return "", store.Rejected{Reason: "clarification cannot be reverted: propose a change"}
+			}
+			return "", err
+		}
+		if err := s.invalidate(tx, version+1, p.Tickets); err != nil {
+			return "", err
+		}
+	} else {
+		p, err = openProposal(tx, id)
+		if err != nil {
+			return "", err
+		}
 	}
 	if _, err := tx.Exec("UPDATE item SET state='rejected',answer=?,answered_by=?,answered_at=? WHERE id=?", reason, tx.Actor(), tx.At(), id); err != nil {
 		return "", err
 	}
-	return "applied", tx.Taste(id, why, "rejected", reason)
+	if err := tx.Taste(id, p.Why, "rejected", reason); err != nil {
+		return "", err
+	}
+	if kind == "clarified" {
+		return "applied", s.save(tx, version+1, text, p.Tickets)
+	}
+	return "applied", nil
 }
 func (s Spec) save(tx *store.Tx, version int, text string, affects []string) error {
 	basis, err := repoGit(tx.Context(), s.GitDir, "rev-parse", "HEAD")
@@ -214,7 +366,7 @@ func patchError(err error) error {
 	return err
 }
 
-func applySpecPatch(ctx context.Context, text, patch string) (string, error) {
+func applySpecPatch(ctx context.Context, text, patch string, reverse ...bool) (string, error) {
 	dir, err := os.MkdirTemp("", "jax-spec-*")
 	if err != nil {
 		return "", err
@@ -252,7 +404,14 @@ func applySpecPatch(ctx context.Context, text, patch string) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600); err != nil {
 		return "", err
 	}
-	if _, err := gitOutput(ctx, dir, strings.Join(lines, "\n"), env, "apply", "--whitespace=nowarn", "-"); err != nil {
+	args := []string{"apply", "--whitespace=nowarn"}
+	if len(reverse) > 0 && reverse[0] {
+		args = append(args, "-R")
+	}
+	if _, err := gitOutput(ctx, dir, strings.Join(lines, "\n"), env, append(args, "--check", "-")...); err != nil {
+		return "", patchError(err)
+	}
+	if _, err := gitOutput(ctx, dir, strings.Join(lines, "\n"), env, append(args, "-")...); err != nil {
 		return "", patchError(err)
 	}
 	result, err := os.ReadFile(filepath.Join(dir, "spec.md"))

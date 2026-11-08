@@ -80,6 +80,10 @@ func (f Factory) passMessages(ctx context.Context) error {
 func (f Factory) passDispatcher(ctx context.Context) error {
 	dispatcher := ""
 	for _, a := range f.Config.Agents {
+		a, err := appliedConfig(f.Store.DB, a)
+		if err != nil {
+			return err
+		}
 		if a.Role == "dispatcher" {
 			dispatcher = a.Name
 			break

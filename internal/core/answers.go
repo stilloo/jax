@@ -9,7 +9,7 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
-func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string) (string, error) {
+func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string, rules ...string) (string, error) {
 	var kind, state, ticket, body string
 	var answer sql.NullString
 	err := tx.QueryRow("SELECT kind,state,COALESCE(ticket,''),body,answer FROM item WHERE id=?", id).Scan(&kind, &state, &ticket, &body, &answer)
@@ -18,6 +18,19 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string)
 	}
 	if err != nil {
 		return "", err
+	}
+	if len(rules) > 0 && rules[0] != "" {
+		if kind != "question" || source != "" {
+			return "", store.Rejected{Reason: "rule applies to questions and cannot be combined with source"}
+		}
+		var active int
+		if err := tx.QueryRow("SELECT count(*) FROM taste WHERE rule=?", rules[0]).Scan(&active); err != nil {
+			return "", err
+		}
+		if active == 0 {
+			return "", store.Rejected{Reason: "taste rule is not active"}
+		}
+		source = "rule:" + rules[0]
 	}
 	if kind == "proposal" {
 		return "", store.Rejected{Reason: "use spec accept or spec reject"}

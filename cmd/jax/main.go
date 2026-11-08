@@ -25,13 +25,18 @@ type command struct {
 }
 
 var commands = []command{
+	{"peek", "<agent> [--lines n]", 1, 1, "", "lines", "", false},
+	{"send", "<agent> <text> [--expect 30m] [--reply-to M-k] [--ticket T]", 2, 2, "expect,reply-to,ticket", "", "", true},
+	{"inbox", "", 0, 0, "", "", "", true},
+	{"taste promote", "<line-id> T<n>", 2, 2, "", "", "", true}, {"taste strike", "T<n>", 1, 1, "", "", "", true},
+	{"req blocked", "<ticket> --claim n <why>", 2, 2, "", "claim", "", true},
 	{"up", "", 0, 0, "", "", "", true}, {"down", "", 0, 0, "", "", "", true},
 	{"stop", "<agent>", 1, 1, "", "", "", true}, {"start", "<agent>", 1, 1, "", "", "", true},
 	{"spec freeze", "<file>", 1, 1, "", "", "", true},
-	{"spec propose", "--patch F --tickets T-3,T-5 <why>", 1, 1, "patch,tickets", "", "", true},
+	{"spec propose", "--patch F --tickets T-3,T-5 <why>", 1, 1, "patch,tickets,reopens", "", "clarify", true},
 	{"spec accept", "<item>", 1, 1, "", "", "", true},
 	{"spec reject", "<item> <why>", 2, 2, "", "", "", true},
-	{"ticket add", "<file>", 1, 1, "", "", "", true},
+	{"ticket add", "<file> [--replaces T]", 1, 1, "replaces", "", "", true},
 	{"assign", "<ticket> <agent>", 2, 2, "", "", "", true},
 	{"req start", "<ticket> --claim n", 1, 1, "", "claim", "", true},
 	{"req done", "<ticket> --claim n --sha S --ref R", 1, 1, "sha,ref", "claim", "", true},
@@ -39,7 +44,7 @@ var commands = []command{
 	{"req reread", "<ticket> --claim n --version v", 1, 1, "", "claim,version", "", true},
 	{"pass", "", 0, 0, "", "", "", true},
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
-	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source", "", "", true},
+	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source,rule", "", "", true},
 	{"review", "<ticket> --claim n --spec-version v --head S --round r --file F", 1, 1, "head,file", "claim,spec-version,round", "", true},
 	{"runtime check", "<name>", 1, 1, "", "", "", false},
 	{"forge check", "<git|github> [--repo owner/name]", 1, 1, "repo", "", "", false},
@@ -94,7 +99,7 @@ func run(args []string, out, stderr io.Writer) int {
 			name += " "
 		}
 		name, args = name+args[0], args[1:]
-		if name != "spec" && name != "ticket" && name != "req" && name != "forge" && name != "runtime" {
+		if name != "spec" && name != "ticket" && name != "req" && name != "forge" && name != "runtime" && name != "taste" {
 			break
 		}
 	}
@@ -126,7 +131,11 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	}
 	for _, name := range strings.Split(c.ints, ",") {
 		if name != "" {
-			fs.Int(name, 0, name+" number")
+			value := 0
+			if c.name == "peek" && name == "lines" {
+				value = 40
+			}
+			fs.Int(name, value, name+" number")
 		}
 	}
 	for _, name := range strings.Split(c.bools, ",") {
@@ -170,7 +179,7 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
-		if name != "" && c.name != "answer" && c.name != "forge check" && !seen[name] {
+		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec propose" && name == "reopens") && !seen[name] {
 			fmt.Fprintf(stderr, "missing required flag: --%s\n", name)
 			fs.SetOutput(stderr)
 			fs.Usage()

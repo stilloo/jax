@@ -50,7 +50,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		}
 		return 0
 	}
-	s, err := store.Open(cwd)
+	openStore := store.Open
+	if name == "peek" {
+		openStore = store.OpenExisting
+	}
+	s, err := openStore(cwd)
 	if err != nil {
 		return fail(err)
 	}
@@ -85,6 +89,13 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			fmt.Fprintln(stderr, err)
 		}
 		return store.ExitCode(err)
+	}
+	if name == "peek" {
+		lines, _ := strconv.Atoi(flags.Lookup("lines").Value.String())
+		if err := factory.Peek(ctx, actor, flags.Arg(0), lines, out); err != nil {
+			return fail(err)
+		}
+		return 0
 	}
 	if name == "ready" {
 		code, err := factory.Ready(ctx, actor, flags.Arg(0), out, stderr)
@@ -123,10 +134,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		return fail(err)
 	}
 	defer unlock()
+	var inbox string
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
 		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false
-		if name != "answer" && name != "review" && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" {
+		if name != "answer" && name != "review" && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" && name != "spec accept" {
 			allowed, violation = core.Allowed(actor, name, core.PermissionArgs{})
 		}
 		if !allowed {
@@ -145,24 +157,39 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		}
 		spec := core.Spec{GitDir: s.RepoPath, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
 		switch name {
+		case "send":
+			return factory.Send(tx, actor, flags.Arg(0), flags.Arg(1), core.SendArgs{Expect: values["expect"], ReplyTo: values["reply-to"], Ticket: values["ticket"]})
+		case "inbox":
+			var err error
+			inbox, err = factory.Inbox(tx, actor)
+			return "applied", err
+		case "taste promote":
+			return factory.Taste(tx, actor, "promote", flags.Arg(0), flags.Arg(1))
+		case "taste strike":
+			return factory.Taste(tx, actor, "strike", "", flags.Arg(0))
 		case "up", "down", "stop", "start":
 			return factory.Control(tx, actor, name, flags.Arg(0))
 		case "spec freeze":
 			return spec.Freeze(tx, string(data))
 		case "spec propose":
-			return spec.Propose(tx, flags.Arg(0), strings.Split(values["tickets"], ","), string(data))
+			return spec.Propose(tx, flags.Arg(0), strings.Split(values["tickets"], ","), string(data), core.ProposalArgs{Clarify: values["clarify"] == "true", Reopens: func() []string {
+				if values["reopens"] == "" {
+					return nil
+				}
+				return strings.Split(values["reopens"], ",")
+			}()})
 		case "spec accept":
-			return spec.Accept(tx, flags.Arg(0))
+			return spec.Accept(tx, flags.Arg(0), actor)
 		case "spec reject":
 			return spec.Reject(tx, flags.Arg(0), flags.Arg(1))
 		case "ticket add":
-			return factory.AddTickets(tx, data)
+			return factory.AddTickets(tx, data, values["replaces"])
 		case "review":
 			version, _ := strconv.Atoi(values["spec-version"])
 			round, _ := strconv.Atoi(values["round"])
 			return factory.Review(tx, actor, flags.Arg(0), claim, version, round, values["head"], data)
 		case "answer":
-			return factory.Answer(tx, actor, flags.Arg(0), flags.Arg(1), values["why"], values["source"])
+			return factory.Answer(tx, actor, flags.Arg(0), flags.Arg(1), values["why"], values["source"], values["rule"])
 		case "assign":
 			return factory.Assign(tx, flags.Arg(0), flags.Arg(1), base)
 		default:
@@ -171,6 +198,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	})
 	if err != nil {
 		return fail(err)
+	}
+	if name == "inbox" && !result.Replayed && result.Code == 0 {
+		fmt.Fprint(out, inbox)
+		return 0
 	}
 	if result.Replayed {
 		fmt.Fprint(out, "already applied: ")

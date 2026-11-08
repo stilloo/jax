@@ -14,31 +14,23 @@ import (
 
 func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJSON bool, out io.Writer) error {
 	if name == "needs-you" {
-		n, err := f.NeedsYou(ctx)
-		if err != nil {
-			return err
-		}
-		if asJSON {
-			return json.NewEncoder(out).Encode(n)
-		}
-		for _, item := range n.Items {
-			urgent := ""
-			if item.Urgent {
-				urgent = " [urgent]"
-			}
-			fmt.Fprintf(out, "%s %s %s%s\n%s\n\n", item.ID, item.Kind, item.Ticket, urgent, item.Body)
-		}
-		if len(n.Ready) > 0 {
-			fmt.Fprintln(out, "Ready to merge:")
-		}
-		for _, pr := range n.Ready {
-			fmt.Fprintf(out, "%s %s %s\n", pr.Ticket, pr.Ref, pr.Head)
-		}
-		return nil
+		return f.digest(ctx, asJSON, out)
 	}
+
 	owner := ""
 	if name == "whoami" {
 		fmt.Fprintln(out, actor.Name)
+		mail, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM message WHERE recipient=? AND read_at IS NULL ORDER BY rowid", actor.Name)
+		if err := eachRow(mail, err, func() error {
+			var id string
+			if err := mail.Scan(&id); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "unread:", id)
+			return nil
+		}); err != nil {
+			return err
+		}
 		if actor.Role == "human" {
 			return f.brief(ctx, out)
 		}
@@ -57,9 +49,13 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 		return f.brief(ctx, out)
 	} else {
 		for _, a := range f.Config.Agents {
+			a, err := appliedConfig(f.Store.DB, a)
+			if err != nil {
+				return err
+			}
 			var family, desired, handle, state, stop string
 			var busy bool
-			err := f.Store.DB.QueryRowContext(ctx, `SELECT COALESCE(a.family,?),COALESCE(a.desired,'running'),COALESCE(a.handle,''),COALESCE(a.last_state,''),COALESCE(a.stop_for,''),EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status IN ('assigned','in_progress')) FROM (SELECT 1) LEFT JOIN agent AS a ON a.name=?`, a.Family, a.Name, a.Name).Scan(&family, &desired, &handle, &state, &stop, &busy)
+			err = f.Store.DB.QueryRowContext(ctx, `SELECT COALESCE(a.family,?),COALESCE(a.desired,'running'),COALESCE(a.handle,''),COALESCE(a.last_state,''),COALESCE(a.stop_for,''),EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status IN ('assigned','in_progress')) FROM (SELECT 1) LEFT JOIN agent AS a ON a.name=?`, a.Family, a.Name, a.Name).Scan(&family, &desired, &handle, &state, &stop, &busy)
 			if err != nil {
 				return err
 			}

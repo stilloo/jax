@@ -27,6 +27,15 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 	if op == "start" && t.Status == "in_progress" || op == "done" && t.Status == "done" && t.DoneRef.Valid && t.DoneRef.String == args.Ref && t.DoneSHA.Valid && t.DoneSHA.String == args.SHA || op == "reread" && t.SpecRead == args.Version {
 		return "no-op", nil
 	}
+	if op == "blocked" && t.Status == "blocked" {
+		var same int
+		if err := tx.QueryRow("SELECT count(*) FROM item WHERE ticket=? AND kind='blocked' AND state='open' AND body=?", id, args.Question).Scan(&same); err != nil {
+			return "", err
+		}
+		if same > 0 {
+			return "no-op", nil
+		}
+	}
 	if err := f.EnsureAgents(tx); err != nil {
 		return "", err
 	}
@@ -80,7 +89,7 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		if _, err := tx.Exec("UPDATE assignment SET pr=?,ref=?,head=? WHERE ticket=? AND claim=?", pr, args.Ref, args.SHA, id, args.Claim); err != nil {
 			return "", err
 		}
-	case "needs-user":
+	case "needs-user", "blocked":
 		if t.Status != "in_progress" && t.Status != "done" {
 			return "", store.Rejected{Reason: "ticket is not in progress or done"}
 		}
@@ -88,10 +97,15 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		for i, option := range args.Options {
 			body += fmt.Sprintf("\n%d. %s", i+1, option)
 		}
-		if _, err := addItem(tx, "question", id, body, args.Urgent); err != nil {
+		kind, status := "question", "needs_user"
+		if op == "blocked" {
+			kind, status = "blocked", "blocked"
+		}
+		if _, err := addItem(tx, kind, id, body, args.Urgent); err != nil {
 			return "", err
 		}
-		fields = "status='needs_user'"
+		fields = "status=?"
+		values = []any{status}
 	case "reread":
 		if t.Status == "merged" || t.Status == "cancelled" || args.Version != version {
 			return "", store.Rejected{Reason: "reread requires a live ticket and current version"}

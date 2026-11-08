@@ -65,5 +65,21 @@ func needsYou(ctx context.Context, q interface {
 		n.ReadyPRs = append(n.ReadyPRs, pr)
 		return err
 	})
+	if err != nil {
+		return n, err
+	}
+	rows, err = q.QueryContext(ctx, "SELECT id,at,actor,detail FROM log WHERE kind='org_change' AND id>COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key='last_digest_log_id'),0) ORDER BY id")
+	err = eachRow(rows, err, func() error {
+		var id int64
+		var at, actor, detail string
+		if err := rows.Scan(&id, &at, &actor, &detail); err != nil {
+			return err
+		}
+		row, err := json.Marshal(map[string]any{"id": id, "at": at, "agent": actor, "detail": json.RawMessage(detail)})
+		if err == nil {
+			n.OrgChanges = append(n.OrgChanges, row)
+		}
+		return err
+	})
 	return n, err
 }

@@ -74,6 +74,8 @@ func TestAllowedTable(t *testing.T) {
 		{"spec freeze", PermissionArgs{}, "10000", "00000"},
 		{"spec reject", PermissionArgs{}, "10000", "00000"},
 		{"spec accept", PermissionArgs{}, "10000", "00000"},
+		{"spec accept", PermissionArgs{Clarification: true}, "11000", "00000"},
+		{"answer", PermissionArgs{ItemKind: "question", Rule: "T1"}, "11000", "00000"},
 		{"spec propose", PermissionArgs{}, "11110", "00000"},
 		{"ticket add", PermissionArgs{}, "11000", "10000"},
 		{"assign", PermissionArgs{}, "11000", "10000"},
@@ -110,7 +112,7 @@ func TestAllowedTable(t *testing.T) {
 }
 
 func TestRequestPermissions(t *testing.T) {
-	for _, command := range []string{"req start", "req done", "req needs-user", "req reread"} {
+	for _, command := range []string{"req start", "req done", "req needs-user", "req reread", "req blocked"} {
 		t.Run(command, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, actor string

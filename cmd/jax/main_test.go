@@ -11,6 +11,12 @@ var commandCases = []struct {
 	args  []string
 	flags []string
 }{
+	{"peek", []string{"peek", "worker-1"}, []string{"lines"}},
+	{"send", []string{"send", "worker-1", "hi"}, []string{"expect", "reply-to", "ticket"}},
+	{"inbox", []string{"inbox"}, nil},
+	{"taste promote", []string{"taste", "promote", "1", "T1"}, nil},
+	{"taste strike", []string{"taste", "strike", "T1"}, nil},
+	{"req blocked", []string{"req", "blocked", "T-1", "--claim", "1", "why"}, []string{"claim"}},
 	{"spec freeze", []string{"spec", "freeze", "spec.md"}, nil},
 	{"spec propose", []string{"spec", "propose", "--patch", "change.diff", "--tickets", "T-3,T-5", "reason"}, []string{"patch", "tickets"}},
 	{"spec accept", []string{"spec", "accept", "N-1"}, nil},
@@ -66,7 +72,7 @@ func TestWrongUsage(t *testing.T) {
 		{"req", "reread", "T-1", "--claim", "1"},
 		{"review", "T-1", "--claim", "1"},
 		{"spec", "propose", "--clarify"}, {"ticket", "add", "--replaces", "T-1"},
-		{"answer", "N-1", "yes", "--rule", "T1"}, {"--rid"},
+		{"answer", "N-1", "yes", "--rule"}, {"--rid"},
 		{"req", "done", "T-1", "--claim", "1", "--ref", "12", "--sha"},
 		{"spec", "freeze", "spec.md", "--rid"},
 	}
