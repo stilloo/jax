@@ -99,7 +99,7 @@ func TestPassTrustBeforeSpawnAndFailureLog(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "jax-runtime-session"), []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if broken {

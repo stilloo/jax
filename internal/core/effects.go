@@ -43,12 +43,15 @@ func (f Factory) AfterCommit(ctx context.Context, req store.Request, effects []s
 			err = f.controlStop(ctx, effect)
 		case "timer-start":
 			err = f.startTimer(ctx)
-		case "trust-release":
-			err = f.releaseTrust(ctx)
 		case "outbox":
 			err = f.deliver(ctx, req, effect.OutboxID)
 		}
 		if err != nil {
+			warnings = append(warnings, err)
+		}
+	}
+	if req.Command == "down" {
+		if err := f.releaseTrust(ctx); err != nil {
 			warnings = append(warnings, err)
 		}
 	}

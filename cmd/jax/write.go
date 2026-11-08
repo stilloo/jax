@@ -118,6 +118,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		base, err = factory.PrepareAssign(ctx, flags.Arg(0))
 		base.Err = err
 	}
+	unlock, err := factory.LifecycleLock(ctx, name)
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
 		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false

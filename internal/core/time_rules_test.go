@@ -142,7 +142,7 @@ func TestProgressQuestionEscalationAndPushReset(t *testing.T) {
 	f := inProgressFixture(t)
 	ctx := context.Background()
 	// A recent hook keeps the worker alive while its branch makes no progress.
-	for _, minute := range []int{59, 60, 61, 119, 120, 121} {
+	for _, minute := range []int{59, 60, 61, 119, 120, 121, 122} {
 		setNow(t, minute)
 		if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at=? WHERE name='worker-1'", fmt.Sprintf("2026-11-05T%02d:%02d:00Z", minute/60, minute%60)); err != nil {
 			t.Fatal(err)
@@ -150,6 +150,15 @@ func TestProgressQuestionEscalationAndPushReset(t *testing.T) {
 		if err := f.passProgress(ctx); err != nil {
 			t.Fatal(err)
 		}
+		asked, over := "0", "0"
+		if minute > 60 {
+			asked = "1"
+		}
+		if minute > 121 {
+			over = "1"
+		}
+		wantState(t, f, asked, "SELECT count(*) FROM log WHERE kind='progress_asked'")
+		wantState(t, f, over, "SELECT count(*) FROM item WHERE body='T-1: no progress for 2 h'")
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE text='T-1: status? (no push for 1 h)' AND ticket='T-1'"); got != "1" {
 		t.Fatal(got)
@@ -157,7 +166,7 @@ func TestProgressQuestionEscalationAndPushReset(t *testing.T) {
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='T-1: no progress for 2 h'"); got != "1" {
 		t.Fatal(got)
 	}
-	if _, err := f.Store.DB.Exec("UPDATE assignment SET last_push_sha='new-head',last_push_at='2026-11-05T02:01:00Z' WHERE ticket='T-1'"); err != nil {
+	if _, err := f.Store.DB.Exec("UPDATE assignment SET last_push_sha='new-head',last_push_at='2026-11-05T02:02:00Z' WHERE ticket='T-1'"); err != nil {
 		t.Fatal(err)
 	}
 	setNow(t, 180)
@@ -170,8 +179,8 @@ func TestProgressQuestionEscalationAndPushReset(t *testing.T) {
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='progress_asked'"); got != "1" {
 		t.Fatal("push reset was ignored", got)
 	}
-	setNow(t, 181)
-	if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T03:01:00Z' WHERE name='worker-1'"); err != nil {
+	setNow(t, 183)
+	if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T03:03:00Z' WHERE name='worker-1'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.passProgress(ctx); err != nil {
@@ -185,8 +194,8 @@ func TestProgressRequiresNoOwnerRequestAndEligibleLiveWork(t *testing.T) {
 	for _, kind := range []string{"request", "stale", "stopped", "exited", "hung", "wake", "missing"} {
 		t.Run(kind, func(t *testing.T) {
 			f := inProgressFixture(t)
-			setNow(t, 60)
-			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T01:00:00Z' WHERE name='worker-1'"); err != nil {
+			setNow(t, 61)
+			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T01:01:00Z' WHERE name='worker-1'"); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "request" {
@@ -201,9 +210,9 @@ func TestProgressRequiresNoOwnerRequestAndEligibleLiveWork(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			setNow(t, 120)
+			setNow(t, 123)
 			if kind != "hung" {
-				if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T02:00:00Z' WHERE name='worker-1'"); err != nil {
+				if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T02:03:00Z' WHERE name='worker-1'"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -223,11 +232,11 @@ func TestProgressRequiresNoOwnerRequestAndEligibleLiveWork(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "wake":
-				f = withWindow(t, f, 120, 0)
+				f = withWindow(t, f, 123, 0)
 				f.window.Wake = true
 			case "hung":
 			default:
-				if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T02:00:00Z' WHERE name='worker-1'"); err != nil {
+				if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T02:03:00Z' WHERE name='worker-1'"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -249,7 +258,7 @@ func TestProgressUsesContinuingWakeFloorAndIndependentBudgetReason(t *testing.T)
 	f := inProgressFixture(t)
 	setNow(t, 240)
 	runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "last_wake_at", tx.At()) })
-	for _, minute := range []int{242, 299, 300} {
+	for _, minute := range []int{242, 299, 300, 301} {
 		setNow(t, minute)
 		if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at=? WHERE name='worker-1'", fmt.Sprintf("2026-11-05T%02d:%02d:00Z", minute/60, minute%60)); err != nil {
 			t.Fatal(err)
@@ -258,7 +267,7 @@ func TestProgressUsesContinuingWakeFloorAndIndependentBudgetReason(t *testing.T)
 			t.Fatal(err)
 		}
 		want := "0"
-		if minute == 300 {
+		if minute == 301 {
 			want = "1"
 		}
 		if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE text LIKE '%status?%'"); got != want {
@@ -268,14 +277,14 @@ func TestProgressUsesContinuingWakeFloorAndIndependentBudgetReason(t *testing.T)
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE text LIKE '%status?%'"); got != "1" {
 		t.Fatal("wake floor lost", got)
 	}
-	setNow(t, 360)
-	if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T06:00:00Z';UPDATE ticket SET active_s=20000 WHERE id='T-1'"); err != nil {
+	setNow(t, 362)
+	if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T06:02:00Z';UPDATE ticket SET active_s=20000 WHERE id='T-1'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.passProgress(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	f = withWindow(t, f, 360, 0)
+	f = withWindow(t, f, 362, 0)
 	if err := f.passBudgets(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -336,12 +345,12 @@ func TestProgressIgnoresUnrelatedOrRejectedRequests(t *testing.T) {
 	for _, kind := range []string{"actor", "ticket", "claim", "command", "result", "before"} {
 		t.Run(kind, func(t *testing.T) {
 			f := inProgressFixture(t)
-			setNow(t, 60)
-			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T01:00:00Z'"); err != nil {
+			setNow(t, 61)
+			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T01:01:00Z'"); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "before" {
-				if _, err := f.Store.DB.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T01:00:00Z','worker-1','req start','T-1',1,'request','no-op','')"); err != nil {
+				if _, err := f.Store.DB.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T01:01:00Z','worker-1','req start','T-1',1,'request','no-op','')"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -362,12 +371,12 @@ func TestProgressIgnoresUnrelatedOrRejectedRequests(t *testing.T) {
 				case "result":
 					result = "rejected:stale"
 				}
-				if _, err := f.Store.DB.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T01:00:00Z',?,?,?,?,'request',?,'')", actor, command, ticket, claim, result); err != nil {
+				if _, err := f.Store.DB.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('2026-11-05T01:01:00Z',?,?,?,?,'request',?,'')", actor, command, ticket, claim, result); err != nil {
 					t.Fatal(err)
 				}
 			}
-			setNow(t, 120)
-			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T02:00:00Z'"); err != nil {
+			setNow(t, 122)
+			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook_at='2026-11-05T02:02:00Z'"); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.passProgress(context.Background()); err != nil {

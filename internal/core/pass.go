@@ -17,19 +17,16 @@ import (
 )
 
 func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
-	file, err := os.OpenFile(filepath.Join(filepath.Dir(f.Store.Path), "pass.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := f.LifecycleLock(ctx, "pass")
 	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if err == syscall.EWOULDBLOCK {
 			fmt.Fprintln(out, "pass already running")
 			return nil
 		}
 		return err
 	}
-	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	defer unlock()
+
 	window, err := f.beginPass(ctx)
 	if err != nil {
 		return err
@@ -42,7 +39,7 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 		return err
 	}
 	f.passCrash("after-repairs")
-	if err := f.passAgents(ctx); err != nil {
+	if _, err := f.passAgents(ctx); err != nil {
 		return err
 	}
 	for _, step := range []func(context.Context) error{f.passPushes, f.passProgress, f.passStops, f.passMessages} {
@@ -282,90 +279,106 @@ func (f Factory) passRepairs(ctx context.Context) error {
 	f.AfterCommit(ctx, store.Request{Actor: "pass", Command: "pass repair"}, effects)
 	return nil
 }
-func (f Factory) passAgents(ctx context.Context) error {
-	req := store.Request{Actor: "pass", Command: "pass agents"}
-	if err := f.Store.Bookkeep(ctx, req, f.EnsureAgents); err != nil {
-		return err
+func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
+	if err = f.releaseTrust(ctx); err != nil {
+		if stopError(err) != nil {
+			return nil, err
+		}
+		warnings = append(warnings, err)
+	}
+	if err = f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass agents"}, f.EnsureAgents); err != nil {
+		return nil, err
 	}
 	agents := append([]AgentConfig(nil), f.Config.Agents...)
-	var timer int
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM agent WHERE name='timer'").Scan(&timer); err != nil {
-		return err
+	var timer bool
+	if err = f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent WHERE name='timer')").Scan(&timer); err != nil {
+		return nil, err
 	}
-	if timer > 0 {
+	if timer {
 		agents = append(agents, AgentConfig{Name: "timer"})
 	}
-	// Check hung sessions before spawning so a stopped replacement starts in this pass.
-	for _, a := range agents {
+	// Retire hung sessions before spawning so their replacement starts in this pass.
+	for _, config := range agents {
+		if err := f.repairOrphanStops(ctx, config.Name); err != nil {
+			if stopError(err) != nil {
+				return warnings, err
+			}
+			warnings = append(warnings, err)
+			continue
+		}
+		a, err := readAgent(f.Store.DB, config.Name)
+		if err != nil {
+			return warnings, err
+		}
 		ready, err := f.pollAgent(ctx, a)
-		if err != nil {
-			return err
+		if err == nil && !ready && a.Name == "timer" && a.Handle == "" && a.Desired == "running" {
+			warnings = append(warnings, fmt.Errorf("runtime spawn timer restart limited"))
 		}
-		if !ready {
-			continue
-		}
-		var gen int
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT spawn_gen FROM agent WHERE name=?", a.Name).Scan(&gen); err != nil {
-			return err
-		}
-
-		home := filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name)
-		if err := os.MkdirAll(home, 0700); err != nil {
-			if err := f.passFailure(ctx, "agent home "+a.Name, err); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := WriteHookConfigs(f.Store.Key, a.Name); err != nil {
-			if err := f.passFailure(ctx, "hook configs "+a.Name, err); err != nil {
-				return err
-			}
-			continue
-		}
-		spawn, err := f.spawnRequest(a, gen, home)
-		if a.Name == "timer" {
-			spawn, err = f.timerRequest(gen)
+		if err == nil && ready {
+			err = f.spawnAgent(ctx, config)
 		}
 		if err != nil {
-			if err := f.passFailure(ctx, "trust "+a.Name, err); err != nil {
-				return err
+			if stopError(err) != nil {
+				return warnings, err
 			}
-			continue
-		}
-		var spawned contract.SpawnResp
-		if err := backend.Call(ctx, f.Config.Runtime, "spawn", spawn, &spawned); err != nil {
-			if err := f.passFailure(ctx, "runtime spawn "+a.Name, err); err != nil {
-				return err
-			}
-			continue
-		}
-		f.passCrash("after-spawn")
-		if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
-			var boundary int64
-			if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM log WHERE kind='spawn' AND actor=?", a.Name).Scan(&boundary); err != nil {
-				return err
-			}
-			result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=?,last_state='unknown' WHERE name=? AND handle IS NULL AND spawn_gen=?", spawned.Handle, tx.At(), a.Family, a.Name, gen)
-			if err != nil {
-				return err
-			}
-			count, err := result.RowsAffected()
-			if err != nil || count == 0 {
-				return err
-			}
-			if _, err := tx.Exec("INSERT INTO log(at,actor,command,kind,result,detail) VALUES(?,?,'pass agents','spawn','applied',?)", tx.At(), a.Name, spawned.Handle); err != nil {
-				return err
-			}
-			if a.Name == "timer" {
-				return setKV(tx, "timer_handle", spawned.Handle)
-			}
-			return replayDoorbells(tx, a.Name, boundary)
-		}); err != nil {
-			return err
+			warnings = append(warnings, err)
 		}
 	}
-	return nil
+	return warnings, nil
 }
+func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
+	current, err := readAgent(f.Store.DB, a.Name)
+	if err != nil {
+		return err
+	}
+	home := filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name)
+	if err := os.MkdirAll(home, 0700); err != nil {
+		return f.agentFailure(ctx, "agent home "+a.Name, err)
+	}
+	if err := WriteHookConfigs(f.Store.Key, a.Name); err != nil {
+		return f.agentFailure(ctx, "hook configs "+a.Name, err)
+	}
+	spawn, err := f.spawnRequest(a, current.Gen, home)
+	if a.Name == "timer" {
+		spawn, err = f.timerRequest(current.Gen)
+	}
+	if err != nil {
+		return f.agentFailure(ctx, "trust "+a.Name, err)
+	}
+	var spawned contract.SpawnResp
+	if err := backend.Call(ctx, f.Config.Runtime, "spawn", spawn, &spawned); err != nil {
+		return f.agentFailure(ctx, "runtime spawn "+a.Name, err)
+	}
+	f.passCrash("after-spawn")
+	adopted := false
+	err = f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass agents"}, func(tx *store.Tx) error {
+		var boundary int64
+		if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM log WHERE kind='spawn' AND actor=?", a.Name).Scan(&boundary); err != nil {
+			return err
+		}
+		result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=?,last_state='unknown',last_hook=NULL,last_hook_at=NULL WHERE name=? AND handle IS NULL AND spawn_gen=? AND desired='running'", spawned.Handle, tx.At(), a.Family, a.Name, current.Gen)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil || count == 0 {
+			return err
+		}
+		adopted = true
+		if _, err := event(tx, a.Name, "spawn", "", 0, spawned.Handle); err != nil {
+			return err
+		}
+		if a.Name == "timer" {
+			return setKV(tx, "timer_handle", spawned.Handle)
+		}
+		return replayDoorbells(tx, a.Name, boundary)
+	})
+	if err == nil && !adopted {
+		_, err = f.stopSession(ctx, a.Name, spawned.Handle, "", "unadopted", 0)
+	}
+	return err
+}
+
 func (f Factory) passNudges(ctx context.Context) error {
 	for _, a := range f.Config.Agents {
 		req := store.Request{Actor: "pass", Command: "pass nudge"}
@@ -379,15 +392,14 @@ func (f Factory) passNudges(ctx context.Context) error {
 				return "no-op", nil
 			}
 			now, _ := time.Parse(time.RFC3339, tx.At())
-			if nudged.Valid {
-				at, err := time.Parse(time.RFC3339, nudged.String)
-				if err != nil {
-					return "", err
-				}
-				if at.Add(15 * time.Minute).After(now) {
-					return "no-op", nil
-				}
+			var wake string
+			if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key='last_wake_at'),'')").Scan(&wake); err != nil {
+				return "", err
 			}
+			if at := later(parsed(nudged.String), parsed(wake)); !at.IsZero() && now.Sub(at) < 15*time.Minute {
+				return "no-op", nil
+			}
+
 			var id, status string
 			var claim, version int
 			err := tx.QueryRow(`SELECT t.id,t.claim,t.status,(SELECT COALESCE(MAX(version),0) FROM spec)

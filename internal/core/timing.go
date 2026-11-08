@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -37,10 +36,7 @@ func (f Factory) times(ctx context.Context) (passWindow, error) {
 		return passWindow{}, err
 	}
 	var floor string
-	err = f.Store.DB.QueryRowContext(ctx, "SELECT value FROM kv WHERE key='last_wake_at'").Scan(&floor)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
+	err = f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT value FROM kv WHERE key='last_wake_at'),'')").Scan(&floor)
 	return passWindow{At: now, Floor: parsed(floor)}, err
 }
 func (f Factory) beginPass(ctx context.Context) (passWindow, error) {
@@ -53,26 +49,24 @@ func (f Factory) beginPass(ctx context.Context) (passWindow, error) {
 		return w, err
 	}
 	err = f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass wake"}, func(tx *store.Tx) error {
-		var previous string
-		err := tx.QueryRow("SELECT value FROM kv WHERE key='last_pass_at'").Scan(&previous)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		var previous, active string
+		if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key='last_pass_at'),''),COALESCE((SELECT value FROM kv WHERE key='last_active_at'),'')").Scan(&previous, &active); err != nil {
 			return err
 		}
-		gap := w.At.Sub(parsed(previous))
-		w.Wake = gap > 3*interval
+		w.Wake = previous != "" && w.At.Sub(parsed(previous)) > 3*interval
 		if w.Wake {
-			w.Floor = w.At
-			if err := setKV(tx, "last_wake_at", tx.At()); err != nil {
+			if err := setKV(tx, "last_wake_at", w.At.UTC().Format(time.RFC3339)); err != nil {
 				return err
 			}
 			return tx.Log("wake", "applied", previous)
 		}
-		if gap > 0 {
-			w.Elapsed = int64(min(gap, 3*interval) / time.Second)
+		if active == "" {
+			active = previous
 		}
+		if active != "" {
+			w.Elapsed = int64(min(max(time.Duration(0), w.At.Sub(later(parsed(active), w.Floor))), 3*interval) / time.Second)
+		}
+
 		return nil
 	})
 	return w, err
@@ -88,8 +82,7 @@ func notice(tx *store.Tx, kind, ticket string, claim int, reason, body string) e
 	if _, err := addItem(tx, kind, ticket, body, false); err != nil {
 		return err
 	}
-	detail, _ := json.Marshal(map[string]string{"reason": reason})
-	_, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES(?,'pass','pass',?,?,?,'applied',?)", tx.At(), ticket, claim, kind, string(detail))
+	_, err := event(tx, "pass", kind, ticket, claim, map[string]string{"reason": reason})
 	return err
 }
 
@@ -102,8 +95,7 @@ func (f Factory) passBudgets(ctx context.Context) error {
 	}
 	return f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass budgets"}, func(tx *store.Tx) error {
 		var accounted string
-		err := tx.QueryRow("SELECT value FROM kv WHERE key='last_active_at'").Scan(&accounted)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key='last_active_at'),'')").Scan(&accounted); err != nil {
 			return err
 		}
 		elapsed := w.Elapsed
@@ -140,7 +132,7 @@ func hungAt(now, floor time.Time, hook, hookAt, spawnAt string) bool {
 	if hook == "pre_tool" {
 		limit = 2 * time.Hour
 	}
-	return !at.IsZero() && now.Sub(later(at, floor)) >= limit
+	return !at.IsZero() && now.Sub(later(at, floor)) > limit
 }
 func (f Factory) passProgress(ctx context.Context) error {
 	w, err := f.times(ctx)
@@ -155,28 +147,27 @@ func (f Factory) passProgress(ctx context.Context) error {
 			if err := rows.Scan(&id, &claim, &owner, &head, &push, &hook, &hookAt, &spawn); err != nil {
 				return err
 			}
-			if hungAt(w.At, w.Floor, hook, hookAt, spawn) || w.At.Sub(later(parsed(push), w.Floor)) < time.Hour {
+			if hungAt(w.At, w.Floor, hook, hookAt, spawn) || w.At.Sub(later(parsed(push), w.Floor)) <= time.Hour {
 				return nil
 			}
 			var asked string
 			var marker int64
-			err := tx.QueryRow("SELECT at,id FROM log WHERE kind='progress_asked' AND ticket=? AND claim=? AND json_extract(detail,'$.head')=? ORDER BY id DESC LIMIT 1", id, claim, head).Scan(&asked, &marker)
+			err := tx.QueryRow("SELECT at,id FROM log WHERE kind='progress_asked' AND ticket=? AND claim=? AND json_extract(detail,'$.push_at')=? ORDER BY id DESC LIMIT 1", id, claim, push).Scan(&asked, &marker)
 			if errors.Is(err, sql.ErrNoRows) {
 				if err := tx.Outbox(owner, id+": status? (no push for 1 h)", "", id); err != nil {
 					return err
 				}
-				detail, _ := json.Marshal(map[string]string{"head": head})
-				_, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES(?,'pass','pass progress',?,?,'progress_asked','applied',?)", tx.At(), id, claim, string(detail))
+				_, err := event(tx, "pass", "progress_asked", id, claim, map[string]string{"head": head, "push_at": push})
 				return err
 			}
 			if err != nil {
 				return err
 			}
-			if w.At.Sub(later(parsed(asked), w.Floor)) < time.Hour {
+			if w.At.Sub(later(parsed(asked), w.Floor)) <= time.Hour {
 				return nil
 			}
 			var requests int
-			if err := tx.QueryRow("SELECT count(*) FROM log WHERE kind='request' AND actor=? AND ticket=? AND claim=? AND command LIKE 'req %' AND result NOT LIKE 'rejected:%' AND id>?", owner, id, claim, marker).Scan(&requests); err != nil {
+			if err := tx.QueryRow("SELECT count(*) FROM log WHERE kind='request' AND actor=? AND ticket=? AND claim=? AND command LIKE 'req %' AND result NOT LIKE 'rejected:%' AND id>? AND at<=?", owner, id, claim, marker, later(parsed(asked), w.Floor).Add(time.Hour).Format(time.RFC3339)).Scan(&requests); err != nil {
 				return err
 			}
 			if requests == 0 {

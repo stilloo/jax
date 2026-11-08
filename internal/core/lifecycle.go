@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,21 +49,10 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	if command == "stop" || command == "down" {
 		desired = "stopped"
 	}
-	if command == "up" {
-		for _, a := range append(append([]AgentConfig(nil), f.Config.Agents...), AgentConfig{Name: "timer"}) {
-			if _, err := tx.Exec("UPDATE agent SET desired=? WHERE name=?", desired, a.Name); err != nil {
-				return "", err
-			}
-		}
-	} else if command == "down" {
-		if _, err := tx.Exec("UPDATE agent SET desired='stopped'"); err != nil {
-			return "", err
-		}
-	} else {
-		if _, err := tx.Exec("UPDATE agent SET desired=? WHERE name=?", desired, name); err != nil {
-			return "", err
-		}
+	if _, err := tx.Exec("UPDATE agent SET desired=? WHERE ?='down' OR name=? OR (?='up' AND (name='timer' OR name IN(SELECT value FROM json_each(?))))", desired, command, name, command, agentNames(f.Config.Agents)); err != nil {
+		return "", err
 	}
+
 	if command == "stop" || command == "down" {
 		rows, err := tx.Query("SELECT name,handle FROM agent WHERE handle IS NOT NULL AND (?='down' OR name=?) ORDER BY rowid", command, name)
 		if err := eachRow(rows, err, func() error {
@@ -80,7 +70,9 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		tx.AddEffect(store.Effect{Kind: "timer-start"})
 	}
 	if command == "down" {
-		tx.AddEffect(store.Effect{Kind: "trust-release"})
+		if err := setKV(tx, "trust_release", f.Store.Key); err != nil {
+			return "", err
+		}
 	}
 	return "applied", nil
 }
@@ -97,29 +89,13 @@ func (f Factory) timerRequest(gen int) (contract.SpawnReq, error) {
 }
 func (f Factory) startTimer(ctx context.Context) error {
 	f.Config.Agents = nil
-	var boundary int64
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM log").Scan(&boundary); err != nil {
-		return err
+	warnings, err := f.passAgents(ctx)
+	if err == nil && len(warnings) > 0 {
+		err = warnings[0]
 	}
-	if err := f.passAgents(ctx); err != nil {
-		return err
-	}
-	var failure string
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE(MAX(detail||': '||result),'') FROM log WHERE kind='side_effect' AND id>?", boundary).Scan(&failure); err != nil {
-		return err
-	}
-	if failure != "" {
-		return fmt.Errorf("%s", failure)
-	}
-	var ready int
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM agent WHERE name='timer' AND (handle IS NOT NULL OR desired='stopped')").Scan(&ready); err != nil {
-		return err
-	}
-	if ready == 0 {
-		return fmt.Errorf("runtime spawn timer failed or restart limited")
-	}
-	return nil
+	return err
 }
+
 func (f Factory) controlStop(ctx context.Context, e store.Effect) error {
 	var current int
 	if err := f.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM agent WHERE name=? AND handle=? AND desired='stopped'", e.Agent, e.Handle).Scan(&current); err != nil {
@@ -128,21 +104,30 @@ func (f Factory) controlStop(ctx context.Context, e store.Effect) error {
 	if current == 0 {
 		return nil
 	}
-	return f.stopSession(ctx, e.Agent, e.Handle, "", "human", 0)
+	_, err := f.stopSession(ctx, e.Agent, e.Handle, "", "human", 0)
+	return err
 }
 func (f Factory) releaseTrust(ctx context.Context) error {
-	var running int
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM agent WHERE desired='running'").Scan(&running); err != nil {
+	var pending bool
+	if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kv WHERE key='trust_release' AND value=?) AND NOT EXISTS(SELECT 1 FROM agent WHERE desired='running')", f.Store.Key).Scan(&pending); err != nil {
 		return err
 	}
-	if running > 0 {
+	if !pending {
 		return nil
 	}
 	if err := trust.Release(f.Store.Key); err != nil {
-		if logErr := f.passFailure(ctx, "trust release", err); logErr != nil {
-			return logErr
-		}
-		return fmt.Errorf("trust release: %w", err)
+		return f.agentFailure(ctx, "trust release", err)
 	}
-	return nil
+	return f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "trust release"}, func(tx *store.Tx) error {
+		_, err := tx.Exec("DELETE FROM kv WHERE key='trust_release' AND value=? AND NOT EXISTS(SELECT 1 FROM agent WHERE desired='running')", f.Store.Key)
+		return err
+	})
+}
+func agentNames(agents []AgentConfig) string {
+	names := make([]string, 0, len(agents))
+	for _, a := range agents {
+		names = append(names, a.Name)
+	}
+	data, _ := json.Marshal(names)
+	return string(data)
 }

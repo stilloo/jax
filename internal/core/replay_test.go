@@ -56,7 +56,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 		t.Run(fmt.Sprint(rollback), func(t *testing.T) {
 			f := sessionRuntime(t, remoteFactory(t))
 			t.Setenv("JAX_TEST_SESSION_STATE", "exited")
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='spawn' AND actor='worker-1'"); got != "1" {
@@ -83,7 +83,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 				if _, err := f.Store.DB.Exec("CREATE TRIGGER fail_replay BEFORE INSERT ON outbox WHEN NEW.text='pending-second' AND NEW.delivered_at IS NULL BEGIN SELECT RAISE(ABORT,'replay failure');END"); err != nil {
 					t.Fatal(err)
 				}
-				err := f.passAgents(context.Background())
+				_, err := f.passAgents(context.Background())
 				var coded interface{ Code() int }
 				if !errors.As(err, &coded) || coded.Code() != 1811 {
 					t.Fatalf("expected SQLITE_CONSTRAINT_TRIGGER: %v", err)
@@ -98,7 +98,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if got := specValue(t, f.Store.DB, "SELECT handle FROM agent WHERE name='worker-1'"); !strings.HasSuffix(got, "-g1") {
@@ -108,7 +108,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 				t.Fatal(got)
 			}
 			t.Setenv("JAX_TEST_SESSION_STATE", "idle")
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"); got != "2" {
@@ -116,7 +116,7 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 			}
 			// A second death at the same timestamp must not replay the previous session.
 			t.Setenv("JAX_TEST_SESSION_STATE", "exited")
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"); got != "2" {
@@ -167,7 +167,7 @@ printf '{"handle":"late"}'
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- f.passAgents(ctx) }()
+			go func() { _, err := f.passAgents(ctx); done <- err }()
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				if _, err := os.Stat(started); err == nil {
@@ -209,7 +209,7 @@ func TestHookConfigFailureDefersSpawn(t *testing.T) {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.passAgents(context.Background()); err != nil {
+	if _, err := f.passAgents(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='side_effect'"); got != "1" {
@@ -224,7 +224,7 @@ func TestHookConfigFailureDefersSpawn(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.passAgents(context.Background()); err != nil {
+	if _, err := f.passAgents(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='spawn' AND actor='worker-1'"); got != "1" {
@@ -237,7 +237,7 @@ func TestReplayRequiresCurrentOwnership(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			f := sessionRuntime(t, remoteFactory(t))
 			t.Setenv("JAX_TEST_SESSION_STATE", "exited")
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-1',status='done'"); err != nil {
@@ -254,7 +254,7 @@ func TestReplayRequiresCurrentOwnership(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := f.passAgents(context.Background()); err != nil {
+			if _, err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			want := "0"

@@ -24,7 +24,7 @@ printf '%s %s\n' "$1" "$request" >> "$JAX_LIVE_CALLS"
 case "$1" in
 status) test "$JAX_LIVE_STATUS_FAIL" != 1 || exit 1; printf '{"state":"%s"}' "$JAX_LIVE_STATE";;
 stop) test "$JAX_LIVE_STOP_FAIL" != 1 || exit 1; printf '{}';;
-spawn) test "$JAX_LIVE_SPAWN_FAIL" != 1 || exit 1; name=$(printf '%s' "$request" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p'); printf '{"handle":"%s"}' "$name";;
+spawn) if [ -n "$JAX_SPAWN_STARTED" ];then : > "$JAX_SPAWN_STARTED";while [ ! -e "$JAX_SPAWN_RELEASE" ];do sleep .01;done;fi; test "$JAX_LIVE_SPAWN_FAIL" != 1 || exit 1; name=$(printf '%s' "$request" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p'); printf '{"handle":"%s"}' "$name";;
 *) printf '{}';;
 esac
 `
@@ -46,7 +46,7 @@ func calls(t *testing.T, op string) int {
 }
 func agentsPass(t *testing.T, f Factory) {
 	t.Helper()
-	if err := f.passAgents(context.Background()); err != nil {
+	if _, err := f.passAgents(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -66,7 +66,7 @@ func TestRestartLimitDecidesBeforeSpawnAndExpires(t *testing.T) {
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE kind='dead' AND body='worker-1 restarted 3 times in an hour'"); got != "1" {
 		t.Fatal(got)
 	}
-	setNow(t, 61)
+	setNow(t, 60)
 	agentsPass(t, f)
 	if calls(t, "spawn") != 4 {
 		t.Fatal("hour did not expire")
@@ -122,7 +122,7 @@ func TestHungThresholdsAndSilentRestart(t *testing.T) {
 		hook    string
 		minute  int
 		restart bool
-	}{{"stop", 14, false}, {"stop", 15, true}, {"pre_tool", 60, false}, {"pre_tool", 119, false}, {"pre_tool", 120, true}} {
+	}{{"stop", 14, false}, {"stop", 15, false}, {"stop", 16, true}, {"pre_tool", 60, false}, {"pre_tool", 119, false}, {"pre_tool", 120, false}, {"pre_tool", 121, true}} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
 			f := liveRuntime(t, inProgressFixture(t))
 			if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook=? WHERE name='worker-1'", tc.hook); err != nil {
@@ -140,12 +140,12 @@ func TestHungThresholdsAndSilentRestart(t *testing.T) {
 			if !tc.restart {
 				return
 			}
-			setNow(t, tc.minute+14)
+			setNow(t, tc.minute+15)
 			agentsPass(t, f)
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE kind='dead'"); got != "0" {
 				t.Fatal(got)
 			}
-			setNow(t, tc.minute+15)
+			setNow(t, tc.minute+16)
 			agentsPass(t, f)
 			agentsPass(t, f)
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='worker-1 silent after restart'"); got != "1" {
@@ -191,7 +191,7 @@ func TestHungSkipsWakeStaleStoppedAndUsesContinuingFloor(t *testing.T) {
 }
 func TestHungFailedStopRetainsSession(t *testing.T) {
 	f := liveRuntime(t, inProgressFixture(t))
-	setNow(t, 15)
+	setNow(t, 16)
 	t.Setenv("JAX_LIVE_STOP_FAIL", "1")
 	agentsPass(t, f)
 	if calls(t, "spawn") != 0 {
@@ -282,11 +282,11 @@ func TestFailedStopForClearsFlagButRetriesBeforeRespawn(t *testing.T) {
 
 func TestRestartDecisionAndHandleRetirementAreAtomic(t *testing.T) {
 	f := liveRuntime(t, inProgressFixture(t))
-	setNow(t, 15)
+	setNow(t, 16)
 	if _, err := f.Store.DB.Exec("CREATE TRIGGER fail_restart BEFORE INSERT ON log WHEN NEW.kind='restart' BEGIN SELECT RAISE(ABORT,'restart failure');END"); err != nil {
 		t.Fatal(err)
 	}
-	err := f.passAgents(context.Background())
+	_, err := f.passAgents(context.Background())
 	var coded interface{ Code() int }
 	if !errors.As(err, &coded) || coded.Code() != 1811 {
 		t.Fatalf("expected SQLITE_CONSTRAINT_TRIGGER: %v", err)
@@ -306,13 +306,13 @@ func TestRestartDecisionAndHandleRetirementAreAtomic(t *testing.T) {
 
 func TestFreshHookAfterHungRestartAllowsNewDetection(t *testing.T) {
 	f := liveRuntime(t, inProgressFixture(t))
-	setNow(t, 15)
+	setNow(t, 16)
 	agentsPass(t, f)
 	agentLog(t, f, "worker-1", "hook", "stop", "", "{}")
-	if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook='stop',last_hook_at='2026-11-05T00:15:00Z'"); err != nil {
+	if _, err := f.Store.DB.Exec("UPDATE agent SET last_hook='stop',last_hook_at='2026-11-05T00:16:00Z'"); err != nil {
 		t.Fatal(err)
 	}
-	setNow(t, 30)
+	setNow(t, 32)
 	agentsPass(t, f)
 	if calls(t, "spawn") != 2 {
 		t.Fatal("fresh hook ignored")

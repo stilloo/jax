@@ -10,6 +10,8 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
+const defaultPassEvery = "2m"
+
 type Config struct {
 	Forge        string            `toml:"forge"`
 	ForgeEnv     map[string]string `toml:"forge_env"`
@@ -60,7 +62,7 @@ func LoadConfig() (Config, error) {
 		return config, fmt.Errorf("invalid forge: %s", config.Forge)
 	}
 	if config.PassEvery == "" {
-		config.PassEvery = "2m"
+		config.PassEvery = defaultPassEvery
 	}
 	if _, err := config.interval(); err != nil {
 		return config, err
@@ -84,7 +86,7 @@ func LoadConfig() (Config, error) {
 func (c Config) interval() (time.Duration, error) {
 	value := c.PassEvery
 	if value == "" {
-		value = "2m"
+		value = defaultPassEvery
 	}
 	d, err := time.ParseDuration(value)
 	if err != nil || d < time.Second {
