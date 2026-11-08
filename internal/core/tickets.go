@@ -18,6 +18,7 @@ import (
 type Factory struct {
 	Store  *store.Store
 	Config Config
+	window *passWindow
 }
 type Ticket struct {
 	ID, Status, Owner            string

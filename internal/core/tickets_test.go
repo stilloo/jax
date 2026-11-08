@@ -253,9 +253,9 @@ func TestAssignNoOpAnyStatus(t *testing.T) {
 	}
 }
 
-func TestDoneOrExitedDoesNotMakeWorkerBusy(t *testing.T) {
+func TestDoneTicketDoesNotMakeWorkerBusy(t *testing.T) {
 	f := assignedFixture(t)
-	if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-2',status='done' WHERE id='T-2'; UPDATE agent SET last_state='exited' WHERE name='worker-2'"); err != nil {
+	if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-2',status='done' WHERE id='T-2'; UPDATE agent SET last_state='idle' WHERE name='worker-2'"); err != nil {
 		t.Fatal(err)
 	}
 	assignTicket(t, f, "T-1", "worker-2")

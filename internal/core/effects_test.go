@@ -335,7 +335,7 @@ func TestOutboxWaitsForLiveHandle(t *testing.T) {
 			}
 			t.Setenv("JAX_TEST_RUNTIME_FAIL", "1")
 			for i := 0; i < 2; i++ {
-				if err := f.Pass(context.Background(), "", &strings.Builder{}); err != nil {
+				if err := f.passRepairs(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND attempts=0"); got != "1" {
@@ -350,7 +350,7 @@ func TestOutboxWaitsForLiveHandle(t *testing.T) {
 			}
 			t.Setenv("JAX_TEST_RUNTIME_FAIL", "")
 			for i := 0; i < 2; i++ {
-				if err := f.Pass(context.Background(), "", &strings.Builder{}); err != nil {
+				if err := f.passRepairs(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 			}

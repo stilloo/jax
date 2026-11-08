@@ -66,7 +66,7 @@ run=[['jax','req','start','T-1','--claim','2']]
 	h.want("18", "SELECT done_pr FROM ticket WHERE id='T-1'")
 	h.pass()
 	h.want("1", "SELECT count(*) FROM agent WHERE name='worker-1' AND stop_for IS NULL")
-	h.want("1", "SELECT count(*) FROM log WHERE kind='stop' AND result='applied' AND actor='pass' AND detail='T-1/c1:lost'")
+	h.want("1", "SELECT count(*) FROM log WHERE kind='stop' AND result='applied' AND actor='worker-1' AND json_extract(detail,'$.for')='T-1/c1:lost' AND json_extract(detail,'$.stopped')=0")
 	h.want("1", "SELECT count(*) FROM log WHERE kind='request' AND actor='worker-1' AND command='req done' AND claim=1 AND result LIKE 'rejected:%'")
 
 	// Finish the other assignment so worker-1 can own a new claim of T-1.

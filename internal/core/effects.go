@@ -39,6 +39,12 @@ func (f Factory) AfterCommit(ctx context.Context, req store.Request, effects []s
 				}
 				err = errors.New(detail)
 			}
+		case "runtime-stop":
+			err = f.controlStop(ctx, effect)
+		case "timer-start":
+			err = f.startTimer(ctx)
+		case "trust-release":
+			err = f.releaseTrust(ctx)
 		case "outbox":
 			err = f.deliver(ctx, req, effect.OutboxID)
 		}

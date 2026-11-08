@@ -17,9 +17,10 @@ type Request struct {
 	RID, Detail            string
 }
 type Effect struct {
-	Kind, Ticket string
-	OutboxID     int64
-	Claim        int
+	Kind, Ticket  string
+	Agent, Handle string
+	OutboxID      int64
+	Claim         int
 }
 type Result struct {
 	Result   string

@@ -121,7 +121,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
 		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false
-		if name != "answer" && name != "review" && !isReq {
+		if name != "answer" && name != "review" && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" {
 			allowed, violation = core.Allowed(actor, name, core.PermissionArgs{})
 		}
 		if !allowed {
@@ -140,6 +140,8 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		}
 		spec := core.Spec{GitDir: s.RepoPath, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
 		switch name {
+		case "up", "down", "stop", "start":
+			return factory.Control(tx, actor, name, flags.Arg(0))
 		case "spec freeze":
 			return spec.Freeze(tx, string(data))
 		case "spec propose":

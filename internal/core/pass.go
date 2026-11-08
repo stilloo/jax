@@ -30,6 +30,11 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 		return err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	window, err := f.beginPass(ctx)
+	if err != nil {
+		return err
+	}
+	f.window = &window
 	if err := f.passMerges(ctx); err != nil {
 		return err
 	}
@@ -40,25 +45,31 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 	if err := f.passAgents(ctx); err != nil {
 		return err
 	}
-	if err := f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass"}, func(tx *store.Tx) error {
-		if _, err := tx.Exec("INSERT INTO log(at,actor,command,kind,result,detail) SELECT ?,'pass','pass','stop','applied',stop_for FROM agent WHERE stop_for IS NOT NULL ORDER BY name", tx.At()); err != nil {
+	for _, step := range []func(context.Context) error{f.passPushes, f.passProgress, f.passStops, f.passMessages} {
+		if err := step(ctx); err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE agent SET stop_for=NULL WHERE stop_for IS NOT NULL")
-		return err
-	}); err != nil {
-		return err
 	}
-	if err := f.passNudges(ctx); err != nil {
+	if !f.window.Wake {
+		if err := f.passNudges(ctx); err != nil {
+			return err
+		}
+	}
+	if err := f.passBudgets(ctx); err != nil {
 		return err
 	}
 	if err := f.passAssign(ctx); err != nil {
+		return err
+	}
+	if err := f.passDispatcher(ctx); err != nil {
 		return err
 	}
 	if err := f.Export(ctx); err != nil {
 		if err := f.passFailure(ctx, "export", err); err != nil {
 			return err
 		}
+	} else if err := f.passExportPush(ctx); err != nil {
+		return err
 	}
 	_, err = f.Store.Write(ctx, store.Request{Actor: "pass", Command: "pass", RID: rid}, func(tx *store.Tx) (string, error) {
 		_, err := tx.Exec("INSERT INTO kv(key,value) VALUES('last_pass_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", tx.At())
@@ -276,45 +287,28 @@ func (f Factory) passAgents(ctx context.Context) error {
 	if err := f.Store.Bookkeep(ctx, req, f.EnsureAgents); err != nil {
 		return err
 	}
-	for _, a := range f.Config.Agents {
-		var desired string
-		var handle sql.NullString
-		var gen int
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT desired,handle,spawn_gen FROM agent WHERE name=?", a.Name).Scan(&desired, &handle, &gen); err != nil {
+	agents := append([]AgentConfig(nil), f.Config.Agents...)
+	var timer int
+	if err := f.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM agent WHERE name='timer'").Scan(&timer); err != nil {
+		return err
+	}
+	if timer > 0 {
+		agents = append(agents, AgentConfig{Name: "timer"})
+	}
+	// Check hung sessions before spawning so a stopped replacement starts in this pass.
+	for _, a := range agents {
+		ready, err := f.pollAgent(ctx, a)
+		if err != nil {
 			return err
 		}
-		if desired != "running" {
+		if !ready {
 			continue
 		}
-		if handle.Valid && handle.String != "" {
-			var status contract.StatusResp
-			callErr := backend.Call(ctx, f.Config.Runtime, "status", contract.StatusReq{Handle: handle.String}, &status)
-			if callErr != nil {
-				status.State = contract.StateUnknown
-			}
-			if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
-				if _, err := tx.Exec("UPDATE agent SET last_state=?,last_state_at=? WHERE name=?", status.State, tx.At(), a.Name); err != nil {
-					return err
-				}
-				if status.State == contract.StateExited {
-					_, err := tx.Exec("UPDATE agent SET handle=NULL,spawn_gen=spawn_gen+1,restarts=restarts+1 WHERE name=?", a.Name)
-					return err
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-			if callErr != nil {
-				if err := f.passFailure(ctx, "runtime status "+a.Name, callErr); err != nil {
-					return err
-				}
-				continue
-			}
-			if status.State != contract.StateExited {
-				continue
-			}
-			gen++
+		var gen int
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT spawn_gen FROM agent WHERE name=?", a.Name).Scan(&gen); err != nil {
+			return err
 		}
+
 		home := filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name)
 		if err := os.MkdirAll(home, 0700); err != nil {
 			if err := f.passFailure(ctx, "agent home "+a.Name, err); err != nil {
@@ -329,6 +323,9 @@ func (f Factory) passAgents(ctx context.Context) error {
 			continue
 		}
 		spawn, err := f.spawnRequest(a, gen, home)
+		if a.Name == "timer" {
+			spawn, err = f.timerRequest(gen)
+		}
 		if err != nil {
 			if err := f.passFailure(ctx, "trust "+a.Name, err); err != nil {
 				return err
@@ -348,7 +345,7 @@ func (f Factory) passAgents(ctx context.Context) error {
 			if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM log WHERE kind='spawn' AND actor=?", a.Name).Scan(&boundary); err != nil {
 				return err
 			}
-			result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=? WHERE name=? AND handle IS NULL AND spawn_gen=?", spawned.Handle, tx.At(), a.Family, a.Name, gen)
+			result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=?,last_state='unknown' WHERE name=? AND handle IS NULL AND spawn_gen=?", spawned.Handle, tx.At(), a.Family, a.Name, gen)
 			if err != nil {
 				return err
 			}
@@ -358,6 +355,9 @@ func (f Factory) passAgents(ctx context.Context) error {
 			}
 			if _, err := tx.Exec("INSERT INTO log(at,actor,command,kind,result,detail) VALUES(?,?,'pass agents','spawn','applied',?)", tx.At(), a.Name, spawned.Handle); err != nil {
 				return err
+			}
+			if a.Name == "timer" {
+				return setKV(tx, "timer_handle", spawned.Handle)
 			}
 			return replayDoorbells(tx, a.Name, boundary)
 		}); err != nil {

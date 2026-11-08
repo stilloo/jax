@@ -29,7 +29,7 @@ func addItem(tx *store.Tx, kind, ticket, body string, urgent bool) (id string, e
 // Starting assigned work permits other queued assignments; assigning new work does not.
 const availableSQL = `COALESCE(agent.stop_for,'')='' AND NOT EXISTS(
     SELECT 1 FROM ticket WHERE owner=agent.name AND (status='in_progress' OR (? AND status='assigned')))
-    AND (NOT ? OR agent.desired='running')`
+    AND (NOT ? OR (agent.desired='running' AND COALESCE(agent.last_state,'')<>'exited'))`
 
 func available(q SpecReader, name string, assigning bool) (bool, error) {
 	var ok bool

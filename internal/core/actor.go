@@ -74,6 +74,7 @@ type permission struct {
 }
 
 var permissions = map[string]permission{
+	"up": {"human", true}, "down": {"human", true}, "stop": {"human", true}, "start": {"human", true},
 	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human", false},
 	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher", true}, "assign": {"human dispatcher pass", true},
 	"req start": {"agent", false}, "req done": {"agent", false}, "req needs-user": {"agent", false}, "req reread": {"agent", false},

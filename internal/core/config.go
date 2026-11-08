@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/stilloo/jax/internal/clock"
@@ -58,6 +59,12 @@ func LoadConfig() (Config, error) {
 	if config.Forge != "git" && config.Forge != "github" {
 		return config, fmt.Errorf("invalid forge: %s", config.Forge)
 	}
+	if config.PassEvery == "" {
+		config.PassEvery = "2m"
+	}
+	if _, err := config.interval(); err != nil {
+		return config, err
+	}
 	names := make(map[string]bool)
 	for _, agent := range config.Agents {
 		if agent.Name == "timer" || agent.Name == "pass" {
@@ -72,4 +79,16 @@ func LoadConfig() (Config, error) {
 		names[agent.Name] = true
 	}
 	return config, nil
+}
+
+func (c Config) interval() (time.Duration, error) {
+	value := c.PassEvery
+	if value == "" {
+		value = "2m"
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d < time.Second {
+		return 0, fmt.Errorf("pass_every must be at least one second: %s", value)
+	}
+	return d, nil
 }

@@ -25,6 +25,8 @@ type command struct {
 }
 
 var commands = []command{
+	{"up", "", 0, 0, "", "", "", true}, {"down", "", 0, 0, "", "", "", true},
+	{"stop", "<agent>", 1, 1, "", "", "", true}, {"start", "<agent>", 1, 1, "", "", "", true},
 	{"spec freeze", "<file>", 1, 1, "", "", "", true},
 	{"spec propose", "--patch F --tickets T-3,T-5 <why>", 1, 1, "patch,tickets", "", "", true},
 	{"spec accept", "<item>", 1, 1, "", "", "", true},

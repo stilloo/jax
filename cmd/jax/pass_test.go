@@ -254,13 +254,15 @@ func TestPassNudgeAndStop(t *testing.T) {
 	if got := cliValue(t, db, "SELECT count(*) FROM agent WHERE name='worker-1' AND stop_for IS NULL"); got != "1" {
 		t.Fatal("stop not cleared")
 	}
-	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='stop' AND detail='T-old/c1:lost'"); got != "1" {
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='stop' AND json_extract(detail,'$.for')='T-old/c1:lost' AND json_extract(detail,'$.stopped')=0"); got != "1" {
 		t.Fatalf("stop logs=%s", got)
 	}
 	f.run(t, "", 0, "pass")
 	count("2")
-	f.env = append(f.env, "JAX_TEST_NOW=2026-11-05T00:15:00Z")
-	f.run(t, "", 0, "pass")
+	for _, at := range []string{"00:05:00", "00:10:00", "00:15:00"} {
+		f.env = append(f.env, "JAX_TEST_NOW=2026-11-05T"+at+"Z")
+		f.run(t, "", 0, "pass")
+	}
 	count("3")
 }
 func TestPassLock(t *testing.T) {
@@ -467,8 +469,15 @@ printf '%s' "$request" | "$JAX_TEST_FAKE_REAL" "$@"
 	}
 	f.run(t, "", 0, "pass")
 	after, err := os.ReadFile(requests)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("stopped agent called: %s %v", after, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(after[len(before):])
+	if strings.Count(calls, "status ") != 1 || strings.Count(calls, "stop ") != 1 || strings.Contains(calls, "spawn ") {
+		t.Fatalf("stopped agent calls: %s", calls)
+	}
+	if got := cliValue(t, db, "SELECT COALESCE(handle,'NULL') FROM agent WHERE name='worker-1'"); got != "NULL" {
+		t.Fatal(got)
 	}
 }
 func TestPassExportFailure(t *testing.T) {

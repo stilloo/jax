@@ -27,6 +27,7 @@ type harness struct {
 	root, bin, repo, origin, home string
 	fake, github, key             string
 	forge                         string
+	expectedViolations            string
 	env                           map[string]string
 	now                           time.Time
 	db                            *sql.DB
@@ -116,7 +117,11 @@ cli=['scripted-worker']
 	}
 	h.db.SetMaxOpenConns(1)
 	t.Cleanup(func() {
-		h.want("0", "SELECT count(*) FROM log WHERE kind='violation'")
+		want := h.expectedViolations
+		if want == "" {
+			want = "0"
+		}
+		h.want(want, "SELECT count(*) FROM log WHERE kind='violation'")
 		h.want("0", "SELECT count(*) FROM log WHERE kind='side_effect'")
 		var state map[string]struct{ Failure string }
 		data, err := os.ReadFile(filepath.Join(h.fake, "state.json"))
