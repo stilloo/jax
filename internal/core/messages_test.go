@@ -19,6 +19,8 @@ func TestPeekRedactionPatterns(t *testing.T) {
 		{`"api_key": "sk-live-abc"`, `"api_key": [redacted]`},
 		{"'password' => 'hunter22'", "'password' => [redacted]"},
 		{"github_pat_11AAAAAAA0abcdefghijklmnop", "[redacted]"},
+		{"github_pat_" + strings.Repeat("A", 22) + "_" + strings.Repeat("b", 59), "[redacted]"},
+		{"ghp_" + strings.Repeat("a", 20) + "_visible", "[redacted]_visible"},
 		{"Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Basic [redacted]"},
 		{"https://user:s3cret@github.com/x", "https://user:[redacted]@github.com/x"},
 		{"token_bucket = 5", "token_bucket = 5"}, {"the secret is out", "the secret is out"},

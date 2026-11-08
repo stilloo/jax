@@ -16,7 +16,7 @@ import (
 )
 
 var secrets = []*regexp.Regexp{
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), regexp.MustCompile(`(?:github_pat_|gh[pousr]_)[A-Za-z0-9]{20,}`), regexp.MustCompile(`AKIA[0-9A-Z]{16}`), regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]+`), regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), regexp.MustCompile(`(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})`), regexp.MustCompile(`AKIA[0-9A-Z]{16}`), regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]+`), regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
 }
 var privateBegin = regexp.MustCompile(`-----BEGIN ([A-Z ]*PRIVATE KEY)-----`)
 var basicAuth = regexp.MustCompile(`(?i)(Authorization:\s*Basic\s+)[A-Za-z0-9+/=]+`)
