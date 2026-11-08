@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -27,15 +28,10 @@ func writeRoleFiles(dir string) error {
 		if err != nil {
 			return err
 		}
-		_, writeErr := file.Write(data)
-		closeErr := file.Close()
-		if writeErr != nil {
+		_, err = file.Write(data)
+		if err = errors.Join(err, file.Close()); err != nil {
 			_ = os.Remove(path)
-			return writeErr
-		}
-		if closeErr != nil {
-			_ = os.Remove(path)
-			return closeErr
+			return err
 		}
 	}
 	return nil

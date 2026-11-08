@@ -32,34 +32,16 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 		return err
 	}
 	f.window = &window
-	if err := f.passMerges(ctx); err != nil {
-		return err
+	agents := func(ctx context.Context) error { _, err := f.passAgents(ctx); return err }
+	steps := []func(context.Context) error{f.passMerges, f.passRepairs, agents, f.passPushes, f.passProgress, f.passStops, f.passMessages}
+	if !window.Wake {
+		steps = append(steps, f.passNudges)
 	}
-	if err := f.passRepairs(ctx); err != nil {
-		return err
-	}
-	f.passCrash("after-repairs")
-	if _, err := f.passAgents(ctx); err != nil {
-		return err
-	}
-	for _, step := range []func(context.Context) error{f.passPushes, f.passProgress, f.passStops, f.passMessages} {
+	steps = append(steps, f.passBudgets, f.passAssign, f.passDispatcher)
+	for _, step := range steps {
 		if err := step(ctx); err != nil {
 			return err
 		}
-	}
-	if !f.window.Wake {
-		if err := f.passNudges(ctx); err != nil {
-			return err
-		}
-	}
-	if err := f.passBudgets(ctx); err != nil {
-		return err
-	}
-	if err := f.passAssign(ctx); err != nil {
-		return err
-	}
-	if err := f.passDispatcher(ctx); err != nil {
-		return err
 	}
 	if err := f.Export(ctx); err != nil {
 		if err := f.passFailure(ctx, "export", err); err != nil {
@@ -277,6 +259,7 @@ func (f Factory) passRepairs(ctx context.Context) error {
 		return err
 	}
 	f.AfterCommit(ctx, store.Request{Actor: "pass", Command: "pass repair"}, effects)
+	f.passCrash("after-repairs")
 	return nil
 }
 func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
@@ -364,15 +347,13 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 		if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM log WHERE kind='spawn' AND actor=?", a.Name).Scan(&boundary); err != nil {
 			return "", err
 		}
-		result, err := tx.Exec("UPDATE agent SET handle=?,spawned_at=?,family=?,last_state='unknown',last_hook=NULL,last_hook_at=NULL WHERE name=? AND handle IS NULL AND spawn_gen=? AND desired='running'", spawned.Handle, tx.At(), a.Family, a.Name, current.Gen)
+		err := tx.QueryRow("UPDATE agent SET handle=?,spawned_at=?,family=?,last_state='unknown',last_hook=NULL,last_hook_at=NULL WHERE name=? AND handle IS NULL AND spawn_gen=? AND desired='running' RETURNING 1", spawned.Handle, tx.At(), a.Family, a.Name, current.Gen).Scan(&adopted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "no-op", nil
+		}
 		if err != nil {
 			return "", err
 		}
-		count, err := result.RowsAffected()
-		if err != nil || count == 0 {
-			return "no-op", err
-		}
-		adopted = true
 		if a.Name != "timer" {
 			if err := applySpawnConfig(tx, a); err != nil {
 				return "", err
@@ -413,9 +394,12 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 }
 
 func (f Factory) passNudges(ctx context.Context) error {
+	w, err := f.times(ctx)
+	if err != nil || w.Wake {
+		return err
+	}
 	for _, a := range f.Config.Agents {
-		req := store.Request{Actor: "pass", Command: "pass nudge"}
-		result, err := f.Store.Write(ctx, req, func(tx *store.Tx) (string, error) {
+		if err := f.passStep(ctx, "nudge", func(tx *store.Tx) (string, error) {
 			var state, hook sql.NullString
 			var nudged sql.NullString
 			if err := tx.QueryRow("SELECT last_state,last_hook,nudged_at FROM agent WHERE name=?", a.Name).Scan(&state, &hook, &nudged); err != nil {
@@ -425,20 +409,14 @@ func (f Factory) passNudges(ctx context.Context) error {
 				return "no-op", nil
 			}
 			now, _ := time.Parse(time.RFC3339, tx.At())
-			var wake string
-			if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key='last_wake_at'),'')").Scan(&wake); err != nil {
-				return "", err
-			}
-			if at := later(parsed(nudged.String), parsed(wake)); !at.IsZero() && now.Sub(at) < 15*time.Minute {
+			if at := later(parsed(nudged.String), w.Floor); !at.IsZero() && now.Sub(at) < 15*time.Minute {
 				return "no-op", nil
 			}
 
 			var id, status string
 			var claim, version int
 			err := tx.QueryRow(`SELECT t.id,t.claim,t.status,(SELECT COALESCE(MAX(version),0) FROM spec)
-                FROM ticket AS t WHERE t.owner=? AND (t.status='assigned' OR (t.status='in_progress' AND EXISTS(
-                    SELECT 1 FROM spec AS s WHERE s.version>t.spec_read AND EXISTS(
-                        SELECT 1 FROM json_each(s.affects) WHERE value IN (t.id,'*')))))
+                FROM ticket AS t WHERE t.owner=? AND (t.status='assigned' OR (t.status='in_progress' AND NOT `+freshSQL+`))
                 ORDER BY t.rowid LIMIT 1`, a.Name).Scan(&id, &claim, &status, &version)
 			if errors.Is(err, sql.ErrNoRows) {
 				return "no-op", nil
@@ -457,11 +435,9 @@ func (f Factory) passNudges(ctx context.Context) error {
 			}
 			_, err = tx.Exec("UPDATE agent SET nudged_at=? WHERE name=?", tx.At(), a.Name)
 			return "applied", err
-		})
-		if err != nil {
+		}); err != nil {
 			return err
 		}
-		f.AfterCommit(ctx, req, result.Effects)
 	}
 	return nil
 }

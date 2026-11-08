@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,10 +123,9 @@ func (f Factory) releaseTrust(ctx context.Context) error {
 	})
 }
 func agentNames(agents []AgentConfig) string {
-	names := make([]string, 0, len(agents))
+	var names []string
 	for _, a := range agents {
 		names = append(names, a.Name)
 	}
-	data, _ := json.Marshal(names)
-	return string(data)
+	return stringArray(names)
 }

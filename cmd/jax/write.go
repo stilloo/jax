@@ -172,12 +172,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		case "spec freeze":
 			return spec.Freeze(tx, string(data))
 		case "spec propose":
-			return spec.Propose(tx, flags.Arg(0), strings.Split(values["tickets"], ","), string(data), core.ProposalArgs{Clarify: values["clarify"] == "true", Reopens: func() []string {
-				if values["reopens"] == "" {
-					return nil
-				}
-				return strings.Split(values["reopens"], ",")
-			}()})
+			var reopens []string
+			if values["reopens"] != "" {
+				reopens = strings.Split(values["reopens"], ",")
+			}
+			return spec.Propose(tx, flags.Arg(0), strings.Split(values["tickets"], ","), string(data), core.ProposalArgs{Clarify: values["clarify"] == "true", Reopens: reopens})
 		case "spec accept":
 			return spec.Accept(tx, flags.Arg(0), actor)
 		case "spec reject":

@@ -79,57 +79,45 @@ func keys(pointer string) []string {
 	}
 	return parts
 }
-func alter(m map[string]any, parts []string, value any) (any, error) {
-	key := parts[0]
-	if len(parts) == 1 {
-		prior := m[key]
-		if value == nil {
-			delete(m, key)
-		} else {
-			m[key] = value
-		}
-		return prior, nil
-	}
-	child, exists := m[key]
-	nested, ok := child.(map[string]any)
-	if exists && !ok {
-		return nil, fmt.Errorf("trust config %s must be an object", key)
-	}
-	if !exists {
-		nested = map[string]any{}
-	}
-	prior, err := alter(nested, parts[1:], value)
-	if err == nil {
-		m[key] = nested
-	}
-	return prior, err
-}
-func createdParents(m map[string]any, pointer string, entries map[string]*entry) []string {
+
+// editJSON walks the two parents of a projects/<path>/<leaf> setting.
+func (d *document) editJSON(p string, value any, entries map[string]*entry, prune []string) (*entry, error) {
+	parts := keys(p)
+	prefixes := []string{"/projects", p[:strings.LastIndex(p, "/")]}
+	parents := []map[string]any{d.object}
 	var created []string
-	parts := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
-	prefix := ""
-	for _, encoded := range parts[:len(parts)-1] {
-		prefix += "/" + encoded
-		key := keys(prefix)
-		node := m
-		exists := true
-		for _, part := range key {
-			next, ok := node[part].(map[string]any)
-			if !ok {
-				exists = false
-				break
-			}
-			node = next
+	for i, key := range parts[:2] {
+		child, exists := parents[i][key]
+		nested, ok := child.(map[string]any)
+		if exists && !ok {
+			return nil, fmt.Errorf("trust config %s must be an object", key)
 		}
 		owned := !exists
 		for _, e := range entries {
-			owned = owned || slices.Contains(e.Created, prefix)
+			owned = owned || slices.Contains(e.Created, prefixes[i])
 		}
 		if owned {
-			created = append(created, prefix)
+			created = append(created, prefixes[i])
+		}
+		if !exists {
+			nested = map[string]any{}
+			parents[i][key] = nested
+		}
+		parents = append(parents, nested)
+	}
+	leaf := parents[2]
+	prior := leaf[parts[2]]
+	if value == nil {
+		delete(leaf, parts[2])
+	} else {
+		leaf[parts[2]] = value
+	}
+	for i := 1; i >= 0; i-- {
+		if slices.Contains(prune, prefixes[i]) && len(parents[i+1]) == 0 {
+			delete(parents[i], parts[i])
 		}
 	}
-	return created
+	return &entry{Prior: prior, Created: created}, nil
 }
 func (d *document) ensure(project string, e *entry, entries map[string]*entry) (*entry, error) {
 	if d.toml {
@@ -143,14 +131,12 @@ func (d *document) ensure(project string, e *entry, entries map[string]*entry) (
 		}
 		return e, nil
 	}
-	p := pointer(project, "hasTrustDialogAccepted")
-	created := createdParents(d.object, p, entries)
-	prior, err := alter(d.object, keys(p), true)
+	edit, err := d.editJSON(pointer(project, "hasTrustDialogAccepted"), true, entries, nil)
 	if err != nil {
 		return nil, err
 	}
 	if e == nil {
-		e = &entry{Prior: prior, Created: created}
+		e = edit
 	}
 	return e, nil
 }
@@ -160,26 +146,6 @@ func (d *document) restore(p string, e *entry) error {
 		d.data = data
 		return err
 	}
-	if _, err := alter(d.object, keys(p), e.Prior); err != nil {
-		return err
-	}
-	for i := len(e.Created) - 1; i >= 0; i-- {
-		parts := keys(e.Created[i])
-		m := d.object
-		for _, k := range parts[:len(parts)-1] {
-			next, ok := m[k].(map[string]any)
-			if !ok {
-				m = nil
-				break
-			}
-			m = next
-		}
-		if m != nil {
-			last := parts[len(parts)-1]
-			if node, ok := m[last].(map[string]any); ok && len(node) == 0 {
-				delete(m, last)
-			}
-		}
-	}
-	return nil
+	_, err := d.editJSON(p, e.Prior, nil, e.Created)
+	return err
 }

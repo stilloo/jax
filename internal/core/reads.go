@@ -23,9 +23,7 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 		if actor.Role == "human" {
 			return f.brief(ctx, out)
 		}
-		mail, err := unreadMessages(func(query string, args ...any) (*sql.Rows, error) {
-			return f.Store.DB.QueryContext(ctx, query, args...)
-		}, actor.Name)
+		mail, err := unreadMessages(f.Store.DB, actor.Name)
 		if err != nil {
 			return err
 		}

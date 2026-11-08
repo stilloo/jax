@@ -176,33 +176,25 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		args = args[n:]
 	}
 	fs.Parse(append([]string{"--"}, positional...))
+	usageError := func() int {
+		fs.SetOutput(stderr)
+		fs.Usage()
+		return ExitUsage
+	}
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
 		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec propose" && name == "reopens") && !seen[name] {
 			fmt.Fprintf(stderr, "missing required flag: --%s\n", name)
-			fs.SetOutput(stderr)
-			fs.Usage()
-			return ExitUsage
+			return usageError()
 		}
 	}
-	if fs.NArg() < c.min || fs.NArg() > c.max {
-		fs.SetOutput(stderr)
-		fs.Usage()
-		return ExitUsage
+	if fs.NArg() < c.min || fs.NArg() > c.max || c.name == "forge check" && fs.Arg(0) == "git" && seen["repo"] {
+		return usageError()
 	}
-	if c.name == "forge check" && fs.Arg(0) == "git" && seen["repo"] {
-		fs.SetOutput(stderr)
-		fs.Usage()
-		return ExitUsage
-	}
-	if c.name == "ready" {
-		if !core.ValidTicketID(fs.Arg(0)) {
-			fmt.Fprintln(stderr, "invalid ticket id:", fs.Arg(0))
-			fs.SetOutput(stderr)
-			fs.Usage()
-			return ExitUsage
-		}
+	if c.name == "ready" && !core.ValidTicketID(fs.Arg(0)) {
+		fmt.Fprintln(stderr, "invalid ticket id:", fs.Arg(0))
+		return usageError()
 	}
 	return executeCommand(c.name, fs, options, detail, out, stderr)
 }

@@ -2,6 +2,7 @@ package core
 
 import (
 	"database/sql"
+	"slices"
 
 	"github.com/stilloo/jax/internal/store"
 )
@@ -23,6 +24,21 @@ func WorkingIn(q workingReader, agent string) ([]string, error) {
  AND (t.status='in_progress' OR NOT EXISTS(SELECT 1 FROM latest) OR t.id=(SELECT ticket FROM latest)) ORDER BY t.rowid`, agent, agent, agent)
 	err = eachRow(rows, err, func() error { var id string; err := rows.Scan(&id); tickets = append(tickets, id); return err })
 	return tickets, err
+}
+
+// workingOn reports whether owner is still working in ticket id.
+func workingOn(q workingReader, owner, id string) (bool, error) {
+	if owner == "" {
+		return false, nil
+	}
+	working, err := WorkingIn(q, owner)
+	return slices.Contains(working, id), err
+}
+func stopFor(tx *store.Tx, agent, value, text string) error {
+	if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", value, agent); err != nil {
+		return err
+	}
+	return tx.Outbox(agent, text, "", "")
 }
 func replayDoorbells(tx *store.Tx, agent string, boundary int64) error {
 	rows, err := tx.Query(`SELECT o.text,COALESCE(o.needs_worktree,''),d.ticket FROM log AS d JOIN outbox AS o ON o.id=json_extract(d.detail,'$.outbox')

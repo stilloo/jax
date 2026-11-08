@@ -99,9 +99,8 @@ func blocks(ctx context.Context, id string) ([]block, error) {
 	}
 	return r.Blocks, err
 }
-func present(ctx context.Context, session, id string) (bool, error) {
-	bs, err := blocks(ctx, session)
-	return slices.ContainsFunc(bs, func(b block) bool { return b.ID == id }), err
+func hasBlock(bs []block, id string) bool {
+	return slices.ContainsFunc(bs, func(b block) bool { return b.ID == id })
 }
 
 type process struct {
@@ -245,11 +244,11 @@ func awaitPrompt(ctx context.Context, sid, id, cli string) error {
 }
 func status(ctx context.Context, s, b string) (contract.StatusResp, error) {
 	resp := contract.StatusResp{State: contract.StateUnsupported}
-	live, err := present(ctx, s, b)
+	bs, err := blocks(ctx, s)
 	if err != nil {
 		return resp, err
 	}
-	if !live {
+	if !hasBlock(bs, b) {
 		resp.State = contract.StateExited
 		return resp, nil
 	}
@@ -310,7 +309,7 @@ func stop(ctx context.Context, s, b string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(bs, func(item block) bool { return item.ID == b }) {
+	if !hasBlock(bs, b) {
 		return removeEmpty(ctx, s, bs)
 	}
 	p, err := inspect(ctx, s, b)
@@ -352,7 +351,7 @@ func stop(ctx context.Context, s, b string) error {
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(bs, func(item block) bool { return item.ID == b }) {
+		if !hasBlock(bs, b) {
 			return removeEmpty(ctx, s, bs)
 		}
 		if closeErr != nil {

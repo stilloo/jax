@@ -62,13 +62,9 @@ func (f Factory) replaceTicket(tx *store.Tx, id string, epoch int, tickets []tic
 		sort.Strings(extra)
 		return store.Rejected{Reason: fmt.Sprintf("replacement owns differ: missing %s; extra %s", strings.Join(missing, ","), strings.Join(extra, ","))}
 	}
-	stop := false
-	if t.Owner != "" {
-		working, err := WorkingIn(tx, t.Owner)
-		if err != nil {
-			return err
-		}
-		stop = t.Status == "in_progress" || slices.Contains(working, id)
+	stop, err := workingOn(tx, t.Owner, id)
+	if err != nil {
+		return err
 	}
 	if err := tx.CAS(id, t.Rev, "status='cancelled',owner=NULL,updated_at=?", tx.At()); err != nil {
 		return err
@@ -98,10 +94,7 @@ func (f Factory) replaceTicket(tx *store.Tx, id string, epoch int, tickets []tic
 		tickets[i].Deps = replaceDependencies(tickets[i].Deps, ids, id)
 	}
 	if stop {
-		if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", fmt.Sprintf("%s/c%d:lost", id, t.Claim), t.Owner); err != nil {
-			return err
-		}
-		return tx.Outbox(t.Owner, id+" replaced, stop", "", "")
+		return stopFor(tx, t.Owner, fmt.Sprintf("%s/c%d:lost", id, t.Claim), id+" replaced, stop")
 	}
 	return nil
 }

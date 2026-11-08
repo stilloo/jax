@@ -215,11 +215,9 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 		if err := f.EnsureAgents(tx); err != nil {
 			return "", err
 		}
-		working, err := WorkingIn(tx, t.Owner)
-		if err != nil {
+		if stopOwner, err = workingOn(tx, t.Owner, id); err != nil {
 			return "", err
 		}
-		stopOwner = slices.Contains(working, id)
 	}
 	for _, detail := range changes {
 		if err := tx.Log("review", "applied", detail); err != nil {
@@ -242,13 +240,14 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			return "", err
 		}
 		if t.Owner != "" {
-			if err := tx.Outbox(t.Owner, fmt.Sprintf("review of %s stalled; stop work on %s", id, id), "", ""); err != nil {
-				return "", err
-			}
+			text := fmt.Sprintf("review of %s stalled; stop work on %s", id, id)
 			if stopOwner {
-				if _, err := tx.Exec("UPDATE agent SET stop_for=? WHERE name=?", fmt.Sprintf("%s/c%d:stall", id, claim), t.Owner); err != nil {
-					return "", err
-				}
+				err = stopFor(tx, t.Owner, fmt.Sprintf("%s/c%d:stall", id, claim), text)
+			} else {
+				err = tx.Outbox(t.Owner, text, "", "")
+			}
+			if err != nil {
+				return "", err
 			}
 		}
 	}

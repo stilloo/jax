@@ -35,17 +35,15 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 	names := [6]string{"claim and ref current", "head current", "spec current", "review accepted", "cross-family", "checks"}
 	var pass [6]bool
 	reasons := [6]string{"no ticket", "no ticket", "no ticket", "no ticket", "no ticket", "no ticket"}
-	var t Ticket
 	head, ref := "", ""
-	err := f.Store.DB.QueryRowContext(ctx, "SELECT id FROM ticket WHERE id=? AND status='done' AND COALESCE(done_ref,CAST(done_pr AS TEXT))<>''", id).Scan(&id)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	t, err := ReadTicket(f.Store.DB, id)
+	if err != nil && store.ExitCode(err) != 4 {
 		return 0, err
 	}
-	if err == nil {
-		t, err = ReadTicket(f.Store.DB, id)
-		if err != nil {
-			return 0, err
-		}
+	if err != nil || t.Status != "done" || t.DoneRef.String == "" {
+		t = Ticket{}
+	}
+	if t.ID != "" {
 		ref = t.DoneRef.String
 		pass[0], reasons[0] = true, "current claim and ref"
 		var base string

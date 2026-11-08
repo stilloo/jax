@@ -103,11 +103,8 @@ func (tx *Tx) QueryRow(query string, args ...any) *sql.Row {
 	return tx.conn.QueryRowContext(tx.ctx, query, args...)
 }
 func (tx *Tx) Outbox(agent, text, worktree, ticket string) error {
-	result, err := tx.Exec("INSERT INTO outbox(agent,text,needs_worktree,created_at,ticket) VALUES(?,?,NULLIF(?,''),?,NULLIF(?,''))", agent, text, worktree, tx.at, ticket)
-	if err != nil {
-		return err
-	}
-	id, err := result.LastInsertId()
+	var id int64
+	err := tx.QueryRow("INSERT INTO outbox(agent,text,needs_worktree,created_at,ticket) VALUES(?,?,NULLIF(?,''),?,NULLIF(?,'')) RETURNING id", agent, text, worktree, tx.at, ticket).Scan(&id)
 	if err == nil {
 		tx.AddEffect(Effect{Kind: "outbox", OutboxID: id})
 	}
@@ -127,12 +124,8 @@ func (tx *Tx) Violation(detail string) error { return tx.Log("violation", "appli
 // CAS updates a ticket and its revision; assignments is trusted SQL with bound values.
 func (tx *Tx) CAS(ticket string, rev int, assignments string, args ...any) error {
 	args = append(args, ticket, rev)
-	result, err := tx.Exec("UPDATE ticket SET "+assignments+", rev=rev+1 WHERE id=? AND rev=?", args...)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
+	err := tx.QueryRow("UPDATE ticket SET "+assignments+", rev=rev+1 WHERE id=? AND rev=? RETURNING rev", args...).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Retry{}
 	}
 	return err

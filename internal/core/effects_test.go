@@ -394,3 +394,8 @@ func TestDeliveryMarkerFailurePreventsRuntime(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error {
+	_, err := f.deliverThrough(ctx, req, id)
+	return err
+}

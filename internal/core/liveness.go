@@ -24,11 +24,9 @@ func event(tx *store.Tx, actor, kind, ticket string, claim int, detail any) (int
 	if raw, ok := detail.(string); ok {
 		text = raw
 	}
-	r, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES(?,?,'pass',NULLIF(?,''),NULLIF(?,0),?,'applied',?)", tx.At(), actor, ticket, claim, kind, text)
-	if err != nil {
-		return 0, err
-	}
-	return r.LastInsertId()
+	var id int64
+	err = tx.QueryRow("INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES(?,?,'pass',NULLIF(?,''),NULLIF(?,0),?,'applied',?) RETURNING id", tx.At(), actor, ticket, claim, kind, text).Scan(&id)
+	return id, err
 }
 
 type agentRow struct {
@@ -161,15 +159,6 @@ func (f Factory) agentFailure(ctx context.Context, detail string, cause error) e
 	return stopFailure{fmt.Errorf("%s: %w", detail, cause)}
 }
 
-func (f Factory) pendingStop(ctx context.Context, name, handle string) (int64, string, error) {
-	var marker int64
-	var reason string
-	err := f.Store.DB.QueryRowContext(ctx, "SELECT id,json_extract(detail,'$.reason') FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1 AND json_extract(detail,'$.handle')=? ORDER BY id DESC LIMIT 1", name, handle).Scan(&marker, &reason)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
-	return marker, reason, err
-}
 func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 	w, err := f.times(ctx)
 	if err != nil || w.Wake {
@@ -286,8 +275,9 @@ func (f Factory) pollAgent(ctx context.Context, a agentRow) (ready bool, err err
 			return false, callErr
 		}
 	}
-	pending, reason, err := f.pendingStop(ctx, a.Name, a.Handle)
-	if err != nil {
+	var pending int64
+	var reason string
+	if err := f.Store.DB.QueryRowContext(ctx, "SELECT id,json_extract(detail,'$.reason') FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1 AND json_extract(detail,'$.handle')=? ORDER BY id DESC LIMIT 1", a.Name, a.Handle).Scan(&pending, &reason); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 	if status.State == contract.StateExited {

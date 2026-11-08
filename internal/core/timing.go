@@ -102,7 +102,7 @@ func (f Factory) passBudgets(ctx context.Context) error {
 		if accounted != "" {
 			elapsed = min(elapsed, max(int64(0), int64(w.At.Sub(parsed(accounted))/time.Second)))
 		}
-		rows, err := tx.Query("SELECT t.id,t.claim,t.size,t.active_s FROM ticket t WHERE t.status='in_progress' AND " + freshSQL)
+		rows, err := tx.Query("UPDATE ticket AS t SET active_s=active_s+? WHERE t.status='in_progress' AND "+freshSQL+" RETURNING id,claim,size,active_s", elapsed)
 		err = eachRow(rows, err, func() error {
 			var id, size string
 			var claim int
@@ -110,11 +110,8 @@ func (f Factory) passBudgets(ctx context.Context) error {
 			if err := rows.Scan(&id, &claim, &size, &active); err != nil {
 				return err
 			}
-			if _, err := tx.Exec("UPDATE ticket SET active_s=active_s+? WHERE id=?", elapsed, id); err != nil {
-				return err
-			}
 			limit := map[string]int64{"s": 7200, "m": 14400, "l": 28800}[size]
-			if active+elapsed > limit {
+			if active > limit {
 				return notice(tx, "over_time", id, claim, "budget", fmt.Sprintf("%s: over its %s budget", id, size))
 			}
 			return nil

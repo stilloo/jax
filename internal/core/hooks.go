@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,22 +33,15 @@ func WriteHookConfigs(key, agent string) error {
 		}
 		hooks[event] = []any{group}
 	}
-	claude := map[string]any{"hooks": hooks, "skipDangerousModePermissionPrompt": true}
-	data, err := json.MarshalIndent(claude, "", "  ")
+	claude, err := json.MarshalIndent(map[string]any{"hooks": hooks, "skipDangerousModePermissionPrompt": true}, "", "  ")
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	for _, path := range []string{filepath.Join(home, "stores", key, "hooks", "claude.json"), filepath.Join(home, "homes", key, agent, ".codex", "hooks.json")} {
-		if filepath.Base(path) == "hooks.json" {
-			data, _ = json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
-			data = append(data, '\n')
-		}
-		if err := writeIfChanged(path, data); err != nil {
-			return err
-		}
+	if err := writeIfChanged(filepath.Join(home, "stores", key, "hooks", "claude.json"), append(claude, '\n')); err != nil {
+		return err
 	}
-	return nil
+	codex, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	return writeIfChanged(filepath.Join(home, "homes", key, agent, ".codex", "hooks.json"), append(codex, '\n'))
 }
 func writeIfChanged(path string, data []byte) error {
 	old, err := os.ReadFile(path)
@@ -64,11 +59,7 @@ func writeIfChanged(path string, data []byte) error {
 func Hook(ctx context.Context, cwd, env, event string, in io.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	valid := false
-	for _, op := range hookEvents {
-		valid = valid || event == op
-	}
-	if !valid {
+	if !slices.Contains(slices.Collect(maps.Values(hookEvents)), event) {
 		return fmt.Errorf("unknown hook event: %s", event)
 	}
 	var payload map[string]json.RawMessage

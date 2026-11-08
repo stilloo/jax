@@ -85,11 +85,6 @@ func (f Factory) createWorktree(ctx context.Context, effect store.Effect) error 
 	_, err := repoGit(ctx, f.Store.RepoPath, "worktree", "add", "-q", "-B", fmt.Sprintf("jax/%s-c%d", effect.Ticket, effect.Claim), path, base)
 	return err
 }
-func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error {
-	_, err := f.deliverThrough(ctx, req, id)
-	return err
-}
-
 func (f Factory) deliverThrough(ctx context.Context, req store.Request, id int64) (bool, error) {
 	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE agent=(SELECT agent FROM outbox WHERE id=?) AND id<=? AND delivered_at IS NULL AND attempts<5 ORDER BY id", id, id)
 	var pending []int64
@@ -147,12 +142,7 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 	}
 	var marker int64
 	if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
-		result, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivering','applied',?)", tx.At(), agent, ticket, fmt.Sprintf(`{"outbox":%d}`, id))
-		if err != nil {
-			return err
-		}
-		marker, err = result.LastInsertId()
-		return err
+		return tx.QueryRow("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivering','applied',?) RETURNING id", tx.At(), agent, ticket, fmt.Sprintf(`{"outbox":%d}`, id)).Scan(&marker)
 	}); err != nil {
 		return false, fmt.Errorf("outbox %d marker: %w", id, err)
 	}
