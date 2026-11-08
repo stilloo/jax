@@ -32,9 +32,10 @@ func Home() (string, error) {
 	home, err := os.UserHomeDir()
 	return filepath.Join(home, ".jax"), err
 }
-func dsn(path string) string {
+func dsn(path string) string { return dsnBusy(path, 5000) }
+func dsnBusy(path string, busy int) string {
 	u := url.URL{Scheme: "file", Path: path}
-	return u.String() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	return u.String() + "?_pragma=busy_timeout(" + strconv.Itoa(busy) + ")&_pragma=journal_mode(WAL)"
 }
 
 // RelativeWithin returns a relative path inside root, including ".", or "" outside it.
@@ -73,7 +74,7 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	for _, kind := range []string{"homes", "worktrees"} {
 		if rel := RelativeWithin(filepath.Join(home, kind), cwd); rel != "" && rel != "." {
 			key := strings.Split(rel, string(filepath.Separator))[0]
-			return openExisting(ctx, home, key, "", migrations)
+			return openExisting(ctx, home, key, "", migrations, 5000)
 		}
 	}
 	output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
@@ -92,7 +93,7 @@ func open(repoDir string, migrations fs.FS) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openExisting(ctx, home, key, common, migrations)
+	return openExisting(ctx, home, key, common, migrations, 5000)
 }
 func repoKey(common string) string {
 	base := common
@@ -102,9 +103,39 @@ func repoKey(common string) string {
 	hash := sha256.Sum256([]byte(common))
 	return fmt.Sprintf("%s-%x", filepath.Base(base), hash[:4])
 }
-func openExisting(ctx context.Context, home, key, common string, migrations fs.FS) (*Store, error) {
+
+// OpenHook opens only an existing managed store with a short SQLite wait.
+func OpenHook(ctx context.Context, dir string) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := migrationNames(Migrations); err != nil {
+		return nil, err
+	}
+	home, err := Home()
+	if err != nil {
+		return nil, err
+	}
+	cwd, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, err
+	}
+	for _, kind := range []string{"homes", "worktrees"} {
+		rel := RelativeWithin(filepath.Join(home, kind), cwd)
+		parts := strings.Split(rel, string(filepath.Separator))
+		if rel != "" && rel != "." && len(parts) >= 2 {
+			return openExisting(ctx, home, parts[0], "", Migrations, 500)
+		}
+	}
+	return nil, fmt.Errorf("hook cwd is outside managed homes/worktrees: %s", dir)
+}
+func openExisting(ctx context.Context, home, key, common string, migrations fs.FS, busy int) (*Store, error) {
 	path := filepath.Join(home, "stores", key, "jax.db")
-	db, err := sql.Open("sqlite", dsn(path)+"&mode=rw")
+	db, err := sql.Open("sqlite", dsnBusy(path, busy)+"&mode=rw")
 	if err != nil {
 		return nil, err
 	}

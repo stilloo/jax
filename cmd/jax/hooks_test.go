@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stilloo/jax/internal/core"
@@ -236,5 +238,71 @@ func TestConfiguredHookRunsBuiltBinary(t *testing.T) {
 	}
 	if got := cliValue(t, f.database(t), "SELECT count(*) FROM log WHERE kind='hook' AND result='prompt' AND actor='worker-1'"); got != "1" {
 		t.Fatal(got)
+	}
+}
+
+func TestHookContentionReturnsPromptly(t *testing.T) {
+	f, key := liveCLIFixture(t)
+	f.run(t, "", 0, "assign", "T-1", "worker-1")
+	db := f.database(t)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	started := time.Now()
+	out, stderr := hookCLI(t, f, filepath.Join(f.home, "homes", key, "worker-1"), "worker-1", "prompt", `{"cwd":"home"}`)
+	if out != "" || stderr == "" {
+		t.Fatalf("contention diagnostic: %q %q", out, stderr)
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("hook blocked CLI for %v", elapsed)
+	}
+}
+func TestHookDeadlineInterruptsSQL(t *testing.T) {
+	f, key := liveCLIFixture(t)
+	f.run(t, "", 0, "assign", "T-1", "worker-1")
+	db := f.database(t)
+	if _, err := db.Exec(`CREATE TRIGGER slow_hook BEFORE INSERT ON log WHEN NEW.kind='hook' BEGIN
+ SELECT sum(n) FROM (WITH RECURSIVE count(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM count WHERE n<100000000) SELECT n FROM count); END`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.binary, "__hook", "prompt")
+	cmd.Dir = filepath.Join(f.home, "homes", key, "worker-1")
+	cmd.Env = append(f.env, "JAX_AGENT=worker-1")
+	cmd.Stdin = strings.NewReader(`{"cwd":"home"}`)
+	started := time.Now()
+	raw, err := cmd.CombinedOutput()
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("deadline must diagnose and exit zero: %v %s", err, raw)
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("hook deadline exceeded: %v", elapsed)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='hook'"); got != "0" {
+		t.Fatal("timed-out hook committed")
+	}
+}
+
+func TestHookUsesShortBusyTimeout(t *testing.T) {
+	f, key := liveCLIFixture(t)
+	db := f.database(t)
+	if _, err := db.Exec(`CREATE TRIGGER hook_timeout BEFORE INSERT ON log
+ WHEN NEW.kind='hook' AND (SELECT * FROM pragma_busy_timeout)<>500
+ BEGIN SELECT RAISE(ABORT,'unexpected hook busy timeout');END`); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr := hookCLI(t, f, filepath.Join(f.home, "homes", key, "worker-1"), "worker-1", "prompt", `{"cwd":"home"}`)
+	if out != "" || stderr != "" {
+		t.Fatalf("hook: %q %q", out, stderr)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='hook'"); got != "1" {
+		t.Fatal("hook did not use short-timeout connection: " + got)
 	}
 }

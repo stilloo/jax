@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -155,6 +156,9 @@ func TestOutboxSkipsAndGivesUp(t *testing.T) {
 	if _, err := os.Stat(calls); !os.IsNotExist(err) {
 		t.Fatal("skipped doorbell was called")
 	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='delivering'"); got != "0" {
+		t.Fatal("skip created marker: " + got)
+	}
 	if _, err := f.Store.DB.Exec("UPDATE outbox SET needs_worktree=NULL"); err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +179,15 @@ func TestOutboxSkipsAndGivesUp(t *testing.T) {
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='side_effect' AND result='failed:gave up'"); got != "1" {
 		t.Fatalf("give-up logs=%s", got)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='delivering'"); got != "5" {
+		t.Fatal("failed attempt markers: " + got)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='delivered'"); got != "0" {
+		t.Fatal("failed attempt marked delivered: " + got)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%'"); got != "5" {
+		t.Fatal("failed attempt logs: " + got)
 	}
 	data, err := os.ReadFile(calls)
 	if err != nil || len(strings.Split(strings.TrimSpace(string(data)), "\n")) != 5 {
@@ -198,6 +211,14 @@ func TestConcurrentOutboxDelivery(t *testing.T) {
 		}
 		if delivered.Valid {
 			fail("row was marked delivered before runtime reply")
+		}
+		probeID, err := strconv.ParseInt(os.Getenv("JAX_TEST_DELIVERY_ID"), 10, 64)
+		if err != nil {
+			fail(err.Error())
+		}
+		var markers int
+		if err := db.QueryRow("SELECT count(*) FROM log WHERE kind='delivering' AND actor='worker-1' AND ticket='T-1' AND json_extract(detail,'$.outbox')=?", probeID).Scan(&markers); err != nil || markers != 1 {
+			fail(fmt.Sprintf("committed marker count=%d err=%v", markers, err))
 		}
 		file, err := os.OpenFile(os.Getenv("JAX_TEST_DELIVERY_CALLS"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
@@ -344,5 +365,32 @@ func TestOutboxWaitsForLiveHandle(t *testing.T) {
 				t.Fatalf("skip logged a failed effect=%s", got)
 			}
 		})
+	}
+}
+
+func TestDeliveryMarkerFailurePreventsRuntime(t *testing.T) {
+	f := assignedFixture(t)
+	calls := runtimeProbe(t)
+	f.Config.Runtime = "probe"
+	if _, err := f.Store.DB.Exec("UPDATE agent SET handle='h1';UPDATE outbox SET needs_worktree=NULL;CREATE TRIGGER fail_marker BEFORE INSERT ON log WHEN NEW.kind='delivering' BEGIN SELECT RAISE(ABORT,'marker failure');END"); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := f.Store.DB.QueryRow("SELECT id FROM outbox LIMIT 1").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	err := f.deliver(context.Background(), store.Request{Actor: "pass", Command: "repair"}, id)
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) || coded.Code() != 1811 {
+		t.Fatalf("expected SQLITE_CONSTRAINT_TRIGGER: %v", err)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("runtime called without marker")
+	}
+	if got := specValue(t, f.Store.DB, "SELECT attempts FROM outbox WHERE id=?", id); got != "0" {
+		t.Fatal("marker failure counted as runtime attempt: " + got)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind IN ('delivering','delivered')"); got != "0" {
+		t.Fatal(got)
 	}
 }

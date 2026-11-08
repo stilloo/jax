@@ -278,9 +278,9 @@ func (f Factory) passAgents(ctx context.Context) error {
 	}
 	for _, a := range f.Config.Agents {
 		var desired string
-		var handle, lastState sql.NullString
+		var handle sql.NullString
 		var gen int
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT desired,handle,spawn_gen,last_state FROM agent WHERE name=?", a.Name).Scan(&desired, &handle, &gen, &lastState); err != nil {
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT desired,handle,spawn_gen FROM agent WHERE name=?", a.Name).Scan(&desired, &handle, &gen); err != nil {
 			return err
 		}
 		if desired != "running" {
@@ -313,7 +313,6 @@ func (f Factory) passAgents(ctx context.Context) error {
 			if status.State != contract.StateExited {
 				continue
 			}
-			lastState.String = contract.StateExited
 			gen++
 		}
 		home := filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name)
@@ -358,10 +357,7 @@ func (f Factory) passAgents(ctx context.Context) error {
 			if _, err := tx.Exec("INSERT INTO log(at,actor,command,kind,result,detail) VALUES(?,?,'pass agents','spawn','applied',?)", tx.At(), a.Name, spawned.Handle); err != nil {
 				return err
 			}
-			if lastState.String == contract.StateExited {
-				return replayDoorbells(tx, a.Name, boundary)
-			}
-			return nil
+			return replayDoorbells(tx, a.Name, boundary)
 		}); err != nil {
 			return err
 		}

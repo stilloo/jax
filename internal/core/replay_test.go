@@ -56,7 +56,6 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 		t.Run(fmt.Sprint(rollback), func(t *testing.T) {
 			f := sessionRuntime(t, remoteFactory(t))
 			t.Setenv("JAX_TEST_SESSION_STATE", "exited")
-			deliveredFixture(t, f, "worker-1", "T-1", "historical", "")
 			if err := f.passAgents(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -65,6 +64,9 @@ func TestRespawnBoundaryAndReplay(t *testing.T) {
 			}
 			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"); got != "0" {
 				t.Fatal("fresh spawn replayed historical delivery: " + got)
+			}
+			if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-1',status='done'"); err != nil {
+				t.Fatal(err)
 			}
 			deliveredFixture(t, f, "worker-1", "T-1", "consumed", "")
 			agentLog(t, f, "worker-1", "hook", "prompt", "", "{}")
@@ -227,5 +229,41 @@ func TestHookConfigFailureDefersSpawn(t *testing.T) {
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='spawn' AND actor='worker-1'"); got != "1" {
 		t.Fatal(got)
+	}
+}
+
+func TestReplayRequiresCurrentOwnership(t *testing.T) {
+	for _, state := range []string{"owned", "reassigned", "merged", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			f := sessionRuntime(t, remoteFactory(t))
+			t.Setenv("JAX_TEST_SESSION_STATE", "exited")
+			if err := f.passAgents(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-1',status='done'"); err != nil {
+				t.Fatal(err)
+			}
+			deliveredFixture(t, f, "worker-1", "T-1", "pending", "")
+			if state == "reassigned" {
+				if _, err := f.Store.DB.Exec("UPDATE ticket SET owner='worker-2' WHERE id='T-1'"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "merged" || state == "cancelled" {
+				if _, err := f.Store.DB.Exec("UPDATE ticket SET status=? WHERE id='T-1'", state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.passAgents(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			want := "0"
+			if state == "owned" {
+				want = "1"
+			}
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox WHERE delivered_at IS NULL AND text='pending'"); got != want {
+				t.Fatalf("%s want %s", got, want)
+			}
+		})
 	}
 }

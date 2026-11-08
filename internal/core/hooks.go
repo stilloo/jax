@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stilloo/jax/internal/store"
@@ -53,6 +54,8 @@ func WriteHookConfigs(key, agent string) error {
 	return nil
 }
 func Hook(ctx context.Context, cwd, env, event string, in io.Reader) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
 	valid := false
 	for _, op := range hookEvents {
 		valid = valid || event == op
@@ -94,15 +97,7 @@ func Hook(ctx context.Context, cwd, env, event string, in io.Reader) error {
 	if !configured {
 		return nil
 	}
-	managed := false
-	for _, kind := range []string{"homes", "worktrees"} {
-		rel := store.RelativeWithin(filepath.Join(home, kind), cwd)
-		managed = managed || (rel != "" && rel != "." && len(strings.Split(rel, string(filepath.Separator))) >= 2)
-	}
-	if !managed {
-		return fmt.Errorf("hook cwd is outside managed homes/worktrees: %s", cwd)
-	}
-	s, err := store.Open(cwd)
+	s, err := store.OpenHook(ctx, cwd)
 	if err != nil {
 		return err
 	}

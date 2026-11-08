@@ -99,13 +99,24 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 	if gate.Valid && gate.String != "" && !worktreeExists(filepath.Join(f.Store.Home, "worktrees", f.Store.Key, strings.Replace(gate.String, "/c", "-c", 1))) {
 		return nil
 	}
+	var marker int64
+	if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
+		result, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivering','applied',?)", tx.At(), agent, ticket, fmt.Sprintf(`{"outbox":%d}`, id))
+		if err != nil {
+			return err
+		}
+		marker, err = result.LastInsertId()
+		return err
+	}); err != nil {
+		return fmt.Errorf("outbox %d marker: %w", id, err)
+	}
 	callErr := backend.Call(ctx, f.Config.Runtime, "doorbell", contract.DoorbellReq{Handle: handle.String, Text: text.String}, nil)
 	err = f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
 		if callErr == nil {
 			if _, err := tx.Exec("UPDATE outbox SET delivered_at=? WHERE id=?", tx.At(), id); err != nil {
 				return err
 			}
-			detail := fmt.Sprintf(`{"outbox":%d}`, id)
+			detail := fmt.Sprintf(`{"outbox":%d,"marker":%d}`, id, marker)
 			_, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivered','applied',?)", tx.At(), agent, ticket, detail)
 			return err
 		}

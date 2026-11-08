@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -12,6 +13,24 @@ import (
 
 func agentLog(t *testing.T, f Factory, agent, kind, result, ticket, detail string) int64 {
 	t.Helper()
+	if kind == "delivered" {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(detail), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields == nil {
+			fields = map[string]any{}
+		}
+		if _, ok := fields["marker"]; !ok {
+			marker := agentLog(t, f, agent, "delivering", "applied", ticket, detail)
+			fields["marker"] = marker
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail = string(data)
+		}
+	}
 	r, err := f.Store.DB.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES('2026-11-05T00:00:00Z',?,'test',NULLIF(?,''),?,?,?)", agent, ticket, kind, result, detail)
 	if err != nil {
 		t.Fatal(err)
@@ -45,33 +64,13 @@ func TestWorkingInConsumptionAndSessionBoundary(t *testing.T) {
 	f := workingFixture(t)
 	assertWorking(t, f, "T-1", "T-2", "T-live")
 	agentLog(t, f, "worker-1", "hook", "prompt", "", "{}")
-	d1 := agentLog(t, f, "worker-1", "delivered", "applied", "T-1", `{"outbox":1}`)
-	consumed, err := Consumed(f.Store.DB, "worker-1", d1)
-	if err != nil || consumed {
-		t.Fatalf("%v %v", consumed, err)
-	}
+	agentLog(t, f, "worker-1", "delivered", "applied", "T-1", `{"outbox":1}`)
 	agentLog(t, f, "worker-2", "hook", "prompt", "", "{}")
-	consumed, err = Consumed(f.Store.DB, "worker-1", d1)
-	if err != nil || consumed {
-		t.Fatal("another agent consumed delivery")
-	}
 	assertWorking(t, f, "T-1", "T-2", "T-live")
 	agentLog(t, f, "worker-1", "hook", "pre_tool", "", "{}")
-	consumed, err = Consumed(f.Store.DB, "worker-1", d1)
-	if err != nil || consumed {
-		t.Fatal("tool hook consumed delivery")
-	}
 	agentLog(t, f, "worker-1", "request", "prompt", "", "{}")
-	consumed, err = Consumed(f.Store.DB, "worker-1", d1)
-	if err != nil || consumed {
-		t.Fatal("non-hook consumed delivery")
-	}
 	assertWorking(t, f, "T-1", "T-2", "T-live")
 	agentLog(t, f, "worker-1", "hook", "prompt", "", "{}")
-	consumed, err = Consumed(f.Store.DB, "worker-1", d1)
-	if err != nil || !consumed {
-		t.Fatalf("%v %v", consumed, err)
-	}
 	assertWorking(t, f, "T-1", "T-live")
 	agentLog(t, f, "worker-2", "spawn", "applied", "", "")
 	agentLog(t, f, "worker-2", "delivered", "applied", "T-2", "{}")
@@ -169,6 +168,12 @@ func TestDeliveredLogIsAtomicAndAttributed(t *testing.T) {
 	}
 	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='delivered' AND actor='worker-1' AND ticket='T-1' AND json_extract(detail,'$.outbox')=?", id); got != "1" {
 		t.Fatal(got)
+	}
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE kind='delivering'"); got != "2" {
+		t.Fatal("retry marker count: " + got)
+	}
+	if got := specValue(t, f.Store.DB, `SELECT count(*) FROM log d WHERE d.kind='delivered' AND json_extract(d.detail,'$.marker')=(SELECT MAX(id) FROM log WHERE kind='delivering') AND json_extract(d.detail,'$.marker')<d.id`); got != "1" {
+		t.Fatal("success did not reference latest attempt marker: " + got)
 	}
 }
 func TestCodexIdleNudge(t *testing.T) {
