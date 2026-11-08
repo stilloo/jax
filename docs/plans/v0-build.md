@@ -32,8 +32,9 @@ call (decision 10 pattern).
 
 Total target ≈ 2,100 new lines before D7, 1,500 after.
 
-Spikes: U6 (Codex hook environment and `UserPromptSubmit`) runs before the V3
-handoff; U5 (Claude's bypass-dialog key) before the V4 handoff. Both by the
+Spikes: U6 passed 2026-11-07 (Codex hooks get `JAX_AGENT`; `UserPromptSubmit`
+exists; the queue-mode flag does not); U5 (Claude's bypass-dialog key) runs
+before the V4 handoff. Both by the
 orchestrator, results pinned into the handoff.
 
 ## 2. Pinned interfaces (V1–V2, so later slices build against them)
@@ -127,9 +128,8 @@ binary prefix, with a per-op timeout: 30 s for every op except `wait`
 - Delivery writes `log(kind='delivered', agent, detail='{"outbox":<id>,"ticket":"<T or null>"}')`.
 - `__hook` writes `log(kind='hook', agent, result=<event>, detail=<json>)`.
 - Consumed: the first `hook` row for the agent with `result='prompt'` and
-  `id > delivered.id`; for `unsupported`-prompt CLIs (Codex, per U6): if the
-  agent's last hook before `delivered.id` is `stop` or none, the first hook
-  after it; else the first hook after the first `stop` after it.
+  `id > delivered.id` (U6: Codex fires `UserPromptSubmit` for held input too;
+  no fallback).
 - `WorkingIn(agent) []ticket`: tickets `in_progress` under it; plus the
   ticket of the **latest** consumed ticket doorbell since `spawned_at` (by
   `delivered.id`) when the agent still owns it; if nothing was consumed since
@@ -149,7 +149,7 @@ Events: `start`, `prompt`, `pre_tool`, `post_tool`, `stop`. Hook command:
 the installed binary, §14.2). Claude: `stores/<key>/hooks/claude.json`
 written at spawn with `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
 `PostToolUse`, `Stop`. Codex: `homes/<key>/<agent>/.codex/hooks.json` with
-the events U6 confirms. `__hook`: hidden command; reads the JSON payload;
+the same five events (U6). `__hook`: hidden command; reads the JSON payload;
 actor = `JAX_AGENT` if set, else the payload `cwd` when it is an agent home,
 else exit 0 silently; writes the `hook` row, `last_hook`, `last_hook_at`,
 `last_hook_cwd`; never opens a transaction longer than that. Exit 0 always
@@ -169,7 +169,7 @@ else exit 0 silently; writes the `hook` row, `last_hook`, `last_hook_at`,
 - argv: `cli` from config, then jax's: Claude `--model <m>` (if set),
   `--settings <hooks>`, `--add-dir $JAX_HOME/worktrees/<key>`; Codex `-m <m>`
   (if set), `--dangerously-bypass-hook-trust`, `-c
-  check_for_update_on_startup=false`, `-c followUpQueueMode=queue`. env:
+  check_for_update_on_startup=false`. env:
   config `env` + `JAX_AGENT=<name>`.
 
 ### 2.7 `jax-runtime-rex` (V4, ≤ 300 lines)
