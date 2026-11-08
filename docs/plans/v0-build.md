@@ -33,8 +33,8 @@ call (decision 10 pattern).
 Total target ≈ 2,100 new lines before D7, 1,500 after.
 
 Spikes: U6 passed 2026-11-07 (Codex hooks get `JAX_AGENT`; `UserPromptSubmit`
-exists; the queue-mode flag does not); U5 (Claude's bypass-dialog key) runs
-before the V4 handoff. Both by the
+exists; the queue-mode flag does not); U5 passed 2026-11-07 (`skipDangerousModePermissionPrompt` in the
+`--settings` file). Both by the
 orchestrator, results pinned into the handoff.
 
 ## 2. Pinned interfaces (V1–V2, so later slices build against them)
@@ -162,8 +162,10 @@ else exit 0 silently; writes the `hook` row, `last_hook`, `last_hook_at`,
   `{"<file>":{"<key>":{"prior":<json|null>,"stores":["<key>",…]}}}` before
   editing; Codex: `[projects."<path>"] trust_level = "trusted"` in
   `$CODEX_HOME/config.toml` (default `~/.codex`); Claude:
-  `projects["<path>"].hasTrustDialogAccepted = true` and the bypass key U5
-  names in `$CLAUDE_CONFIG_DIR/.claude.json` (default `~/.claude.json`);
+  `projects["<path>"].hasTrustDialogAccepted = true` in
+  `$CLAUDE_CONFIG_DIR/.claude.json` (default `~/.claude.json`); the bypass
+  dialog is skipped by `"skipDangerousModePermissionPrompt": true` inside
+  jax's `--settings` hooks file (U5), never by editing the user's settings;
   parse → change → temp file → rename. `Release` drops the store from each
   entry; when empty, restore `prior` (or delete) and remove the entry.
 - argv: `cli` from config, then jax's: Claude `--model <m>` (if set),
@@ -226,7 +228,7 @@ doorbells → the latest; the latest names a ticket no longer owned → only
 `in_progress` tickets; a drill where the fake runtime's steps call `__hook`.
 
 ### V4
-Spike U5 (bypass key) first (U6 ran before V3). Tests: `wait` with
+Spikes U5 and U6 done. Tests: `wait` with
 `timeout_s = 40` on an echo agent exiting at 35 s returns `exited` (the
 per-op timeout); trust upsert idempotent, two stores,
 pre-existing entry restored, crash between record and edit, lock held;
