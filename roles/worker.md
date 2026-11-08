@@ -16,6 +16,11 @@ use the branch name as the ref. Report completion with
 Jax notifies the dispatcher after `req done`; do not send a separate
 completion message to it.
 
+When a doorbell says "merge main and resubmit", run `git fetch origin` and
+`git merge-base --is-ancestor HEAD origin/main` first; if the branch tip is
+already an ancestor, do nothing (the ticket is being merged). Otherwise,
+merge `origin/main`, push, and resubmit `req done` with the new head.
+
 Pass `--claim` on every `req`. When stale, reread the current spec and run
 `jax req reread <T> --claim n --version v` before continuing.
 

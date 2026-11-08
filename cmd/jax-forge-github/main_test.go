@@ -327,3 +327,81 @@ func TestVerdictValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestedHeadAncestry(t *testing.T) {
+	repo, dir := fixture(t)
+	t.Setenv("JAX_FAKE_GH_REMOTE", repo)
+	git := func(args ...string) string {
+		t.Helper()
+		raw, err := exec.Command("git", append([]string{"--git-dir=" + repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, raw)
+		}
+		return strings.TrimSpace(string(raw))
+	}
+	commit := func() string {
+		git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "change")
+		return git("rev-parse", "HEAD")
+	}
+	base := commit()
+	gated := commit()
+	merged := commit()
+	git("checkout", "-q", "--detach", base)
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "unrelated work")
+	unrelated := git("rev-parse", "HEAD")
+	pr := map[string]any{"state": "MERGED", "headRefOid": merged, "mergeCommit": map[string]string{"oid": merged}}
+	seed(t, dir, pr)
+	for _, tc := range []struct{ head, state, returned string }{
+		{gated, "landed", gated},
+		{merged, "landed", merged},
+		{unrelated, "open", merged},
+		{"", "landed", merged},
+		{"missing", "unknown", "missing"},
+	} {
+		var got contract.ForgeLandedResp
+		if err := invoke(t, "landed", contract.ForgeLandedReq{Repo: repo, Ref: "17", Head: tc.head}, &got); err != nil || got.State != tc.state || got.Head != tc.returned {
+			t.Fatalf("head %s: %+v err=%v", tc.head, got, err)
+		}
+	}
+	pr["mergeCommit"] = map[string]string{"oid": ""}
+	seed(t, dir, pr)
+	var got contract.ForgeLandedResp
+	if err := invoke(t, "landed", contract.ForgeLandedReq{Repo: repo, Ref: "17", Head: gated}, &got); err != nil || got.State != "unknown" || !strings.Contains(got.Detail, "merged PR has no merge commit") {
+		t.Fatalf("missing merge commit: %+v err=%v", got, err)
+	}
+}
+
+func TestRequestedHeadComparisonStates(t *testing.T) {
+	repo, _ := fixture(t)
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1" in
+pr) printf '{"state":"%s","headRefOid":"live","mergeCommit":{"oid":"merged"}}' "$JAX_TEST_PR_STATE";;
+api) printf '{"status":"%s"}' "$JAX_TEST_COMPARE_STATE";;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct{ pr, comparison, head, state, returned string }{
+		{"MERGED", "ahead", "gated", "landed", "gated"},
+		{"MERGED", "identical", "gated", "landed", "gated"},
+		{"MERGED", "behind", "gated", "open", "live"},
+		{"MERGED", "diverged", "gated", "open", "live"},
+		{"MERGED", "", "gated", "unknown", "gated"},
+		{"MERGED", "unexpected", "gated", "unknown", "gated"},
+		{"MERGED", "", "", "landed", "live"},
+		{"OPEN", "", "gated", "open", "live"},
+		{"CLOSED", "", "gated", "closed", "live"},
+	} {
+		t.Run(strings.Join([]string{tc.pr, tc.comparison, tc.head}, "/"), func(t *testing.T) {
+			t.Setenv("JAX_TEST_PR_STATE", tc.pr)
+			t.Setenv("JAX_TEST_COMPARE_STATE", tc.comparison)
+			var got contract.ForgeLandedResp
+			if err := invoke(t, "landed", contract.ForgeLandedReq{Repo: repo, Ref: "17", Head: tc.head}, &got); err != nil || got.State != tc.state || got.Head != tc.returned {
+				t.Fatalf("%+v err=%v", got, err)
+			}
+		})
+	}
+}

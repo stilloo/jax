@@ -111,6 +111,11 @@ func clearHandle(tx *store.Tx, name, handle, reason string) (bool, error) {
 		return false, err
 	}
 	if automatic {
+		if reason == "delivery" {
+			if _, err := tx.Exec("UPDATE outbox SET attempts=0 WHERE agent=? AND delivered_at IS NULL", name); err != nil {
+				return false, err
+			}
+		}
 		return reserveRestart(tx, name, gen, reason, true)
 	}
 	return desired == "running", nil
@@ -315,15 +320,29 @@ func (f Factory) pollAgent(ctx context.Context, a agentRow) (ready bool, err err
 	if callErr != nil {
 		return false, callErr
 	}
-	isHung, err := f.hung(ctx, a)
-	if err != nil || !isHung {
+	w, err := f.times(ctx)
+	if err != nil {
 		return false, err
 	}
-	allowed, err := f.restartDecision(ctx, a.Name, a.Gen+1, "hung", false)
+	var delivery bool
+	if !w.Wake && a.Name != "timer" {
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND attempts>=5)", a.Name).Scan(&delivery); err != nil {
+			return false, err
+		}
+	}
+	reason = "delivery"
+	if !delivery {
+		reason = "hung"
+		isHung, err := f.hung(ctx, a)
+		if err != nil || !isHung {
+			return false, err
+		}
+	}
+	allowed, err := f.restartDecision(ctx, a.Name, a.Gen+1, reason, false)
 	if err != nil || !allowed {
 		return false, err
 	}
-	return f.stopSession(ctx, a.Name, a.Handle, "", "hung", 0)
+	return f.stopSession(ctx, a.Name, a.Handle, "", reason, 0)
 }
 
 // A spawn rejected by the adoption CAS still needs durable stop retries.

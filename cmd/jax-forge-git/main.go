@@ -99,10 +99,13 @@ func landed(ctx context.Context, req contract.ForgeLandedReq) (contract.ForgeLan
 	if tip != "" {
 		result.Head = tip
 	}
-	for _, head := range []string{tip, req.Head} {
-		if head == "" || head == req.Base {
-			continue
+	head := req.Head
+	if req.Head == "" {
+		if tip != req.Base {
+			head = tip
 		}
+	}
+	if head != "" {
 		_, err := git(ctx, req.Repo, "merge-base", "--is-ancestor", "--", head, target)
 		if err == nil {
 			result.State, result.Head = "landed", head

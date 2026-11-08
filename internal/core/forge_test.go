@@ -86,7 +86,7 @@ func TestForgeMergeTransitions(t *testing.T) {
 					status = "done"
 				}
 			}
-			if kind == "cleared" || kind == "different-head" || kind == "wrong-gate-ref" || kind == "wrong-gate-head" || kind == "ungated" || kind == "replaced-landed" {
+			if kind == "wrong-gate-head" || kind == "ungated" || kind == "replaced-landed" {
 				violations = "1"
 			}
 			if kind == "closed" || kind == "replaced-landed" {
@@ -260,7 +260,7 @@ func TestGitForgeMergeDetection(t *testing.T) {
 			} else {
 				landed := first
 				if kind == "force-push" {
-					// Isolate the assignment head guard: completion and gate match the new tip.
+					// A gate on the landed descendant remains valid for this claim.
 					landed = commit()
 					gitSpec(t, repo, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
 					if _, err := f.Store.DB.Exec("UPDATE ticket SET done_head_sha=? WHERE id='T-1'", landed); err != nil {
@@ -287,7 +287,7 @@ func TestGitForgeMergeDetection(t *testing.T) {
 				if got := specValue(t, f.Store.DB, "SELECT status FROM ticket WHERE id='T-1'"); got != "merged" {
 					t.Fatal(got)
 				}
-				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE result='merged_ungated'"); got != "1" {
+				if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE result='merged_ungated'"); got != "0" {
 					t.Fatal(got)
 				}
 			case "carried-forward":
@@ -398,7 +398,7 @@ func TestMergedCompletionFields(t *testing.T) {
 			if err := f.passMerges(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE result='merged_ungated'"); got != "1" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM log WHERE result='merged_ungated'"); got != "0" {
 				t.Fatal(got)
 			}
 		})

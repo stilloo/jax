@@ -181,7 +181,7 @@ func TestRepairStopsAtFirstFailurePerAgent(t *testing.T) {
 	wantState(t, f, "0", "SELECT attempts FROM outbox WHERE text='last'")
 }
 
-func TestExhaustedPredecessorDoesNotHoldLaterDoorbell(t *testing.T) {
+func TestExhaustedPredecessorHoldsLaterDoorbellUntilRestart(t *testing.T) {
 	f := ticketFixture(t)
 	log := runtimeProbe(t)
 	runBookkeep(t, f, f.EnsureAgents)
@@ -199,11 +199,11 @@ func TestExhaustedPredecessorDoesNotHoldLaterDoorbell(t *testing.T) {
 		t.Fatal(err)
 	}
 	bells := probeDoorbells(t, log)
-	if len(bells) != 2 || bells[0].Text != "first" || bells[1].Text != "last" {
+	if len(bells) != 1 || bells[0].Text != "first" {
 		t.Fatal(bells)
 	}
 	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='first' AND delivered_at IS NULL AND attempts=5")
-	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='last' AND delivered_at IS NOT NULL")
+	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='last' AND delivered_at IS NULL AND attempts=0")
 }
 
 func TestDeletedRoleEffectDoesNotBlockCurrentRole(t *testing.T) {

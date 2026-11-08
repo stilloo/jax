@@ -209,7 +209,7 @@ func TestPassMergeDetection(t *testing.T) {
 				t.Fatalf("merged PR status=%s", got)
 			}
 			want := "1"
-			if kind == "gated" {
+			if kind == "gated" || kind == "pushed-head" || kind == "cleared" {
 				want = "0"
 			}
 			if got := cliValue(t, db, "SELECT count(*) FROM log WHERE kind='violation' AND result='merged_ungated'"); got != want {

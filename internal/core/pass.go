@@ -84,7 +84,10 @@ func (f Factory) passMerges(ctx context.Context) error {
 	}
 	for _, c := range claims {
 		var landed contract.ForgeLandedResp
-		f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: c.head, Base: c.base}, &landed)
+		f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: c.ref, Base: c.base}, &landed)
+		if landed.State == "open" && c.head != "" && landed.Head != c.head {
+			f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: c.head, Base: c.base}, &landed)
+		}
 		if landed.State == "unknown" {
 			if err := f.passFailure(ctx, "forge landed "+c.ref, errors.New(landed.Detail)); err != nil {
 				return err
@@ -129,12 +132,27 @@ func (f Factory) passMerges(ctx context.Context) error {
 			}
 			detail := fmt.Sprintf("%s/c%d ref %s merged", c.ticket, c.claim, c.ref)
 			if t.Claim == c.claim {
-				var passed int
-				if err := tx.QueryRow("SELECT count(*) FROM log WHERE kind='gate' AND ticket=? AND claim=? AND result='pass' AND json_extract(detail,'$.ref')=? AND json_extract(detail,'$.head')=?", c.ticket, c.claim, c.ref, landed.Head).Scan(&passed); err != nil {
+				gated := false
+				gates, err := tx.Query("SELECT json_extract(detail,'$.head') FROM log WHERE kind='gate' AND ticket=? AND claim=? AND result='pass' AND COALESCE(json_extract(detail,'$.head'),'')<>'' ORDER BY id DESC", c.ticket, c.claim)
+				if err := eachRow(gates, err, func() error {
+					var head string
+					if err := gates.Scan(&head); err != nil {
+						return err
+					}
+					if !gated {
+						var gate contract.ForgeLandedResp
+						f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: c.ref, Head: head, Base: c.base}, &gate)
+						gated = gate.State == "landed"
+					}
+					return nil
+				}); err != nil {
 					return "", err
 				}
-				if !t.DoneRef.Valid || t.DoneRef.String != c.ref || !t.DoneSHA.Valid || t.DoneSHA.String != landed.Head || !t.DoneSpec.Valid || !t.DoneFamily.Valid || landed.Head != c.head || passed == 0 {
+				if !gated {
 					if err := tx.Log("violation", "merged_ungated", detail); err != nil {
+						return "", err
+					}
+					if _, err := addItem(tx, "merged_ungated", c.ticket, detail, false); err != nil {
 						return "", err
 					}
 				}
@@ -171,12 +189,19 @@ func (f Factory) passMerges(ctx context.Context) error {
 			if _, err := tx.Exec("UPDATE assignment SET pr_merged_seen=1 WHERE ticket=? AND claim=?", c.ticket, c.claim); err != nil {
 				return "", err
 			}
-			others, err := tx.Query("SELECT id,owner,claim FROM ticket WHERE status='done' AND owner IS NOT NULL AND owner<>'' AND id<>?", c.ticket)
+			others, err := tx.Query("SELECT t.id,t.owner,t.claim,COALESCE(t.done_ref,CAST(t.done_pr AS TEXT),''),COALESCE(t.done_head_sha,''),a.base_sha FROM ticket t JOIN assignment a ON a.ticket=t.id AND a.claim=t.claim WHERE t.status='done' AND t.owner IS NOT NULL AND t.owner<>'' AND t.id<>?", c.ticket)
 			return "applied", eachRow(others, err, func() error {
-				var id, owner string
+				var id, owner, ref, head, base string
 				var claim int
-				if err := others.Scan(&id, &owner, &claim); err != nil {
+				if err := others.Scan(&id, &owner, &claim, &ref, &head, &base); err != nil {
 					return err
+				}
+				if ref != "" && head != "" {
+					var other contract.ForgeLandedResp
+					f.forge(ctx, "landed", contract.ForgeLandedReq{Repo: f.Store.RepoPath, Ref: ref, Head: head, Base: base}, &other)
+					if other.State == "landed" {
+						return nil
+					}
 				}
 				return tx.Outbox(owner, fmt.Sprintf("%s: %s merged, merge main and resubmit", id, c.ticket), fmt.Sprintf("%s/c%d", id, claim), id)
 			})

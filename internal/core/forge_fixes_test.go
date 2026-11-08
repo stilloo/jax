@@ -44,7 +44,7 @@ func TestForgeUnknownLoggedEveryPass(t *testing.T) {
 		})
 	}
 }
-func TestForgeLandedRequestCarriesCompletionAndBase(t *testing.T) {
+func TestForgeLandedRequestsDistinguishCompletionAndLiveRef(t *testing.T) {
 	f, _, _ := readyFixture(t, readyBinary(t))
 	head := specValue(t, f.Store.DB, "SELECT done_head_sha FROM ticket WHERE id='T-1'")
 	base := specValue(t, f.Store.DB, "SELECT base_sha FROM assignment WHERE ticket='T-1' AND claim=1")
@@ -75,12 +75,16 @@ else printf '{"state":"green","detail":"no checks"}';fi
 	if len(lines) != 2 {
 		t.Fatalf("requests: %s", data)
 	}
-	for _, line := range lines {
+	for i, line := range lines {
 		var req contract.ForgeLandedReq
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			t.Fatal(err)
 		}
-		if req.Head != head || req.Head == "" || req.Base != base || req.Base == "" || req.Ref != "17" || req.Repo != f.Store.RepoPath {
+		wantHead := head
+		if i == 1 {
+			wantHead = ""
+		}
+		if req.Head != wantHead || req.Base != base || req.Base == "" || req.Ref != "17" || req.Repo != f.Store.RepoPath {
 			t.Fatalf("%+v", req)
 		}
 	}
@@ -99,12 +103,15 @@ else printf '{"state":"green","detail":"no checks"}';fi
 func TestGitReadyBaseAndPushedHead(t *testing.T) {
 	f, _, _ := readyFixture(t, readyBinary(t))
 	f.Config.Forge = "git"
-	request(t, f, "done", RequestArgs{Claim: 1, Ref: "jax/T-1-c1", SHA: specValue(t, f.Store.DB, "SELECT done_head_sha FROM ticket")}, 0)
+	repo := filepath.Dir(f.Store.RepoPath)
+	mergeCommit(t, repo, "commit", "--allow-empty", "-qm", "work after assignment")
+	head := gitSpec(t, repo, "rev-parse", "HEAD")
+	gitSpec(t, repo, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
+	request(t, f, "done", RequestArgs{Claim: 1, Ref: "jax/T-1-c1", SHA: head}, 0)
 	out, _ := runReady(t, f, 0)
 	if !strings.Contains(out, "PASS 2 head current:") {
 		t.Fatal(out)
 	}
-	repo := filepath.Dir(f.Store.RepoPath)
 	gitSpec(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "new push")
 	gitSpec(t, repo, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
 	out, _ = runReady(t, f, 3)

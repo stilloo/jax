@@ -17,6 +17,10 @@ from the rule. Accept wording clarifications with `jax spec accept <N>`.
 
 ## Reviews
 
+A resubmitted head whose diff against the previously accepted head is only
+a merge of `main` needs no new judge round: rely on decision 16, which keeps
+the accepted review at the earlier head valid.
+
 The `<T> done at <sha> (<ref>); review it` doorbell starts a review.
 Run judges yourself as short-lived subprocesses. Write `prompt.md` in the
 current directory with the diff path, the spec path, the review lenses, and

@@ -49,6 +49,10 @@ func TestGitLanding(t *testing.T) {
 	if got := landedTest(t, req); got.State != "open" || got.Detail != "not pushed" {
 		t.Fatalf("not pushed=%+v", got)
 	}
+	gitTest(t, repo, "push", "-q", "origin", base+":refs/heads/feature")
+	if got := landedTest(t, req); got.State != "open" || got.Head != base {
+		t.Fatalf("implicit base tip is not new work=%+v", got)
+	}
 	gitTest(t, repo, "checkout", "-qb", "feature")
 	head := commitTest(t, repo)
 	gitTest(t, repo, "push", "-q", "origin", "HEAD:refs/heads/feature")
@@ -65,8 +69,8 @@ func TestGitLanding(t *testing.T) {
 		t.Fatalf("deleted landed head=%+v", got)
 	}
 	req.Base = head
-	if got := landedTest(t, req); got.State != "closed" {
-		t.Fatalf("base is not new work=%+v", got)
+	if got := landedTest(t, req); got.State != "landed" {
+		t.Fatalf("explicit base head landed=%+v", got)
 	}
 	gitTest(t, repo, "checkout", "-qb", "unmerged")
 	unmerged := commitTest(t, repo)
@@ -81,7 +85,7 @@ func TestGitLanding(t *testing.T) {
 		t.Fatalf("uninterpretable head=%+v", got)
 	}
 }
-func TestGitForcePushedTipPreferred(t *testing.T) {
+func TestGitRequestedHeadAncestry(t *testing.T) {
 	origin, repo := t.TempDir(), t.TempDir()
 	gitTest(t, origin, "init", "--bare", "--initial-branch=trunk", "-q")
 	gitTest(t, repo, "init", "-q")
@@ -95,8 +99,19 @@ func TestGitForcePushedTipPreferred(t *testing.T) {
 	tip := commitTest(t, repo)
 	gitTest(t, repo, "push", "-q", "origin", tip+":refs/heads/feature", tip+":refs/heads/trunk")
 	req := contract.ForgeLandedReq{Repo: filepath.Join(repo, ".git"), Ref: "feature", Head: old, Base: base}
+	if got := landedTest(t, req); got.State != "landed" || got.Head != old {
+		t.Fatalf("landed requested head=%+v want %s", got, old)
+	}
+	gitTest(t, repo, "checkout", "-q", "--detach", base)
+	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "unrelated work")
+	unrelated := gitTest(t, repo, "rev-parse", "HEAD")
+	req.Head = unrelated
+	if got := landedTest(t, req); got.State != "open" || got.Head != tip {
+		t.Fatalf("unrelated requested head=%+v", got)
+	}
+	req.Head = ""
 	if got := landedTest(t, req); got.State != "landed" || got.Head != tip {
-		t.Fatalf("landed tip=%+v want %s", got, tip)
+		t.Fatalf("no head uses tip=%+v", got)
 	}
 }
 func TestGitProtocol(t *testing.T) {

@@ -65,6 +65,7 @@ func repository(origin string) (repo, host string, err error) {
 
 type pull struct {
 	State, Body, Mergeable string
+	MergeCommit            struct{ OID string }
 	Head                   string                                                `json:"headRefOid"`
 	Checks                 []struct{ Status, Conclusion, State, Context string } `json:"statusCheckRollup"`
 }
@@ -156,12 +157,27 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		var p pull
 		switch op {
 		case "landed":
-			if err := gh(&p, "pr", "view", req.Ref, "--json", "state,headRefOid"); err != nil {
+			if err := gh(&p, "pr", "view", req.Ref, "--json", "state,headRefOid,mergeCommit"); err != nil {
 				return err
 			}
 			state := map[string]string{"OPEN": "open", "MERGED": "landed", "CLOSED": "closed"}[p.State]
 			if state == "" {
 				return fmt.Errorf("unknown PR state %q", p.State)
+			}
+			if state == "landed" && req.Head != "" {
+				if p.MergeCommit.OID == "" {
+					return fmt.Errorf("merged PR has no merge commit")
+				}
+				var comparison struct{ Status string }
+				if err := gh(&comparison, "api", "repos/"+repo+"/compare/"+req.Head+"..."+p.MergeCommit.OID); err != nil {
+					return err
+				}
+				state = "open"
+				if comparison.Status == "ahead" || comparison.Status == "identical" {
+					state, p.Head = "landed", req.Head
+				} else if comparison.Status != "behind" && comparison.Status != "diverged" {
+					return fmt.Errorf("unknown comparison status %q", comparison.Status)
+				}
 			}
 			response = contract.ForgeLandedResp{State: state, Head: p.Head}
 		case "checks":

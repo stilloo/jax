@@ -163,6 +163,9 @@ func run(args []string) error {
 		switch args[1] {
 		case "view":
 			fields := value("--json")
+			if pr["state"] == "MERGED" && pr["mergeCommit"] == nil {
+				pr["mergeCommit"] = map[string]any{"oid": pr["headRefOid"]}
+			}
 			if strings.Contains(fields, "state") {
 				if n, ok := pr["landed_errors"].(float64); ok && n > 0 {
 					pr["landed_errors"] = n - 1
@@ -200,6 +203,7 @@ func run(args []string) error {
 				return err
 			}
 			pr["state"] = "MERGED"
+			pr["mergeCommit"] = map[string]any{"oid": pr["headRefOid"]}
 		case "close":
 			if pr["state"] == "MERGED" {
 				return fmt.Errorf("pull request already merged")
@@ -218,6 +222,34 @@ func run(args []string) error {
 			}
 		}
 		state[args[2]], err = json.Marshal(pr)
+	} else if len(args) == 2 && args[0] == "api" && strings.Contains(args[1], "/compare/") {
+		_, commits, _ := strings.Cut(args[1], "/compare/")
+		base, head, ok := strings.Cut(commits, "...")
+		if !ok {
+			return fmt.Errorf("compare requires base...head")
+		}
+		ancestor, err := git("merge-base", "--", base, head)
+		if err != nil {
+			return err
+		}
+		base, err = git("rev-parse", "--verify", base+"^{commit}")
+		if err != nil {
+			return err
+		}
+		head, err = git("rev-parse", "--verify", head+"^{commit}")
+		if err != nil {
+			return err
+		}
+		status := "diverged"
+		switch {
+		case base == head:
+			status = "identical"
+		case ancestor == base:
+			status = "ahead"
+		case ancestor == head:
+			status = "behind"
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]string{"status": status})
 	} else if len(args) >= 4 && args[0] == "api" && args[1] == "-X" && args[2] == "POST" {
 		status := map[string]string{"endpoint": args[3]}
 		for i := 4; i+1 < len(args); i += 2 {

@@ -86,7 +86,7 @@ func (f Factory) createWorktree(ctx context.Context, effect store.Effect) error 
 	return err
 }
 func (f Factory) deliverThrough(ctx context.Context, req store.Request, id int64) (bool, error) {
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE agent=(SELECT agent FROM outbox WHERE id=?) AND id<=? AND delivered_at IS NULL AND attempts<5 ORDER BY id", id, id)
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE agent=(SELECT agent FROM outbox WHERE id=?) AND id<=? AND delivered_at IS NULL ORDER BY id", id, id)
 	var pending []int64
 	if err := eachRow(rows, err, func() error {
 		var next int64
@@ -127,12 +127,15 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 	var handle, state, text, gate, ticket sql.NullString
 	var agent string
 	var attempts int
-	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.ticket,o.agent,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL AND o.attempts<5", id).Scan(&handle, &state, &text, &gate, &ticket, &agent, &attempts)
+	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.ticket,o.agent,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL", id).Scan(&handle, &state, &text, &gate, &ticket, &agent, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("outbox %d: %w", id, err)
+	}
+	if attempts >= 5 {
+		return false, nil
 	}
 	if !handle.Valid || handle.String == "" || state.String == contract.StateExited {
 		return false, nil
