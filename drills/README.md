@@ -195,13 +195,13 @@ real timing with Claude and Codex workers against a local bare Git repo.
 ### Prerequisites
 
 Run `jax runtime check rex` and require every check to pass. Install the
-chosen jax build at `$JAX_HOME/bin/jax` and put that same build **first on
-PATH in the human shell and every agent session**, with `jax-runtime-rex`
-and `jax-forge-git` also on `PATH`. The default `JAX_HOME` is `~/.jax`.
-In the human shell use `export PATH="$JAX_HOME/bin:$PATH"`; make each
-agent's configured `env.PATH` start with the same directory, preserving
-the paths to its CLI and Git. Role files and human commands use bare `jax`;
-only hooks use its absolute path. Agents must
+chosen jax build at `$JAX_HOME/bin/jax`, with `jax-runtime-rex` and
+`jax-forge-git` also on `PATH`. The default `JAX_HOME` is `~/.jax`.
+In the human shell use `export PATH="${JAX_HOME:-$HOME/.jax}/bin:$PATH"`; that shell must
+have `~/.jax/bin`, `claude`, `codex`, and `rex` on `PATH` before `jax up`.
+Jax prepends `$JAX_HOME/bin` to each agent's PATH and otherwise passes the
+PATH of the shell that ran `jax up`. Role files and human commands use bare
+`jax`; only hooks use its absolute path. Agents must
 already be logged into their CLIs. Configure `$JAX_HOME/config.toml` with a
 Claude dispatcher, one Claude worker and one Codex worker:
 
@@ -226,8 +226,10 @@ cli = ["claude", "--dangerously-skip-permissions"]
 name = "worker-2"
 role = "worker"
 family = "openai"
-cli = ["codex", "--dangerously-bypass-approvals-and-sandbox"]
+cli = ["codex", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_reasoning_effort=high"]
 ```
+
+Reasoning effort is the user's CLI flag; the example chooses `high`.
 
 Edit judge commands, models, and lenses in the store's
 `$JAX_HOME/stores/<key>/roles/dispatcher.md` after the first spawn. These
@@ -335,7 +337,9 @@ detects the pushed merges.
 Run the acceptance queries **immediately before `jax down`**, after the
 pass has detected all four merges. Locate this repo's store from the spec
 path printed by `jax whoami`: `jax.db` is beside that path's `spec/`
-directory. Substitute its absolute path below:
+directory. A live store refuses `sqlite3 -readonly` because of WAL; use plain
+`sqlite3` with SELECTs for these acceptance queries. Substitute its absolute
+path below:
 
 ```sh
 day_store='/absolute/path/to/the/day-store/jax.db'

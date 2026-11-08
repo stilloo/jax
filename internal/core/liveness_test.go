@@ -149,7 +149,7 @@ func TestHungThresholdsAndSilentRestart(t *testing.T) {
 			setNow(t, tc.minute+16)
 			agentsPass(t, f)
 			agentsPass(t, f)
-			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='worker-1 silent after restart'"); got != "1" {
+			if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='worker-1 silent since spawn'"); got != "1" {
 				t.Fatal(got)
 			}
 			if calls(t, "spawn") != 1 {
@@ -180,11 +180,7 @@ func TestHungSkipsWakeStaleStoppedAndUsesContinuingFloor(t *testing.T) {
 				}
 			}
 			agentsPass(t, f)
-			want := 0
-			if mode == "null-hook" {
-				want = 1
-			}
-			if calls(t, "spawn") != want {
+			if calls(t, "spawn") != 0 {
 				t.Fatal(mode, calls(t, "spawn"))
 			}
 		})
@@ -318,7 +314,7 @@ func TestFreshHookAfterHungRestartAllowsNewDetection(t *testing.T) {
 	if calls(t, "spawn") != 2 {
 		t.Fatal("fresh hook ignored")
 	}
-	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='worker-1 silent after restart'"); got != "0" {
+	if got := specValue(t, f.Store.DB, "SELECT count(*) FROM item WHERE body='worker-1 silent since spawn'"); got != "0" {
 		t.Fatal(got)
 	}
 }

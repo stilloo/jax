@@ -152,3 +152,38 @@ func TestSpawnJAXHomeIsAbsolute(t *testing.T) {
 		t.Fatal(req.Env)
 	}
 }
+
+func TestSpawnRequestPATH(t *testing.T) {
+	f := assignedFixture(t)
+	bin := filepath.Join(f.Store.Home, "bin")
+	for _, tc := range []struct {
+		name, path, want string
+		inherited        string
+		configured       bool
+	}{
+		{"inherited", "", bin + ":/pass/rex:/pass/git", "/pass/rex:/pass/git", false},
+		{"inherited bin already present", "", bin + ":/pass/rex:" + bin, "/pass/rex:" + bin, false},
+		{"configured", "/agent/bin", bin + ":/agent/bin", "", true},
+		{"already present", "/agent/bin:" + bin + ":/other", "/agent/bin:" + bin + ":/other", "", true},
+		{"similar directory", bin + "-other", bin + ":" + bin + "-other", "", true},
+		{"empty override", "", bin + ":", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.inherited)
+			env := map[string]string{}
+			if tc.configured {
+				env["PATH"] = tc.path
+			}
+			req, err := f.spawnRequest(AgentConfig{Name: "worker-1", CLI: []string{"echo"}, Env: env}, 0, "/home")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req.Env["PATH"] != tc.want {
+				t.Fatalf("PATH=%q want %q", req.Env["PATH"], tc.want)
+			}
+			if path, ok := env["PATH"]; ok != tc.configured || path != tc.path {
+				t.Fatalf("config mutated: %v", env)
+			}
+		})
+	}
+}

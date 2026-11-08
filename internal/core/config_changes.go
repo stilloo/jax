@@ -69,8 +69,10 @@ func (f Factory) passConfigs(ctx context.Context) error {
 						changes[field] = map[string]any{"old": old[field], "new": value}
 					}
 				}
-				if _, err := event(tx, a.Name, "org_change", "", 0, map[string]any{"agent": a.Name, "changes": changes, "config_sha": hash}); err != nil {
-					return err
+				if seen != "" {
+					if _, err := event(tx, a.Name, "org_change", "", 0, map[string]any{"agent": a.Name, "changes": changes, "config_sha": hash}); err != nil {
+						return err
+					}
 				}
 				if err := setKV(tx, "agent_seen:"+a.Name, raw); err != nil {
 					return err

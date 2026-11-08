@@ -20,6 +20,8 @@ var opTimeout = 30 * time.Second
 var promptTimeout = 25 * time.Second
 var termGrace = 5 * time.Second
 var killGroup = syscall.Kill
+var doorbellPause = pause
+var doorbellNow = time.Now
 
 // Rex state -> runtime state. Done and error leave the CLI at its input prompt;
 // blocked includes questions, permission requests, and authentication prompts.
@@ -46,8 +48,17 @@ func main() {
 	}
 	json.NewEncoder(os.Stdout).Encode(result)
 }
+func rexPath() string {
+	if path, err := exec.LookPath("rex"); err == nil {
+		return path
+	}
+	if path := os.Getenv("REX_BIN"); path != "" {
+		return path
+	}
+	return filepath.Join(os.Getenv("HOME"), "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
+}
 func rex(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "rex", append([]string{"--timeout", "10s"}, args...)...)
+	cmd := exec.CommandContext(ctx, rexPath(), append([]string{"--timeout", "10s"}, args...)...)
 	var out, stderr strings.Builder
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
@@ -242,6 +253,48 @@ func awaitPrompt(ctx context.Context, sid, id, cli string) error {
 		}
 	}
 }
+func pendingDoorbell(screen, text string) bool {
+	lines := strings.Split(screen, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "❯") || strings.HasPrefix(line, "›") {
+			return text != "" && strings.Contains(strings.Join(strings.Fields(strings.Join(lines[i:], "")), ""), strings.Join(strings.Fields(text), ""))
+		}
+	}
+	return false
+}
+func doorbell(ctx context.Context, s, b, text string) error {
+	if _, err := rex(ctx, "send", "-s", s, "-b", b, text); err != nil {
+		return err
+	}
+	if err := doorbellPause(ctx, 1500*time.Millisecond); err != nil {
+		return err
+	}
+	screen := ""
+	for _, budget := range []time.Duration{5 * time.Second, 3 * time.Second} {
+		if _, err := rex(ctx, "send-key", "-s", s, "-b", b, "enter"); err != nil {
+			return err
+		}
+		deadline := doorbellNow().Add(budget)
+		for {
+			out, err := rex(ctx, "capture", "-s", s, "-b", b, "--trim")
+			if err != nil {
+				return err
+			}
+			screen = out
+			if !pendingDoorbell(screen, text) {
+				return nil
+			}
+			if !doorbellNow().Before(deadline) {
+				break
+			}
+			if err := doorbellPause(ctx, 500*time.Millisecond); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("doorbell still pending after two Enters\n%s", tail(screen, 10))
+}
 func status(ctx context.Context, s, b string) (contract.StatusResp, error) {
 	resp := contract.StatusResp{State: contract.StateUnsupported}
 	bs, err := blocks(ctx, s)
@@ -405,11 +458,7 @@ func run(ctx context.Context, op string, input io.Reader) (any, error) {
 		out, err := rex(ctx, "capture", "-s", s, "-b", b, "--trim")
 		return contract.CaptureResp{Text: tail(out, r.Lines)}, err
 	case "doorbell":
-		if _, err := rex(ctx, "send", "-s", s, "-b", b, r.Text); err != nil {
-			return nil, err
-		}
-		_, err := rex(ctx, "send-key", "-s", s, "-b", b, "enter")
-		return struct{}{}, err
+		return struct{}{}, doorbell(ctx, s, b, r.Text)
 	case "wait":
 		out, err := rex(ctx, "wait", "-s", s, b, "--for", fmt.Sprintf("%ds", r.TimeoutS), "--json")
 		var exit struct {

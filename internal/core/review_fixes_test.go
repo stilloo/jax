@@ -47,6 +47,10 @@ func TestDispatcherDigestPreservesHumanCursor(t *testing.T) {
 	if err := f.passConfigs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	f.Config.Agents[0].Model = "changed"
+	if err := f.passConfigs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for i, actor := range []Actor{{"dispatcher", "dispatcher"}, {"human", "human"}, {"human", "human"}} {
 		var out bytes.Buffer
 		if err := f.Read(context.Background(), actor, "needs-you", "", true, &out); err != nil {

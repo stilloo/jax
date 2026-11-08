@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/stilloo/jax/contract"
 	"github.com/stilloo/jax/internal/trust"
@@ -12,6 +14,12 @@ func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.Spa
 	env := map[string]string{}
 	for k, v := range a.Env {
 		env[k] = v
+	}
+	bin := filepath.Join(f.Store.Home, "bin")
+	if _, ok := env["PATH"]; !ok {
+		env["PATH"] = bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	} else if !slices.Contains(filepath.SplitList(env["PATH"]), bin) {
+		env["PATH"] = bin + string(os.PathListSeparator) + env["PATH"]
 	}
 	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
 	env["JAX_HOME"] = f.Store.Home

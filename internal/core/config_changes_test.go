@@ -12,6 +12,8 @@ func TestConfigChangesApplyOnlyAtSpawnAndDeduplicate(t *testing.T) {
 	f := liveRuntime(t, ticketFixture(t))
 	f.Config.Agents[0].Model = "old"
 	agentsPass(t, f)
+	wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='org_change'")
+	wantState(t, f, "1", "SELECT count(*) FROM kv WHERE key='agent_seen:worker-1'")
 	old := specValue(t, f.Store.DB, "SELECT config_sha FROM agent WHERE name='worker-1'")
 	if len(old) != 64 {
 		t.Fatal("missing canonical hash", old)
@@ -28,7 +30,7 @@ func TestConfigChangesApplyOnlyAtSpawnAndDeduplicate(t *testing.T) {
 	agentsPass(t, f)
 	agentsPass(t, f)
 	wantState(t, f, old, "SELECT config_sha FROM agent WHERE name='worker-1'")
-	wantState(t, f, "2", "SELECT count(*) FROM log WHERE kind='org_change' AND actor='worker-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='org_change' AND actor='worker-1'")
 	detail := specValue(t, f.Store.DB, "SELECT detail FROM log WHERE kind='org_change' ORDER BY id DESC LIMIT 1")
 	if !strings.Contains(detail, "old") || !strings.Contains(detail, "new") || !strings.Contains(detail, "model") {
 		t.Fatal(detail)
@@ -134,7 +136,9 @@ func TestConfigCanonicalEnvironmentOrderAndPlainDigest(t *testing.T) {
 	agentsPass(t, f)
 	f.Config.Agents[0].Env = map[string]string{"A": "1", "B": "2"}
 	agentsPass(t, f)
-	wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='org_change'")
+	wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='org_change'")
+	f.Config.Agents[0].Model = "changed"
+	agentsPass(t, f)
 	var out bytes.Buffer
 	if err := f.Read(context.Background(), Actor{"human", "human"}, "needs-you", "", false, &out); err != nil {
 		t.Fatal(err)
@@ -179,7 +183,7 @@ func TestEveryConfigFieldIsObservedAndApplied(t *testing.T) {
 				a.Env = map[string]string{"KEY": "new"}
 			}
 			agentsPass(t, f)
-			wantState(t, f, "2", "SELECT count(*) FROM log WHERE kind='org_change'")
+			wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='org_change'")
 			detail := specValue(t, f.Store.DB, "SELECT detail FROM log WHERE kind='org_change' ORDER BY id DESC LIMIT 1")
 			if !strings.Contains(detail, `"`+field+`"`) {
 				t.Fatal(detail)

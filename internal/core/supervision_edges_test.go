@@ -84,7 +84,7 @@ func TestHookActivityRequiresCurrentSessionTimestamp(t *testing.T) {
 		})
 	}
 }
-func TestHooklessReplacementGetsOrdinaryHungLimit(t *testing.T) {
+func TestHooklessReplacementReportsDeadAtOrdinaryLimit(t *testing.T) {
 	f := liveRuntime(t, inProgressFixture(t))
 	execState(t, f, "UPDATE agent SET last_hook='pre_tool' WHERE name='worker-1'")
 	t.Setenv("JAX_LIVE_STATE", "exited")
@@ -98,9 +98,10 @@ func TestHooklessReplacementGetsOrdinaryHungLimit(t *testing.T) {
 	}
 	setNow(t, 136)
 	agentsPass(t, f)
-	if calls(t, "spawn") != 2 {
-		t.Fatal("old pre_tool inherited by replacement")
+	if calls(t, "spawn") != 1 {
+		t.Fatal("hookless replacement restarted")
 	}
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE body='worker-1 silent since spawn'")
 }
 func TestSilentRestartClockBeginsAtReplacementSpawn(t *testing.T) {
 	f := liveRuntime(t, inProgressFixture(t))
@@ -113,12 +114,12 @@ func TestSilentRestartClockBeginsAtReplacementSpawn(t *testing.T) {
 	for _, minute := range []int{33, 47} {
 		setNow(t, minute)
 		agentsPass(t, f)
-		wantState(t, f, "0", "SELECT count(*) FROM item WHERE body='worker-1 silent after restart'")
+		wantState(t, f, "0", "SELECT count(*) FROM item WHERE body='worker-1 silent since spawn'")
 	}
 	setNow(t, 48)
 	agentsPass(t, f)
 	agentsPass(t, f)
-	wantState(t, f, "1", "SELECT count(*) FROM item WHERE body='worker-1 silent after restart'")
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE body='worker-1 silent since spawn'")
 }
 func TestBudgetUsesConsecutivePassStarts(t *testing.T) {
 	f := inProgressFixture(t)

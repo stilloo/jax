@@ -18,11 +18,21 @@ from the rule. Accept wording clarifications with `jax spec accept <N>`.
 ## Reviews
 
 The `<T> done at <sha> (<ref>); review it` doorbell starts a review.
-Run judges yourself as short-lived subprocesses, such as `codex exec …`
-and `claude -p …`, rather than spawning them through the runtime. Use at
-least two model families. Union the findings, verify each against the diff,
-and never majority-vote. Record the families actually used in the review
-file's `families` array, alongside its `[[finding]]` entries. Submit it with
+Run judges yourself as short-lived subprocesses. Write `prompt.md` in the
+current directory with the diff path, the spec path, the review lenses, and
+the required output format. Use absolute paths the judges can read. Copy
+these invocations, substituting a scratch directory and the Claude model:
+
+```sh
+codex exec --skip-git-repo-check --sandbox read-only -C <scratch dir> "$(cat prompt.md)" < /dev/null > out-codex.md
+claude -p --model <model> "$(cat prompt.md)" > out-claude.md
+```
+
+Codex uses the user's default model. Both judges must finish before you
+union their findings. Use at least two model families. Union the findings,
+verify each against the diff, and never majority-vote. Record the families
+actually used in the review file's `families` array, alongside its
+`[[finding]]` entries. Submit it with
 `jax review <T> --claim n --spec-version v --head S --round r --file F`.
 Use this review file schema; a clean round contains `families` alone, with
 no `[[finding]]` entries:

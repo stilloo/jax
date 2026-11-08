@@ -3,6 +3,7 @@ package drills
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,15 @@ import (
 
 func TestDrill3Liveness(t *testing.T) {
 	h := staffedHarness(t)
+	for _, agent := range []string{"dispatcher", "worker-2"} {
+		cmd := exec.Command(filepath.Join(h.bin, "jax"), "__hook", "start")
+		cmd.Dir = h.agentHome(agent)
+		cmd.Env = append(h.environment(false), "JAX_AGENT="+agent)
+		cmd.Stdin = strings.NewReader("{}")
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("%s start hook: %s %v", agent, out, err)
+		}
+	}
 	config := filepath.Join(h.home, "config.toml")
 	data, err := os.ReadFile(config)
 	if err != nil {

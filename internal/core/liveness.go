@@ -164,6 +164,29 @@ func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 	if err != nil || w.Wake {
 		return false, err
 	}
+	if a.HookAt == "" {
+		return false, f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass silent"}, func(tx *store.Tx) error {
+			a, err := readAgent(tx, a.Name)
+			if err != nil {
+				return err
+			}
+			if a.Name == "timer" || a.Desired != "running" || a.Handle == "" || a.HookAt != "" || a.SpawnAt == "" || w.At.Sub(later(parsed(a.SpawnAt), w.Floor)) <= 15*time.Minute {
+				return nil
+			}
+			var n int
+			if err := tx.QueryRow("SELECT count(*) FROM log WHERE actor=? AND kind='dead' AND json_extract(detail,'$.reason')='silent_spawn' AND json_extract(detail,'$.generation')=?", a.Name, a.Gen).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return nil
+			}
+			if _, err := addItem(tx, "dead", "", a.Name+" silent since spawn", false); err != nil {
+				return err
+			}
+			_, err = event(tx, a.Name, "dead", "", 0, map[string]any{"reason": "silent_spawn", "generation": a.Gen})
+			return err
+		})
+	}
 	if a.Desired != "running" || !a.Eligible {
 		return false, nil
 	}
