@@ -27,10 +27,56 @@ func shortenDoorbellWaits(t *testing.T) *[]time.Duration {
 
 const roleDoorbell = "You are worker-2 in jax. Read …/worker.md, then run jax whoami"
 
-const claudeNBSPComposer = "────────────────────────────────────────────────────────────────────────────────\n❯\u00a0\n────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← 1 agent  worker-2."
+const claudeNBSPComposer = "────────────────────────────────────────────────────────────────────────────────\n❯\u00a0\n────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent  worker-2."
+
+const queuedDoorbell = "T-2 done at cdb47d2bf624f0e6def2f9f7d20ee25c9073da8b (jax/T-2-c1); review it"
+
+const claudeQueuedScreen = "❯\u00a0" + queuedDoorbell + `
+  ctrl+enter to send now
+
+✽ Gusting… (35s · ↓ 3.5k tokens · thought for 9s)
+  ⎿  Tip: Connect Claude to your IDE · /ide
+
+────────────────────────────────────────────────────────────────────────────────
+` + "❯\u00a0Press up to edit queued messages" + `
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← 1 agent
+`
+
+const claudeBusyComposer = "────────────────────────────────────────────────────────────────────────────────\n❯\u00a0" + roleDoorbell + "\n────────────────────────────────────────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← 1 agent"
+const codexBusyComposer = "• Working (35s · esc to interrupt)\n\n› " + roleDoorbell + "\n\n  100% context left · ? for shortcuts"
 
 func TestComposerState(t *testing.T) {
 	for _, tc := range []struct{ name, screen, text, want string }{
+		{"claude real queued screen", claudeQueuedScreen, queuedDoorbell, "submitted"},
+		{"claude queued sentinel", "❯\u00a0Press up to edit queued messages", roleDoorbell, "submitted"},
+		{"claude queued sentinel exact", "❯ Press up to edit queued messages later", roleDoorbell, "unknown"},
+		{"codex not Claude queued sentinel", "› Press up to edit queued messages", roleDoorbell, "unknown"},
+		{"claude earlier queued sentinel", "❯ Press up to edit queued messages\n❯ unrelated", roleDoorbell, "unknown"},
+		{"claude queued echo overrides bottom prompt", "❯\u00a0" + roleDoorbell + "\n  ctrl+enter to send now\n❯ unrelated", roleDoorbell, "submitted"},
+		{"claude queued echo second line", "❯ " + roleDoorbell + "\n\n  ctrl+enter to send now\n› unrelated", roleDoorbell, "submitted"},
+		{"claude queued echo hint too far", "❯ " + roleDoorbell + "\n\n\n  ctrl+enter to send now\n❯ unrelated", roleDoorbell, "unknown"},
+		{"claude queued echo another message", "❯ other message\n  ctrl+enter to send now\n❯ unrelated", roleDoorbell, "unknown"},
+		{"claude queued echo only exact text", "❯ " + roleDoorbell + " extra\n  ctrl+enter to send now\n❯ unrelated", roleDoorbell, "unknown"},
+		{"codex not Claude queued echo", "› " + roleDoorbell + "\n  ctrl+enter to send now\n› unrelated", roleDoorbell, "unknown"},
+		{"queued echo without prompt", roleDoorbell + "\n  ctrl+enter to send now\n❯ unrelated", roleDoorbell, "unknown"},
+		{"indented queued echo", "  ❯ " + roleDoorbell + "\n  ctrl+enter to send now\n❯ unrelated", roleDoorbell, "unknown"},
+		{"queued echo needs hint", "❯ " + roleDoorbell + "\n  send now\n❯ unrelated", roleDoorbell, "unknown"},
+		{"queued echo needs text", "❯ \n  ctrl+enter to send now\n❯ unrelated", "", "unknown"},
+		{"claude busy pending", claudeBusyComposer, roleDoorbell, "queued"},
+		{"codex busy pending", codexBusyComposer, roleDoorbell, "queued"},
+		{"codex idle pending", "› " + roleDoorbell + "\n\n  100% context left · ? for shortcuts", roleDoorbell, "pending"},
+		{"claude busy thought spinner", "✽ Gusting… (35s · thought for 9s)\n❯ " + roleDoorbell, roleDoorbell, "queued"},
+		{"claude busy tokens spinner", "✽ Gusting… (35s · ↓ 3.5k tokens)\n❯ " + roleDoorbell, roleDoorbell, "queued"},
+		{"claude spinner without busy detail", "✽ Gusting… (35s)\n❯ " + roleDoorbell, roleDoorbell, "pending"},
+		{"claude prose is not spinner", "Used 3.5k tokens · thought for 9s\n❯ " + roleDoorbell, roleDoorbell, "pending"},
+		{"claude quoted spinner", "Quoted ✽ Gusting… (35s · ↓ 3.5k tokens)\n❯ " + roleDoorbell, roleDoorbell, "pending"},
+		{"codex not Claude spinner", "✽ Gusting… (35s · ↓ 3.5k tokens)\n› " + roleDoorbell, roleDoorbell, "pending"},
+		{"echo not busy CLI", "echo> " + roleDoorbell + "\nesc to interrupt", roleDoorbell, "pending"},
+		{"busy unrelated composer", "› unrelated\nesc to interrupt", roleDoorbell, "unknown"},
+		{"busy empty composer", "› \nesc to interrupt", roleDoorbell, "submitted"},
+		{"codex busy paste placeholder", "› [Pasted Content 8192 chars]\nesc to interrupt", roleDoorbell, "queued"},
+		{"claude busy paste placeholder", "❯ [Pasted text #1 +23 lines]\nesc to interrupt", roleDoorbell, "queued"},
 		{"codex empty with footer", "› Ask Codex to do anything\n\n  100% context left · ? for shortcuts", roleDoorbell, "submitted"},
 		{"codex empty", "›", roleDoorbell, "submitted"},
 		{"codex placeholder contains short text", "› Ask Codex to do anything", "Codex", "submitted"},
@@ -98,6 +144,12 @@ func TestDoorbellSubmission(t *testing.T) {
 		reuse, fail   bool
 		phases        []phase
 	}{
+		{"claude queued screen", "❯ ", false, false, []phase{{true, []string{strings.ReplaceAll(claudeQueuedScreen, queuedDoorbell, roleDoorbell)}}}},
+		{"claude queued echo", "❯ ", false, false, []phase{{true, []string{"❯ " + roleDoorbell + "\n  ctrl+enter to send now\n❯ unrelated"}}}},
+		{"claude busy queued", "❯ ", false, false, []phase{{true, []string{claudeBusyComposer}}}},
+		{"codex busy queued", "› ", false, false, []phase{{true, []string{codexBusyComposer}}}},
+		{"reuse Claude queued text", claudeBusyComposer, true, false, nil},
+		{"reuse Codex queued text", codexBusyComposer, true, false, nil},
 		{"claude first enter", "❯ ", false, false, []phase{{true, []string{"❯ " + roleDoorbell, "❯ "}}}},
 		{"claude NBSP first enter", claudeNBSPComposer, false, false, []phase{{true, []string{strings.Replace(claudeNBSPComposer, "❯\u00a0", "❯\u00a0"+roleDoorbell, 1), claudeNBSPComposer}}}},
 		{"codex first enter", "› Ask Codex to do anything", false, false, []phase{{true, []string{pending, "› Ask Codex to do anything"}}}},

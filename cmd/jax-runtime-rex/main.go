@@ -256,9 +256,19 @@ func awaitPrompt(ctx context.Context, sid, id, cli string) error {
 }
 
 var composerOption = regexp.MustCompile(`^[ \t]*[0-9]+\.`)
+var composerSpinner = regexp.MustCompile(`(?m)^[✢✳✶✻✽✴*·].*(· thought for|tokens)`)
 
 func composerState(screen, text string) string {
 	lines := strings.Split(screen, "\n")
+	for i, line := range lines {
+		if text != "" && strings.HasPrefix(line, "❯") && strings.TrimSpace(strings.TrimPrefix(line, "❯")) == text {
+			for _, hint := range lines[i+1 : min(i+3, len(lines))] {
+				if strings.Contains(hint, "ctrl+enter to send now") {
+					return "submitted"
+				}
+			}
+		}
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		marker := ""
 		for _, candidate := range []string{"❯", "›", "echo>"} {
@@ -274,12 +284,19 @@ func composerState(screen, text string) string {
 		if composerOption.MatchString(body) || strings.ContainsAny(lines[i], "│┃║┌┐└┘╭╮╰╯") {
 			return "unknown"
 		}
+		if marker == "❯" && body == "Press up to edit queued messages" {
+			return "submitted"
+		}
+		pending := "pending"
+		if ((marker == "❯" || marker == "›") && strings.Contains(screen, "esc to interrupt")) || (marker == "❯" && composerSpinner.MatchString(screen)) {
+			pending = "queued"
+		}
 		for j, line := range lines[i:] {
 			if j == 0 {
 				line = body
 			}
 			if strings.HasPrefix(strings.TrimSpace(line), "[Pasted") {
-				return "pending"
+				return pending
 			}
 		}
 		if marker == "›" && body == "Ask Codex to do anything" {
@@ -287,7 +304,7 @@ func composerState(screen, text string) string {
 		}
 		wanted := strings.Join(strings.Fields(text), "")
 		if wanted != "" && strings.Contains(strings.Join(strings.Fields(strings.Join(lines[i:], "")), ""), wanted) {
-			return "pending"
+			return pending
 		}
 		if body == "" {
 			return "submitted"
@@ -300,6 +317,9 @@ func doorbell(ctx context.Context, s, b, text string) error {
 	screen, err := rex(ctx, "capture", "-s", s, "-b", b, "--trim")
 	if err != nil {
 		return err
+	}
+	if composerState(screen, text) == "queued" {
+		return nil
 	}
 	if composerState(screen, text) != "pending" {
 		if _, err := rex(ctx, "send", "-s", s, "-b", b, text); err != nil {
@@ -322,7 +342,7 @@ func doorbell(ctx context.Context, s, b, text string) error {
 				return err
 			}
 			screen = out
-			if composerState(screen, text) == "submitted" {
+			if state := composerState(screen, text); state == "submitted" || state == "queued" {
 				return nil
 			}
 			if !doorbellNow().Before(deadline) {
