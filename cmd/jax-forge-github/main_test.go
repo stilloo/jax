@@ -389,11 +389,15 @@ esac
 		{"MERGED", "identical", "gated", "landed", "gated"},
 		{"MERGED", "behind", "gated", "open", "live"},
 		{"MERGED", "diverged", "gated", "open", "live"},
+		{"MERGED", "diverged", "live", "landed", "live"},
+		{"MERGED", "", "live", "landed", "live"},
 		{"MERGED", "", "gated", "unknown", "gated"},
 		{"MERGED", "unexpected", "gated", "unknown", "gated"},
 		{"MERGED", "", "", "landed", "live"},
 		{"OPEN", "", "gated", "open", "live"},
+		{"OPEN", "", "live", "open", "live"},
 		{"CLOSED", "", "gated", "closed", "live"},
+		{"CLOSED", "", "live", "closed", "live"},
 	} {
 		t.Run(strings.Join([]string{tc.pr, tc.comparison, tc.head}, "/"), func(t *testing.T) {
 			t.Setenv("JAX_TEST_PR_STATE", tc.pr)

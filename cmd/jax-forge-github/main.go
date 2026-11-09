@@ -164,7 +164,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			if state == "" {
 				return fmt.Errorf("unknown PR state %q", p.State)
 			}
-			if state == "landed" && req.Head != "" {
+			if state == "landed" && req.Head != "" && req.Head != p.Head {
 				if p.MergeCommit.OID == "" {
 					return fmt.Errorf("merged PR has no merge commit")
 				}

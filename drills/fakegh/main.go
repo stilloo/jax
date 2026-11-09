@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -155,10 +156,12 @@ func run(args []string) error {
 			return err
 		}
 		branch := fmt.Sprint(pr["branch"])
-		if head, err := git("rev-parse", "refs/heads/"+branch); err == nil {
-			pr["headRefOid"] = head
-		} else if pr["headRefOid"] == nil {
-			return err
+		if pr["state"] != "MERGED" || pr["headRefOid"] == nil {
+			if head, err := git("rev-parse", "refs/heads/"+branch); err == nil {
+				pr["headRefOid"] = head
+			} else if pr["headRefOid"] == nil {
+				return err
+			}
 		}
 		switch args[1] {
 		case "view":
@@ -199,11 +202,26 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := git("update-ref", target, fmt.Sprint(pr["headRefOid"])); err != nil {
+			merged := fmt.Sprint(pr["headRefOid"])
+			if slices.Contains(args, "--squash") {
+				base, err := git("rev-parse", target)
+				if err != nil {
+					return err
+				}
+				tree, err := git("rev-parse", merged+"^{tree}")
+				if err != nil {
+					return err
+				}
+				merged, err = git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", base, "-m", "squash PR "+args[2])
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := git("update-ref", target, merged); err != nil {
 				return err
 			}
 			pr["state"] = "MERGED"
-			pr["mergeCommit"] = map[string]any{"oid": pr["headRefOid"]}
+			pr["mergeCommit"] = map[string]any{"oid": merged}
 		case "close":
 			if pr["state"] == "MERGED" {
 				return fmt.Errorf("pull request already merged")
