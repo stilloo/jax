@@ -1,0 +1,452 @@
+# jax v0.2a tickets. Cut by hand as the dispatcher this one time:
+#   JAX_AGENT=dispatcher jax ticket add docs/plans/v0.2a-tickets.toml
+# Spec: docs/design/v0.2a.md (frozen 2026-11-09). Plan: docs/plans/v0.2a-build.md.
+# Every body assumes the worker has read the spec at the path `jax whoami`
+# prints and the plan's section 2 (pinned interfaces) in its worktree.
+
+[[ticket]]
+id = "T-1"
+title = "Architect role, jax ask, jax inbox --all, asker in needs-you, plugin resolution"
+owns = ["S-1", "S-4", "S-5", "S-18"]
+deps = []
+size = "m"
+body = '''
+Build spec [S-1], [S-4], [S-5], [S-18]. Pinned shapes: plan section 2,
+"Roles and permissions", "jax ask", "jax inbox --all", "needs-you text",
+"Plugin resolution".
+
+Write set (nothing else): internal/core/actor.go, internal/core/config.go
+(role validation only: accept "architect"; do not add fields), internal/core/
+messages.go, internal/core/digest.go, a new internal/core/ask.go (the ask
+logic; it may call the package's unexported helpers such as addItem in
+queries.go), internal/core/requests.go (only to extract the option
+rendering of req needs-user into a helper both commands call), cmd/jax/
+(command table and dispatch), internal/backend/ (new Resolve),
+internal/runtime/client.go, internal/forge/client.go, and their tests.
+
+1. Role. The loader accepts role = "architect"; any number of architects,
+   distinct names. Allowed(): an architect collapses to the class "agent"
+   for every command except where the table names "architect" explicitly;
+   add "ask": {"architect", false} and make "ticket add" allow
+   "human dispatcher architect" (human still a violation). jax list shows
+   available=false for an architect; passAssign never picks it (it already
+   picks role == "worker"; add a test that proves it).
+2. jax ask. A write command as pinned: a question item with ticket NULL,
+   created_by the actor, options rendered as req needs-user renders them
+   (see cmd/jax/main.go:147 and internal/core/requests.go "needs-user"),
+   --urgent honoured, the new id printed. Rejected (exit 3) for any actor
+   that is not an architect, including the dispatcher and the human.
+3. jax inbox --all: as pinned; nothing marked read; unchanged without the
+   flag.
+4. needs-you: a ticketless item renders as "N-7 question (architect)" in the
+   text digest; --json unchanged.
+5. Plugin resolution: backend.Resolve as pinned, used by both clients.
+
+Tests (fake runtime, test clock, never real CLIs): the permission table
+rows (architect ask allowed; dispatcher and human ask rejected; architect
+ticket add allowed with no violation row; architect req start rejected as
+a non-owner); ask creates the item with the pinned fields and the dispatcher
+doorbell of pass step 11 lists it; inbox --all returns read messages and
+leaves read_at untouched; needs-you text and json for a ticketless item;
+Resolve prefers a sibling of the executable and falls back to the bare name.
+
+Done when make test passes, the spec lines above are built as written, and
+req done carries the head. Report make lines in the commit message.
+Do not touch spec.go, answers.go, tickets.go, effects.go, liveness.go,
+pass.go, roles.go, reads.go, config_changes.go or roles/: other tickets own
+them. A pinned shape that cannot be built as written is a req needs-user,
+not a deviation.
+'''
+
+[[ticket]]
+id = "T-2"
+title = "Freeze and answer doorbells, cut flags"
+owns = ["S-6", "S-7", "S-8", "S-9", "S-23"]
+deps = ["T-1"]
+size = "m"
+body = '''
+Build spec [S-6], [S-7], [S-8], [S-9], [S-23]. Pinned shapes: plan section
+2, "kv keys", "Freeze", "Answer doorbell", "Ticket add flags".
+
+Write set (nothing else): internal/core/spec.go, internal/core/answers.go,
+internal/core/tickets.go, the spec freeze call site in cmd/jax/ (pass the
+file argument through), and their tests.
+
+1. Freeze (spec.go Freeze): the signature becomes Freeze(tx, text,
+   FreezeArgs{Path, Architects}) as pinned; Spec has no config, so
+   cmd/jax/write.go builds Architects (name -> home) from the loaded config
+   and appliedConfig next to the core.Spec literal. Order of checks as
+   pinned: no-op, no [S-n] lines, live tickets, then any cut_pending:* key
+   (reason "tickets of v<n> not yet cut by <name>", exit 3), then save.
+   After save, when args.Path lies under one of the architect homes
+   (store.RelativeWithin, symlinks on both sides): close that architect's
+   open ticketless question items with answer "frozen as v<n>" (answered_by
+   the freezing actor, no taste line), set cut_pending:<name> = v<n>, queue
+   the outbox row "spec v<n> frozen; cut tickets" to it. A no-op or refused
+   freeze has none of these effects; any other path rings nobody and sets
+   nothing.
+2. Answer (answers.go): after a question item with no ticket created by a
+   configured architect becomes answered, queue "<id> answered: <text>" to
+   that architect, full text. Items created by pass or the dispatcher
+   (dead, clarified) ring nobody. Any text works, including "revise: ..."
+   ([S-9]); there is no new command and the handover item has no option.
+3. Ticket add (tickets.go AddTickets): on the applied path only, delete
+   every cut_pending:* key and set restart_pending:<name> = cut for each
+   deleted key, whoever the actor was ([S-23]). A rejected add (exit 3)
+   writes nothing.
+
+Tests: freeze from a path under an architect home (closes exactly that
+architect's open questions and not a second architect's, sets the key,
+queues the doorbell, no taste row); freeze from any other path (no
+effects); identical text is a no-op before the cut_pending check; with no live
+ticket and cut_pending set directly in kv, a new-version freeze is refused
+with the cut_pending reason, and the same freeze is applied once the key
+is deleted (the live-ticket refusal still comes first: after a real ticket
+add the new tickets are live, so prove the key alone this way); a
+successful ticket add deletes every cut_pending key; a rejected ticket add
+leaves cut_pending and sets no restart_pending; a successful add by the dispatcher also sets
+restart_pending; answer by the human and answer --rule by the dispatcher
+each ring the asker with the text; an answered dead item rings nobody.
+
+Done when make test passes and the lines above are built as written.
+Do not touch effects.go, liveness.go, pass.go, roles.go, reads.go,
+config_changes.go, actor.go or roles/.
+'''
+
+[[ticket]]
+id = "T-3"
+title = "Delivery order: role doorbell first, hold while restart_pending"
+owns = ["S-11"]
+deps = []
+size = "s"
+body = '''
+Build spec [S-11]. Pinned shapes: plan section 2, "Role doorbell
+identification", "Delivery rules", "kv keys".
+
+Write set (nothing else): internal/core/effects.go and its tests
+(effects_test.go, delivery_fifo_test.go, delivery_restart_test.go).
+
+In deliverThrough and deliverOne: (1) when kv restart_pending:<agent>
+exists, deliver nothing to that agent, return false, count no attempt;
+(2) an agent's undelivered role doorbell (text starting "You are <name> in
+jax.") is delivered before any other undelivered row of that agent whatever
+its id; the rest follow in id order; a failed or held role doorbell holds
+the rest as the existing FIFO barrier does. Both the pass's step 2 and
+every command's after-commit delivery call these functions, so both honour
+both rules; prove it for both entry points.
+
+Tests: a human send committed before the spawn is delivered after the role
+doorbell; a send committed after the spawn and delivered by its own
+after-commit path still follows the role doorbell when that is undelivered;
+rows wait while restart_pending exists and flow once the key is deleted,
+with attempts unchanged; the existing FIFO and give-up tests still pass.
+
+Done when make test passes. Do not touch pass.go or liveness.go (T-4) or
+any other file. The kv key is written by T-2 and T-4; this ticket only
+reads it, by the pinned name.
+'''
+
+[[ticket]]
+id = "T-4"
+title = "Restarts: cut, unconsumed, the architect's hung form"
+owns = ["S-10", "S-12", "S-13"]
+deps = ["T-1"]
+size = "m"
+body = '''
+Build spec [S-10], [S-12], [S-13]. Pinned shapes: plan section 2, "kv
+keys", "Idle", "Restarts", "Role doorbell identification".
+
+Write set (nothing else): internal/core/liveness.go, internal/core/pass.go
+(step 3, passAgents, and reserveRestart's callers; not the spawn/adoption
+code around the role doorbell, which T-5 owns, except the one DELETE of
+restart_pending:<name> inside the adoption transaction), and their tests.
+
+1. cut restart ([S-10]): in step 3 after the status read, an agent with
+   restart_pending:<name> that is idle (status idle, or unsupported with
+   last hook stop) is restarted through the normal path with reason "cut".
+   reserveRestart skips the one-hour cap for reason cut, and the cap count
+   for every reason excludes rows whose reason is cut; no dead item for a
+   cut. The key is deleted in the adoption transaction of the next spawn,
+   as the first statement of that transaction, before applySpawnConfig
+   (T-5 adds a gate there that must not see the key).
+2. unconsumed restart ([S-13]): as pinned, every agent, in step 3, never in
+   a wake pass; fires when now is 15 minutes or more after the latest of
+   the delivery's at, the agent's last hook, and kv.last_wake_at; counted
+   toward the cap; the restart row's detail carries "delivery": <delivered
+   log id>, which blocks a repeat for the same delivery.
+3. Architect hung form ([S-12]): hung() evaluates an agent whose applied
+   role is architect without the in_progress-ticket condition and only for
+   a last hook pre_tool older than 2 h; the 15-minute branch never applies
+   to an architect. Progress, nudge and over-time rules key on tickets and
+   must not fire for it (prove with a test). The silent-since-spawn dead
+   item and the give-up restart stay as they are for every agent.
+
+Tests on the test clock: cut fires only when idle and leaves the cap
+untouched in both directions (a fourth restart after three cuts is still
+allowed; three automatic restarts plus a cut raise no dead item);
+unconsumed fires for an idle agent 15 min after a delivery nobody consumed,
+not for a busy one (a pre_tool hook after the delivery resets the clock),
+not twice for one delivery, not in a wake pass, and is floored by the wake
+floor; a pre_tool older than 2 h restarts an architect while a stop hook
+older than 15 min does not; no progress, nudge or over-time row for an
+architect.
+
+Done when make test passes. Do not touch effects.go (T-3), roles.go,
+reads.go, config.go, config_changes.go (T-5) or roles/.
+'''
+
+[[ticket]]
+id = "T-5"
+title = "Role files: .shipped records and refresh, role_file, role-change gating, whoami briefing"
+owns = ["S-2", "S-3", "S-20", "S-22", "S-24"]
+deps = ["T-1", "T-4", "T-6"]
+size = "m"
+body = '''
+Build spec [S-2], [S-3], [S-20], [S-22], [S-24]. Pinned shapes: plan
+section 2, "Role files", "role_file", "Role-change gating", "whoami
+additions", "Role doorbell identification", "kv keys".
+
+Write set (nothing else): internal/core/roles.go, internal/core/reads.go,
+internal/core/config.go (the role_file field and its validation only),
+internal/core/config_changes.go, internal/core/pass.go (the spawn step
+only: writeRoleFiles call, the role_file check, the role doorbell path),
+and their tests. roles/ is T-6's and already holds architect.md and
+previous/; do not edit it.
+
+1. Role files ([S-2], [S-22]): writeRoleFiles writes worker.md,
+   dispatcher.md and architect.md with .shipped records and applies the
+   refresh rules exactly as pinned through the pure roleFileState function
+   (store copy vs record vs embedded vs previous). jax list recomputes the
+   same function at list time, nothing persisted, and prints
+   "roles/<role>.md edited, behind the shipped text" for each such role.
+   A user's edit is never overwritten.
+2. role_file ([S-24]): the field, its json tag, the "~/" expansion, the
+   $JAX_HOME resolution and the stores/ refusal as pinned; part of
+   configBlock only when non-empty, so existing snapshots are unchanged at
+   the install and a set value is an org_change that applies at the next
+   spawn; not gated by the role-change rule. The role doorbell names the
+   role_file path when set, else the store copy. A set role_file that
+   cannot be read at spawn is an agentFailure("role file <name>") before
+   spawnRequest. jax never writes, records or lists that file.
+3. Role-change gating ([S-20]): a role change to or from architect also
+   stays pending while the agent has an open question item it created, or
+   cut_pending:<name> or restart_pending:<name> exists, in both places
+   config_changes.go applies the claims rule. T-4 deletes
+   restart_pending:<name> as the first statement of the adoption
+   transaction, before applySpawnConfig; rely on that order.
+4. whoami ([S-3]): the origin line for every agent; for an architect its
+   question items with state, body head and answer, and the two flags when
+   set, in the pinned formats. An architect has no claim worktree; the
+   existing cwd rule (home → agent) gives it its identity; add a test.
+
+Tests: first spawn writes copy and record; an unedited copy is replaced
+when the embedded text changes; an edited copy is left and listed; a v0
+store copy with no record equal to previous/ is refreshed, one equal to the
+embedded text gets a record, any other is treated as edited and listed;
+role_file doorbell text; a spawn with role_file leaves that file's bytes
+untouched, writes no record for it and jax list prints nothing for it;
+missing role_file fails the spawn without adoption and without a dead
+item; "~/x.md" and a relative value resolve as pinned; a role_file under
+$JAX_HOME/stores/ is refused by the loader; a role_file change produces an
+org_change row, while a config without role_file matches a v0-shaped
+agent_seen snapshot exactly (no org_change, no change_pending at the
+install); the gating cases for a change to and from architect, and an
+unchanged rule for worker-to-dispatcher; whoami output for an architect
+with one answered and one open item and both flags.
+
+Done when make test passes. Do not touch effects.go, liveness.go,
+spec.go, answers.go, tickets.go, actor.go or roles/.
+'''
+
+[[ticket]]
+id = "T-6"
+title = "Role texts: roles/architect.md, dispatcher and worker additions, roles/previous"
+owns = ["S-14", "S-15", "S-16", "S-17"]
+deps = []
+size = "l"
+body = '''
+Build spec [S-14], [S-15], [S-16], [S-17] and prepare the embed for T-5.
+[S-14] is role text: the recording of message ids, queue.md, and the start
+rules go into architect.md verbatim; the persistence of the agent home is
+existing v0 behaviour and jax inbox --all is built by T-1 (use its pinned
+shape).
+
+Write set (nothing else): roles/architect.md (new), roles/dispatcher.md,
+roles/worker.md, roles/previous/worker.md and roles/previous/dispatcher.md
+(new), roles/roles.go (the go:embed directive only), roles/roles_test.go
+(new).
+
+0. First, before any edit: copy the current roles/worker.md and
+   roles/dispatcher.md byte for byte to roles/previous/. Then set the
+   directive to embed worker.md dispatcher.md architect.md previous.
+   go build ./... must pass.
+1. roles/architect.md ([S-15]; outline in spec section 7, about 500 lines):
+   port h2's front-door skills as role text in D15's order. Source: the
+   SKILL.md files under ~/projects/h2/internal/config/templates/styles/
+   opinionated/skills/ (shaping, plan-architect, plan-draft, plan-review,
+   plan-incorporate, plan-orchestrate, plan-seam-review, plan-to-beads,
+   stress-test, plan-tighten, plan-summarize,
+   plan-work-completion-signoff, e2e-wiring-review), MIT, Danny Cosson:
+   put one attribution line at the top. Keep: frame with the Source
+   section (the human's words verbatim); the shaping doc (requirements
+   table R, shape table S, binary fit check, flags); the question panel
+   across two model families as subprocesses (codex exec and claude -p);
+   the interview one jax ask at a time showing the full R and S tables
+   with changes marked, including one question for the idea's reserved
+   decisions with the store's current list (jax whoami prints it) as the
+   default, and "batch" from the human switching the idea to one batch
+   item; spike files and the "Probe approval:" item before any probe,
+   probes in a scratch directory, deleted, an unresolved flag fails the
+   handover; the spec with [S-n], [R-n], Decisions (why, rejected, who)
+   and declared departures; review rounds (independent judges across two
+   families, union then verify, disposition tables in the doc, review
+   files kept under reviews/, h2's stop rules: at most three findings and
+   no P0/P1 for two rounds, or zero findings for one round after three),
+   simplification and tightening passes, stress-test; the "Handover:" item
+   in the sign-off shape (absolute spec path, branch, commit, rounds,
+   findings by severity, incorporation rate, not incorporated with
+   rationale, open questions must be zero, reserved decisions,
+   recommendation, the two replies: jax spec freeze <path> or jax answer N
+   "revise: ...", both run from the factory clone, no --option); on
+   "spec v<n> frozen; cut tickets" write tickets.toml (ids continuing the
+   store's sequence from jax list; title, body, owns, deps, size,
+   external_id for a Linear id; reserved decisions on each; a verification
+   ticket last depending on every other), commit and push, then jax ticket
+   add tickets.toml, on exit 3 fix coverage and retry, then stop (the pass
+   restarts you). Also: who you are (one idea at a time; jax whoami and
+   jax inbox on every doorbell; read queue.md first; write the idea to
+   frame.md or queue.md by message id before anything else; never touch
+   the store, the user's clone or any claim worktree; your clone of the
+   origin whoami prints lives in your home; branch jax/idea-<slug>; files
+   docs/design/<slug>/{frame.md,shaping.md,spec.md,spikes/,reviews/,
+   tickets.toml}); what a send from the human means while an idea is open
+   (context into frame.md's Context section, never an answer; "idea: ..."
+   goes to queue.md); the start rules of spec [S-14] verbatim; "drop it";
+   jax inbox --all after a restart. Exclude h2's chat-tool mechanics, beads
+   commands, babysit and retro. The exact command shapes are pinned in the
+   plan's section 2 (jax ask, jax inbox --all, whoami lines).
+2. roles/dispatcher.md ([S-16], about 15 lines): architect questions get
+   the same first look as worker questions; never answer a reserved
+   decision, a "Handover:" item or a "Probe approval:" item, leave them
+   for the human; the verification ticket is reviewed like any other.
+3. roles/worker.md ([S-17], about 20 lines, section "Verification
+   tickets"): in a temporary JAX_HOME with the worktree build, compare the
+   code to the spec [S-n] by [S-n] and grade each deviation cosmetic,
+   structural, contractual or missing; run the wiring review (every
+   command, flag, pass step, doorbell and kv key the spec names is reached
+   from a real entry point: the command table, the pass step list or a
+   role file, and is exercised by the drill the ticket names) and that
+   drill; file gaps as req needs-user or spec propose; push the report as
+   docs/verification/<spec>-v<n>.md; a failing drill means the ticket is
+   not done.
+
+Tests: go build and go vet pass; roles/roles_test.go (package roles)
+asserts that Files holds the five paths and that previous/worker.md and
+previous/dispatcher.md have exactly these SHA-256 digests of the v0 texts:
+worker fe94246b94258e7d574e9e527ce5d8e648d1181d6885b1b7f08953538cca6ba9,
+dispatcher ebf8446a9efd96e6505bfd273ffe9865658d32b6611324b3bca97e859bd50a55.
+
+Done when make test passes. Do not touch any Go file outside
+roles/roles.go and roles/roles_test.go.
+'''
+
+[[ticket]]
+id = "T-7"
+title = "Drill 6 (front door) and the drills README"
+owns = ["S-19", "S-21"]
+deps = ["T-1", "T-2", "T-3", "T-4", "T-5", "T-6"]
+size = "l"
+body = '''
+Build spec [S-19] and [S-21].
+
+Write set (nothing else): drills/ (a new drill6_test.go, TestDrill6FrontDoor,
+plus helpers in harness_test.go if needed) and drills/README.md.
+
+Drill 6 runs on the fake runtime with the test clock. Add the architect
+agents (two for the last clause) through a drill-6-only helper that
+extends the harness config and the scenario's role doorbell list; drills
+2 to 5 must keep their current config, spawns and events (newHarness and
+scenario() hardcode three agent names today). The harness asserts zero
+side_effect rows at cleanup; the missing-role_file clause produces exactly
+one by design (agentFailure writes "failed:..." with detail "role file
+<name>"), so that clause runs in its own harness with an explicit
+allowance, the way expectedViolations works, and asserts that one row.
+Prove every clause of [S-19] as a named sub-test, in the spec's order: send before the spawn delivered after
+the role doorbell, and a send committed after the spawn delivered by its
+own after-commit path still after it; an unedited store role file
+refreshed at spawn and an edited one left alone and listed by jax list; a
+pre_tool hook older than 2 h restarts an architect while an old stop hook
+does not; ask creates a ticketless item that needs-you lists with the
+asker; a dispatcher answer --rule and a human answer each ring the asker
+with the text; a dead item answered rings nobody; a freeze from a path
+under the architect's home closes its open questions, sets cut_pending and
+rings it; a freeze from another path does none of that; a second freeze is
+refused while cut_pending exists; ticket add by the architect lands open
+tickets the pass assigns, clears cut_pending, sets restart_pending; a
+rejected ticket add sets nothing; deliveries are held while
+restart_pending exists; the cut restart fires only when idle and leaves
+the cap untouched; whoami prints the architect's items, flags and the
+origin URL; the unconsumed restart fires for an idle agent after 15
+minutes and not for a busy one; an agent with role_file gets a role
+doorbell naming that path, no refresh and no edited-copy line, a missing
+role_file fails the spawn without adoption, a role_file under
+$JAX_HOME/stores/ is refused by the loader, and a role_file change logs
+org_change and applies at the next spawn; two architects configured, one
+idea each, independent (items, homes, flags).
+
+README ([S-21]): a "Drill 6: front door" section in the style of the
+others; a note that an agent's PATH is $JAX_HOME/bin followed by the
+spawning pass's PATH, that an fnm multishell entry in it may not outlive
+the shell that ran jax up, and that [[agent]] env.PATH pins a stable one;
+the v0.2a install step (jax down, install, jax up; the first spawn
+refreshes unedited store role files; an edited copy is refreshed only by
+deleting it); role_file in one paragraph.
+
+Done when make test and make drills pass. Do not touch any file outside
+drills/.
+'''
+
+[[ticket]]
+id = "T-8"
+title = "Verification of v0.2a against the spec"
+owns = []
+deps = ["T-1", "T-2", "T-3", "T-4", "T-5", "T-6", "T-7"]
+size = "l"
+body = '''
+Verification ticket: sign off the merged code against docs/design/v0.2a.md
+requirement by requirement, run the wiring review and drill 6, and push
+the report. This body carries the procedure because the factory's
+worker.md is still v0's.
+
+Write set: docs/verification/v0.2a-v1.md only. Fix nothing yourself.
+
+1. Build in your worktree: make build (never go install). Create a
+   temporary JAX_HOME (mktemp -d) and run make test and make drills with
+   JAX_HOME pointing at it. Record the results and make lines.
+2. Sign-off, [S-1] through [S-24] in order: for each line quote the
+   requirement, name the code that implements it (file and function), the
+   test that proves it, and grade any deviation cosmetic (wording or
+   naming), structural (same behaviour, different shape), contractual
+   (behaviour differs from the line) or missing. Check the pinned
+   interfaces of docs/plans/v0.2a-build.md section 2 the same way.
+3. Wiring review: list every command, flag, pass step, doorbell text, kv
+   key, restart reason and role file the spec names, and for each show it
+   is reached from a real entry point (the cmd/jax command table, the pass
+   step list in pass.go, or a role file) and exercised by drill 6 or a
+   named test. Anything reachable only from tests is a finding.
+4. Run drill 6 alone (go test -count=1 -run TestDrill6FrontDoor ./drills/)
+   and quote its output. A failing drill means this ticket is not done:
+   file the failure and stop.
+5. Gaps: a contractual or missing grade, a wiring finding, or a failing
+   test is filed with jax req needs-user T-8 --claim n "<finding>" (one
+   item per finding, with the option "fix in a new ticket" and the option
+   "accept as is"); a wording-only gap in the spec goes to jax spec propose
+   --clarify. Do not fix code in this ticket.
+6. Push docs/verification/v0.2a-v1.md on your branch with: the build and
+   test results, make lines against the budget (core +400 over 7,767),
+   the sign-off table, the wiring table, the drill 6 output, and the list
+   of items filed. Then req done.
+
+Done when the report is pushed and no filed finding is open, or every open
+finding is answered "accept as is" by the human.
+'''
