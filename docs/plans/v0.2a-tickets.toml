@@ -69,13 +69,16 @@ Build spec [S-6], [S-7], [S-8], [S-9], [S-23]. Pinned shapes: plan section
 2, "kv keys", "Freeze", "Answer doorbell", "Ticket add flags".
 
 Write set (nothing else): internal/core/spec.go, internal/core/answers.go,
-internal/core/tickets.go, the spec freeze call site in cmd/jax/ (pass the
-file argument through), and their tests.
+internal/core/tickets.go, a new internal/core/architects.go (the exported
+ArchitectHomes helper pinned in the plan; it may call the package's
+unexported appliedConfig), the spec freeze call site in cmd/jax/write.go
+(pass the file argument and factory.ArchitectHomes(tx) through), and their
+tests.
 
 1. Freeze (spec.go Freeze): the signature becomes Freeze(tx, text,
    FreezeArgs{Path, Architects}) as pinned; Spec has no config, so
-   cmd/jax/write.go builds Architects (name -> home) from the loaded config
-   and appliedConfig next to the core.Spec literal. Order of checks as
+   cmd/jax/write.go passes factory.ArchitectHomes(tx) (name -> home, built
+   from the applied snapshot role) next to the core.Spec literal. Order of checks as
    pinned: no-op, no [S-n] lines, live tickets, then any cut_pending:* key
    (reason "tickets of v<n> not yet cut by <name>", exit 3), then save.
    After save, when args.Path lies under one of the architect homes
@@ -167,11 +170,17 @@ restart_pending:<name> inside the adoption transaction), and their tests.
    reserveRestart skips the one-hour cap for reason cut, and the cap count
    for every reason excludes rows whose reason is cut; no dead item for a
    cut. The key is deleted in the adoption transaction of the next spawn,
-   as the first statement of that transaction, before applySpawnConfig
-   (T-5 adds a gate there that must not see the key).
+   immediately after the adoption UPDATE ... RETURNING 1 has returned a
+   row and before applySpawnConfig (T-5 adds a gate there that must not
+   see the key). Not before the UPDATE: the no-op return on a failed CAS
+   commits the transaction and would clear the flag without an adoption.
 2. unconsumed restart ([S-13]): as pinned, every agent, in step 3, never in
-   a wake pass; fires when now is 15 minutes or more after the latest of
-   the delivery's at, the agent's last hook, and kv.last_wake_at; counted
+   a wake pass; a delivery is overdue when now is 15 minutes or more after
+   the latest of its at, the agent's last hook, and kv.last_wake_at; any
+   overdue unconsumed delivery of the current spawn fires the restart
+   (oldest first; a newer delivery never postpones an older one); a prompt
+   hook with a log id above the delivery's delivering marker makes it
+   consumed, including one that lands before the delivered row; counted
    toward the cap; the restart row's detail carries "delivery": <delivered
    log id>, which blocks a repeat for the same delivery.
 3. Architect hung form ([S-12]): hung() evaluates an agent whose applied
@@ -182,12 +191,17 @@ restart_pending:<name> inside the adoption transaction), and their tests.
    item and the give-up restart stay as they are for every agent.
 
 Tests on the test clock: cut fires only when idle and leaves the cap
-untouched in both directions (a fourth restart after three cuts is still
-allowed; three automatic restarts plus a cut raise no dead item);
-unconsumed fires for an idle agent 15 min after a delivery nobody consumed,
-not for a busy one (a pre_tool hook after the delivery resets the clock),
-not twice for one delivery, not in a wake pass, and is floored by the wake
-floor; a pre_tool older than 2 h restarts an architect while a stop hook
+untouched in both directions (one automatic restart plus a cut in the
+hour still allows a second automatic restart; after two automatic
+restarts in the hour, when a third automatic one would be refused with a
+dead item, a cut still runs and raises none); the key is cleared only by
+a successful adoption (a failed CAS leaves it); unconsumed fires for an
+idle agent 15 min after a delivery nobody consumed, not for a busy one (a
+pre_tool hook after the delivery resets the clock), never for a consumed
+delivery (a prompt hook after the delivering marker, including one before
+the delivered row), for an older overdue delivery even when a newer one is
+fresh, not twice for one delivery, not in a wake pass, and is floored by
+the wake floor; a pre_tool older than 2 h restarts an architect while a stop hook
 older than 15 min does not; no progress, nudge or over-time row for an
 architect.
 
@@ -232,8 +246,9 @@ previous/; do not edit it.
    stays pending while the agent has an open question item it created, or
    cut_pending:<name> or restart_pending:<name> exists, in both places
    config_changes.go applies the claims rule. T-4 deletes
-   restart_pending:<name> as the first statement of the adoption
-   transaction, before applySpawnConfig; rely on that order.
+   restart_pending:<name> in the adoption transaction right after the
+   adoption UPDATE succeeds and before applySpawnConfig; rely on that
+   order.
 4. whoami ([S-3]): the origin line for every agent; for an architect its
    question items with state, body head and answer, and the two flags when
    set, in the pinned formats. An architect has no claim worktree; the
@@ -387,7 +402,8 @@ rejected ticket add sets nothing; deliveries are held while
 restart_pending exists; the cut restart fires only when idle and leaves
 the cap untouched; whoami prints the architect's items, flags and the
 origin URL; the unconsumed restart fires for an idle agent after 15
-minutes and not for a busy one; an agent with role_file gets a role
+minutes, not for a busy one, and not for a delivery the session consumed
+with a prompt hook; an agent with role_file gets a role
 doorbell naming that path, no refresh and no edited-copy line, a missing
 role_file fails the spawn without adoption, a role_file under
 $JAX_HOME/stores/ is refused by the loader, and a role_file change logs
