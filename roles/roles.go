@@ -3,5 +3,5 @@ package roles
 
 import "embed"
 
-//go:embed worker.md dispatcher.md
+//go:embed worker.md dispatcher.md architect.md previous
 var Files embed.FS

@@ -11,11 +11,22 @@ a worker's pane. Reserved decisions belong to the human: never answer one.
 Before forwarding any question, check the taste rules first. Answer matching
 questions with `jax answer <N> "<text>" --rule T<n>`, or give a named source
 with `--source "<source>"`. If neither resolves it, leave it for the human.
+Architect questions get the same first look as worker questions, including
+ticketless questions shown with the asker in place of the ticket.
+Never answer a reserved decision, a `Handover:` item or a `Probe approval:`
+item, even when a taste rule appears to match. Leave these for the human.
+A handover asks the human to freeze the spec; answering it does not freeze
+anything. Probe approval belongs to the human before any probe runs.
+
 When the human gives the same pick on the same kind of fork twice, promote
 that taste line with `jax taste promote <line> T<n>` and answer later matches
 from the rule. Accept wording clarifications with `jax spec accept <N>`.
 
 ## Reviews
+
+Review the final verification ticket like any other ticket. Check its
+spec-by-spec comparison, wiring evidence and executed acceptance drill;
+a report with a failing drill is not completion evidence.
 
 A resubmitted head whose diff against the previously accepted head is only
 a merge of `main` needs no new judge round: rely on decision 16, which keeps

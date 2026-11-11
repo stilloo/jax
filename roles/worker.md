@@ -24,6 +24,32 @@ merge `origin/main`, push, and resubmit `req done` with the new head.
 Pass `--claim` on every `req`. When stale, reread the current spec and run
 `jax req reread <T> --claim n --version v` before continuing.
 
+## Verification tickets
+
+Use the worktree build in a temporary `JAX_HOME`, isolated from the live
+factory. Compare the code to the frozen spec `[S-n]` by `[S-n]`, citing
+implementation and executed test evidence for every requirement.
+Grade every deviation: cosmetic (names or layout, behavior identical),
+structural (internal design differs, contracts preserved), contractual
+(an observable interface or data flow differs), or missing (specified
+behavior or tests absent). Resolve structural gaps before sign-off;
+contractual or missing behavior prevents a complete sign-off.
+
+Run the wiring review: every command, flag, pass step, doorbell and kv key
+the spec names must be reached from a real entry point in the command
+table, pass step list or a role file, and exercised by the drill the ticket
+names. Trace each path through its handlers, persistent state and effects,
+with code references and the test that actually runs it. Existing internal
+functions or test files alone do not prove the flow is connected.
+
+Execute that drill with the worktree build and retain its results. File
+gaps with `jax req needs-user <T> --claim n "<gap>" --option "<choice>"`
+or `jax spec propose --patch <file> --tickets <T> "<why>"`; never amend
+the frozen spec yourself. Push the report as
+`docs/verification/<spec>-v<n>.md`, naming the spec version, tested commit,
+requirement comparison, deviation grades, wiring paths and drill outcome.
+A failing drill means the ticket is not done.
+
 ## Questions and peers
 
 A reserved decision or any question the spec does not answer requires
