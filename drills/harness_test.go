@@ -31,6 +31,10 @@ type harness struct {
 	env                           map[string]string
 	now                           time.Time
 	db                            *sql.DB
+	expectedSideEffects           string
+	// extraAgents are configured beyond the dispatcher and two workers; the
+	// scenario gives each of them a role step too.
+	extraAgents []string
 }
 
 type runtimeEvent struct {
@@ -122,7 +126,11 @@ cli=['scripted-worker']
 			want = "0"
 		}
 		h.want(want, "SELECT count(*) FROM log WHERE kind='violation'")
-		h.want("0", "SELECT count(*) FROM log WHERE kind='side_effect'")
+		sideEffects := h.expectedSideEffects
+		if sideEffects == "" {
+			sideEffects = "0"
+		}
+		h.want(sideEffects, "SELECT count(*) FROM log WHERE kind='side_effect'")
 		var state map[string]struct{ Failure string }
 		data, err := os.ReadFile(filepath.Join(h.fake, "state.json"))
 		if err == nil {
@@ -229,7 +237,7 @@ owns=['S-2']
 func (h *harness) scenario(text string) {
 	h.t.Helper()
 	var roles strings.Builder
-	for _, name := range []string{"dispatcher", "worker-1", "worker-2"} {
+	for _, name := range append([]string{"dispatcher", "worker-1", "worker-2"}, h.extraAgents...) {
 		fmt.Fprintf(&roles, "[[agent.%s.step]]\non='You are %s in jax.'\n", name, name)
 	}
 	h.write(filepath.Join(h.fake, "scenario.toml"), roles.String()+text)

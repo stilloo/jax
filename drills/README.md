@@ -17,7 +17,8 @@ Merging changes that PR's state to `MERGED`, representing the human merge
 click, and the pass detects it.
 
 Every drill must have **zero violation log rows**, zero failed side effects,
-and no failed fake scenario. The dispatcher creates tickets, assigns work,
+and no failed fake scenario. Drill 6's missing-`role_file` store is the one
+exception: it expects exactly the failed spawn's side-effect row. The dispatcher creates tickets, assigns work,
 and submits reviews, so these actions do not count as human violations.
 The separate `TestRoleDoorbellPrecedesHumanAssignment` regression deliberately
 makes one human `assign` write and asserts exactly its counted violation;
@@ -163,6 +164,83 @@ assertions run for both forges.
 the old review fails the gate, the new review passes, and the gated merge
 is detected without a violation.
 
+## Drill 6: front door
+
+Test: `TestDrill6FrontDoor`, one named sub-test per clause of [S-19]. The
+config adds architects (`role = 'architect'`, a scripted CLI, a role step in
+the scenario) and a one-hour `pass_every`, so clock advances of up to two
+hours between passes do not read as laptop sleep. Five stores keep clauses
+that need a clean state apart: the main store with one architect, a fresh
+store for the hand-written freeze and the rejected cut, a `role_file` store,
+a missing-`role_file` store, and a store with two architects. Before each
+clock advance the agents not under test record a `prompt` hook, so the
+idle-doorbell restart fires only where a clause means it to.
+
+1. A human `send` before the architect's first spawn is delivered after its
+   role doorbell. The fake session then exits; the drill holds the delivery
+   lock of the replacement's role row through the pass, so the role waits.
+   A second `send` delivers both through its own after-commit path, role
+   first.
+2. An unedited store `worker.md` with an older text and matching
+   `.shipped` record is refreshed at the next spawn; an edited
+   `dispatcher.md` is left alone and `jax list` names it.
+3. An idle architect whose last hook is an old `stop` is not restarted
+   after 2 h 1 min. After a `pre_tool` hook it survives 1 h and is restarted
+   as `hung` at 2 h 1 min.
+4. `jax ask` from the architect's home creates a `question` item with no
+   ticket; `needs-you` lists it as `N-1 question (architect)` and its JSON
+   has an empty ticket and `created_by`.
+5. A human answer writes a taste line and rings the architect with
+   `N-1 answered: <text>`. After `taste promote`, the dispatcher answers a
+   second question with `--rule T1` and rings it the same way.
+6. A working session silent since its spawn raises a `dead` item; answering
+   it adds no outbox row and reaches no runtime.
+7. Freezing a spec under the architect's home closes its open questions as
+   `frozen as v2` with no taste line, sets `cut_pending:architect`, and
+   rings `spec v2 frozen; cut tickets`.
+8. In the fresh store, a freeze of the clone's `spec.md` leaves the open
+   question open, sets no flag and rings nobody.
+9. A second freeze while the cut is pending exits 3 with `tickets of v2 not
+   yet cut by architect`.
+10. The architect's `ticket add` succeeds with no violation, clears
+    `cut_pending`, sets `restart_pending:architect=cut`, and the next pass
+    assigns the two tickets whose dependencies allow it.
+11. In the fresh store, a `ticket add` missing coverage exits 3 and changes
+    no kv row and no ticket.
+12. A `send` while `restart_pending` exists stays undelivered across a pass.
+13. While the session is working the cut restart waits. Idle, it fires
+    although two automatic restarts already lie within the hour; the fresh
+    session gets its role doorbell, then the held message. Fifty minutes
+    later one more automatic restart is allowed, which holds only because
+    the cut is not counted.
+14. `whoami` from the architect's home prints the origin URL and its items
+    with answers; the outputs saved after the freeze and after the cut show
+    `cut_pending=v2` and `restart_pending=cut`. The dispatcher's `whoami`
+    prints the origin and no items.
+15. Each agent gets a `send`: worker-1 stays idle, worker-2 is working, the
+    dispatcher consumes it with a `prompt` hook. At 14 minutes nothing
+    restarts; at 16 only worker-1 restarts as `unconsumed`, naming that
+    delivery, and a later pass does not repeat it.
+16. An architect with `role_file = 'my-roles/architect.md'` gets a role
+    doorbell naming `$JAX_HOME/my-roles/architect.md`. Jax neither rewrites
+    nor records that file and `jax list` never names it, while the store copy
+    is still written. A `role_file` naming the store copy, directly or
+    through a symlink, makes every command exit 1 with `role_file must not
+    name a store file`. Changing the path logs an `org_change` with the old
+    and new path; the running session gets nothing, and the next spawn's
+    doorbell names the new file.
+17. In its own store, a missing `role_file` fails the spawn with one
+    `side_effect` row (`role file architect`), no handle, no outbox row and
+    no runtime call for the architect.
+18. Two architects each get an idea and ask a question. Freezing the first
+    one's spec closes only its question, sets only its flag and rings only
+    it; each `whoami` and `inbox` shows only its own. The second one's
+    freeze waits for the first cut, which sets only the first one's
+    `restart_pending`.
+
+**Pass:** every sub-test passes in order, with no violation, no unexpected
+side effect and no failed fake scenario.
+
 ## Unattended pass
 
 Test: `TestUnattendedPass`.
@@ -201,7 +279,12 @@ In the human shell use `export PATH="${JAX_HOME:-$HOME/.jax}/bin:$PATH"`; that s
 have `$JAX_HOME/bin`, `claude`, `codex`, and `rex` on `PATH` before `jax up`.
 Jax prepends `$JAX_HOME/bin` to each agent's PATH and otherwise passes the
 PATH of the process that runs the spawning pass (the shell that ran `jax up`,
-which the timer inherits). Role files and human commands use bare
+which the timer inherits). An agent's PATH is therefore `$JAX_HOME/bin`
+followed by that pass's PATH. A version manager's per-shell entry in it,
+such as an fnm multishell directory, may not outlive the shell that ran
+`jax up`, and agents spawned later fail to find the tool. Setting
+`[[agent]] env.PATH` pins a stable PATH for that agent; jax still puts
+`$JAX_HOME/bin` first when the pinned value lacks it. Role files and human commands use bare
 `jax`; only hooks use its absolute path. Agents must
 already be logged into their CLIs. Configure `$JAX_HOME/config.toml` with a
 Claude dispatcher, one Claude worker and one Codex worker:
@@ -238,6 +321,16 @@ edits persist across spawns, restarts, and `jax down`/`jax up`; deleting the
 file restores the shipped copy at the next spawn.
 The shipped dispatcher role requires two model families, the union of their
 findings, and verification against the diff before submitting a review.
+
+To run your own role text for one agent instead, set `[[agent]] role_file`
+to a file you own, absolute or relative to `$JAX_HOME`. The agent's role
+doorbell then names that file instead of the store copy; `role` still decides
+its permissions and pass rules. Jax never writes, refreshes, records or lists
+the file, and refuses a path under `$JAX_HOME/stores/`, symlinks followed. A
+change is logged as `org_change` and applies at the agent's next spawn; a
+missing file fails the spawn and every pass retries it. The file replaces the
+shipped text entirely, so start from the store copy, which stays the
+reference, and keep what the commands and the pass rely on.
 
 ### Setup
 
@@ -377,3 +470,24 @@ Substitute jax's account owner and the date. Require all check lines to
 print `PASS`, then follow the printed cleanup command. This hosted check
 and the unattended day are human-run; automated tests use fake CLIs and
 scratch local repositories.
+
+## Installing a new build
+
+Install between features, when no ticket is live. Build in the jax source
+tree, then stop and restart the factory from the human clone:
+
+```sh
+jax down
+make build   # in the jax source tree
+cp bin/jax bin/jax-runtime-* bin/jax-forge-* "${JAX_HOME:-$HOME/.jax}/bin/"
+jax up
+```
+
+Jax looks for its runtime and forge plugins next to its own executable
+before `PATH`, so keep them together in `$JAX_HOME/bin`. The first spawn
+after `jax up` refreshes every unedited store role file and writes its
+`.shipped` record: a copy identical to its record, or, in a store from
+before records existed, identical to the text the previous build shipped.
+An edited copy is never rewritten; `jax list` names it as edited and behind
+the shipped text, and it is refreshed only by deleting it before a spawn.
+A `role_file` is never refreshed; compare it with the new store copy by hand.
