@@ -1,6 +1,7 @@
 package drills
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,14 +13,19 @@ import (
 
 func TestDrill3Liveness(t *testing.T) {
 	h := staffedHarness(t)
-	for _, agent := range []string{"dispatcher", "worker-2"} {
-		cmd := exec.Command(filepath.Join(h.bin, "jax"), "__hook", "start")
-		cmd.Dir = h.agentHome(agent)
-		cmd.Env = append(h.environment(false), "JAX_AGENT="+agent)
-		cmd.Stdin = strings.NewReader("{}")
-		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
-			t.Fatalf("%s start hook: %s %v", agent, out, err)
+	pass := func() {
+		t.Helper()
+		// Other sessions acknowledge their doorbells while the worker exercises hung recovery.
+		for _, agent := range []string{"dispatcher", "worker-2"} {
+			cmd := exec.Command(filepath.Join(h.bin, "jax"), "__hook", "prompt")
+			cmd.Dir = h.agentHome(agent)
+			cmd.Env = append(h.environment(false), "JAX_AGENT="+agent)
+			cmd.Stdin = strings.NewReader("{}")
+			if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("%s prompt hook: %s %v", agent, out, err)
+			}
 		}
+		h.pass()
 	}
 	config := filepath.Join(h.home, "config.toml")
 	data, err := os.ReadFile(config)
@@ -45,6 +51,26 @@ hook='post_tool'
 	h.scenario(scenario)
 	h.assign("T-1", "worker-1")
 	h.assign("T-2", "worker-2")
+	// The hung phase concerns a working session, rather than idle doorbell recovery.
+	statePath := filepath.Join(h.fake, "state.json")
+	data, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	handle := "jax-" + h.key + "-worker-1-g0"
+	if state[handle] == nil {
+		t.Fatal("worker session missing")
+	}
+	state[handle]["state"] = "working"
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.write(statePath, string(data))
 	send := func(text string) {
 		t.Helper()
 		h.run(h.agentHome("dispatcher"), 0, "send", "worker-1", text)
@@ -56,13 +82,13 @@ hook='post_tool'
 	h.now = h.now.Add(10 * time.Minute)
 	send("heartbeat")
 	h.now = h.now.Add(10 * time.Minute)
-	h.pass()
+	pass()
 	h.want("0", "SELECT count(*) FROM log WHERE kind='restart'")
 	h.want("0", "SELECT count(*) FROM item WHERE kind='dead'")
 	h.want("1", "SELECT count(*) FROM log WHERE kind='hook' AND actor='worker-1' AND result='pre_tool'")
 	h.want("2", "SELECT count(*) FROM log WHERE kind='hook' AND actor='worker-1' AND result='post_tool'")
 	h.now = h.now.Add(6 * time.Minute) // Sixteen minutes since the last hook.
-	h.pass()
+	pass()
 	h.want("1", "SELECT count(*) FROM log WHERE kind='restart' AND actor='worker-1' AND json_extract(detail,'$.reason')='hung'")
 	h.want("0", "SELECT count(*) FROM item WHERE kind='dead'")
 	h.want("2", "SELECT count(*) FROM log WHERE command='req start' AND actor='worker-1'")
@@ -103,11 +129,11 @@ hook='post_tool'
 `)
 	h.now = h.now.Add(19 * time.Minute)
 	send("heartbeat")
-	h.pass()
+	pass()
 	h.now = h.now.Add(16 * time.Minute)
 	send("heartbeat")
-	h.pass()
-	h.pass()
+	pass()
+	pass()
 	h.want("1", "SELECT count(*) FROM outbox WHERE text='T-1: status? (no push for 1 h)' AND ticket='T-1' AND delivered_at IS NOT NULL")
 	h.want("1", "SELECT count(*) FROM log WHERE kind='progress_asked' AND ticket='T-1'")
 	h.want("1", "SELECT count(*) FROM log WHERE kind='restart' AND actor='worker-1'")

@@ -259,6 +259,13 @@ func TestPassNudgeAndStop(t *testing.T) {
 	}
 	f.run(t, "", 0, "pass")
 	count("2")
+	worktrees, err := filepath.Glob(filepath.Join(f.home, "worktrees", "*", "T-1-c1"))
+	if err != nil || len(worktrees) != 1 {
+		t.Fatalf("assignment worktrees=%v: %v", worktrees, err)
+	}
+	if out, stderr := hookCLI(t, f, worktrees[0], "worker-1", "prompt", "{}"); out != "" || stderr != "" {
+		t.Fatalf("assignment prompt hook: %s %s", out, stderr)
+	}
 	for _, at := range []string{"00:05:00", "00:10:00", "00:15:00"} {
 		f.env = append(f.env, "JAX_TEST_NOW=2026-11-05T"+at+"Z")
 		f.run(t, "", 0, "pass")

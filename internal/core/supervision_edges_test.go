@@ -90,7 +90,7 @@ func TestHooklessReplacementReportsDeadAtOrdinaryLimit(t *testing.T) {
 	t.Setenv("JAX_LIVE_STATE", "exited")
 	setNow(t, 120)
 	agentsPass(t, f)
-	t.Setenv("JAX_LIVE_STATE", "idle")
+	t.Setenv("JAX_LIVE_STATE", "working")
 	setNow(t, 135)
 	agentsPass(t, f)
 	if calls(t, "spawn") != 1 {
@@ -111,6 +111,7 @@ func TestSilentRestartClockBeginsAtReplacementSpawn(t *testing.T) {
 	t.Setenv("JAX_LIVE_SPAWN_FAIL", "")
 	setNow(t, 32)
 	agentsPass(t, f)
+	t.Setenv("JAX_LIVE_STATE", "working")
 	for _, minute := range []int{33, 47} {
 		setNow(t, minute)
 		agentsPass(t, f)
