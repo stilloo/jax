@@ -75,16 +75,27 @@ func reserveRestart(tx *store.Tx, name string, gen int, reason string, commit bo
 	if n > 0 {
 		return true, nil
 	}
-	if err := tx.QueryRow("SELECT count(*) FROM log WHERE actor=? AND kind='restart' AND at>?", name, parsed(tx.At()).Add(-time.Hour).Format(time.RFC3339)).Scan(&n); err != nil {
-		return false, err
-	}
-	if n >= 2 {
-		return false, agentDead(tx, name, "restart_limit", name+" restarted 3 times in an hour", 0)
+	if reason != "cut" {
+		if err := tx.QueryRow("SELECT count(*) FROM log WHERE actor=? AND kind='restart' AND at>? AND COALESCE(json_extract(detail,'$.reason'),'')<>'cut'", name, parsed(tx.At()).Add(-time.Hour).Format(time.RFC3339)).Scan(&n); err != nil {
+			return false, err
+		}
+		if n >= 2 {
+			return false, agentDead(tx, name, "restart_limit", name+" restarted 3 times in an hour", 0)
+		}
 	}
 	if !commit {
 		return true, nil
 	}
-	if _, err := event(tx, name, "restart", "", 0, map[string]any{"generation": gen, "reason": reason}); err != nil {
+	detail := map[string]any{"generation": gen, "reason": reason}
+	if reason == "unconsumed" {
+		var delivery int64
+		// The pending stop preserves the cause across failed RPCs and pass crashes.
+		if err := tx.QueryRow("SELECT json_extract(detail,'$.delivery') FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.reason')='unconsumed' ORDER BY id DESC LIMIT 1", name).Scan(&delivery); err != nil {
+			return false, err
+		}
+		detail["delivery"] = delivery
+	}
+	if _, err := event(tx, name, "restart", "", 0, detail); err != nil {
 		return false, err
 	}
 	_, err := tx.Exec("UPDATE agent SET restarts=restarts+1 WHERE name=?", name)
@@ -132,12 +143,16 @@ func stopError(err error) error {
 }
 
 // Pending stop rows survive the cleared stop_for flag and a crash during the RPC.
-func (f Factory) stopSession(ctx context.Context, name, handle, value, reason string, marker int64) (ready bool, err error) {
+func (f Factory) stopSession(ctx context.Context, name, handle, value, reason string, marker int64, delivery ...int64) (ready bool, err error) {
 	req := store.Request{Actor: "pass", Command: "pass stop"}
 	if marker == 0 {
 		if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
 			var err error
-			marker, err = event(tx, name, "stop", "", 0, map[string]any{"for": value, "reason": reason, "handle": handle, "pending": true, "stopped": false})
+			detail := map[string]any{"for": value, "reason": reason, "handle": handle, "pending": true, "stopped": false}
+			if len(delivery) > 0 && delivery[0] != 0 {
+				detail["delivery"] = delivery[0]
+			}
+			marker, err = event(tx, name, "stop", "", 0, detail)
 			return err
 		}); err != nil {
 			return false, err
@@ -192,10 +207,47 @@ func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 			return err
 		})
 	}
-	if a.Desired != "running" || !a.Eligible {
+	architect := false
+	if config, ok := f.Config.Agent(a.Name); ok {
+		config, err = appliedConfig(f.Store.DB, config)
+		if err != nil {
+			return false, err
+		}
+		architect = config.Role == "architect"
+	}
+	if a.Desired != "running" || !a.Eligible && !architect || architect && a.Hook != "pre_tool" {
 		return false, nil
 	}
 	return hungAt(w.At, w.Floor, a.Hook, a.HookAt, a.SpawnAt), nil
+}
+
+func (a agentRow) idle() bool {
+	return a.State == contract.StateIdle || a.State == contract.StateUnsupported && a.Hook == "stop"
+}
+
+func (f Factory) unconsumed(ctx context.Context, a agentRow, w passWindow) (int64, error) {
+	if w.Wake || !a.idle() || a.Desired != "running" || a.Handle == "" {
+		return 0, nil
+	}
+	rows, err := f.Store.DB.QueryContext(ctx, `SELECT d.id,d.at FROM log AS d WHERE d.kind='delivered' AND d.actor=?
+        AND d.id>COALESCE((SELECT MAX(id) FROM log WHERE kind='spawn' AND actor=d.actor),0)
+        AND NOT `+consumedSQL+`
+        AND NOT EXISTS(SELECT 1 FROM log AS r WHERE r.kind='restart' AND r.actor=d.actor AND json_extract(r.detail,'$.delivery')=d.id)
+        ORDER BY d.id`, a.Name)
+	var overdue int64
+	err = eachRow(rows, err, func() error {
+		var id int64
+		var at string
+		if err := rows.Scan(&id, &at); err != nil {
+			return err
+		}
+		since := later(parsed(at), later(parsed(a.HookAt), w.Floor))
+		if overdue == 0 && w.At.Sub(since) >= 15*time.Minute {
+			overdue = id
+		}
+		return nil
+	})
+	return overdue, err
 }
 func (f Factory) passStops(ctx context.Context) error {
 	type stop struct {
@@ -320,29 +372,54 @@ func (f Factory) pollAgent(ctx context.Context, a agentRow) (ready bool, err err
 	if callErr != nil {
 		return false, callErr
 	}
+	current, err := readAgent(f.Store.DB, a.Name)
+	if err != nil {
+		return false, err
+	}
+	if current.Handle != a.Handle || current.Gen != a.Gen {
+		return false, nil
+	}
+	a = current
 	w, err := f.times(ctx)
 	if err != nil {
 		return false, err
 	}
-	var delivery bool
-	if !w.Wake && a.Name != "timer" {
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND attempts>=5)", a.Name).Scan(&delivery); err != nil {
+	var cut bool
+	if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", "restart_pending:"+a.Name).Scan(&cut); err != nil {
+		return false, err
+	}
+	var unconsumed int64
+	if cut && a.idle() {
+		reason = "cut"
+	} else {
+		unconsumed, err = f.unconsumed(ctx, a, w)
+		if err != nil {
 			return false, err
 		}
-	}
-	reason = "delivery"
-	if !delivery {
-		reason = "hung"
-		isHung, err := f.hung(ctx, a)
-		if err != nil || !isHung {
-			return false, err
+		if unconsumed != 0 {
+			reason = "unconsumed"
+		} else {
+			var delivery bool
+			if !w.Wake && a.Name != "timer" {
+				if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND attempts>=5)", a.Name).Scan(&delivery); err != nil {
+					return false, err
+				}
+			}
+			reason = "delivery"
+			if !delivery {
+				reason = "hung"
+				isHung, err := f.hung(ctx, a)
+				if err != nil || !isHung {
+					return false, err
+				}
+			}
 		}
 	}
 	allowed, err := f.restartDecision(ctx, a.Name, a.Gen+1, reason, false)
 	if err != nil || !allowed {
 		return false, err
 	}
-	return f.stopSession(ctx, a.Name, a.Handle, "", reason, 0)
+	return f.stopSession(ctx, a.Name, a.Handle, "", reason, 0, unconsumed)
 }
 
 // A spawn rejected by the adoption CAS still needs durable stop retries.
