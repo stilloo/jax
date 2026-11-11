@@ -79,6 +79,21 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string,
 			}
 		}
 	}
+	if next == "answered" && kind == "question" && ticket == "" {
+		var asker string
+		if err := tx.QueryRow("SELECT created_by FROM item WHERE id=?", id).Scan(&asker); err != nil {
+			return "", err
+		}
+		architects, err := f.ArchitectHomes(tx)
+		if err != nil {
+			return "", err
+		}
+		if _, ok := architects[asker]; ok {
+			if err := tx.Outbox(asker, fmt.Sprintf("%s answered: %s", id, text), "", ""); err != nil {
+				return "", err
+			}
+		}
+	}
 	if actor.Role == "human" && (kind == "question" || kind == "stalled") {
 		if why == "" {
 			why = text

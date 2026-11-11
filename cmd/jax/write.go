@@ -176,7 +176,15 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		case "up", "down", "stop", "start":
 			return factory.Control(tx, actor, name, flags.Arg(0))
 		case "spec freeze":
-			return spec.Freeze(tx, string(data))
+			architects, err := factory.ArchitectHomes(tx)
+			if err != nil {
+				return "", err
+			}
+			path, err := filepath.Abs(flags.Arg(0))
+			if err != nil {
+				return "", err
+			}
+			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, Architects: architects})
 		case "spec propose":
 			var reopens []string
 			if values["reopens"] != "" {
