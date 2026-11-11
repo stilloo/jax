@@ -65,7 +65,7 @@ func TestDeliveryGiveUpRestartsAndReplaysInOrder(t *testing.T) {
 			bells = append(bells, bell)
 		}
 	}
-	if len(bells) != 3 || !strings.HasPrefix(bells[0].Text, "T-1 assigned") || bells[1].Text != "second" || !strings.HasPrefix(bells[2].Text, "You are worker-1") {
+	if len(bells) != 3 || !strings.HasPrefix(bells[0].Text, "You are worker-1") || !strings.HasPrefix(bells[1].Text, "T-1 assigned") || bells[2].Text != "second" {
 		t.Fatalf("out-of-order replay: %+v", bells)
 	}
 	for round := 2; round <= 3; round++ {

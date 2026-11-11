@@ -86,7 +86,18 @@ func (f Factory) createWorktree(ctx context.Context, effect store.Effect) error 
 	return err
 }
 func (f Factory) deliverThrough(ctx context.Context, req store.Request, id int64) (bool, error) {
-	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE agent=(SELECT agent FROM outbox WHERE id=?) AND id<=? AND delivered_at IS NULL ORDER BY id", id, id)
+	var agent string
+	var restarting bool
+	err := f.Store.DB.QueryRowContext(ctx, "SELECT agent,EXISTS(SELECT 1 FROM kv WHERE key='restart_pending:'||agent) FROM outbox WHERE id=?", id).Scan(&agent, &restarting)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil || restarting {
+		return false, err
+	}
+	// A spawn's role can have a newer id than the message that triggered delivery.
+	prefix := "You are " + agent + " in jax."
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id FROM outbox WHERE agent=? AND delivered_at IS NULL AND (id<=? OR instr(text,?)=1) ORDER BY (instr(text,?)=1) DESC,id", agent, id, prefix, prefix)
 	var pending []int64
 	if err := eachRow(rows, err, func() error {
 		var next int64
@@ -127,12 +138,19 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 	var handle, state, text, gate, ticket sql.NullString
 	var agent string
 	var attempts int
-	err = f.Store.DB.QueryRowContext(ctx, "SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.ticket,o.agent,o.attempts FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL", id).Scan(&handle, &state, &text, &gate, &ticket, &agent, &attempts)
+	var restarting, rolePending bool
+	err = f.Store.DB.QueryRowContext(ctx, `SELECT a.handle,a.last_state,o.text,o.needs_worktree,o.ticket,o.agent,o.attempts,
+        EXISTS(SELECT 1 FROM kv WHERE key='restart_pending:'||o.agent),
+        EXISTS(SELECT 1 FROM outbox AS r WHERE r.agent=o.agent AND r.id<>o.id AND r.delivered_at IS NULL AND instr(r.text,'You are '||o.agent||' in jax.')=1)
+        FROM outbox AS o LEFT JOIN agent AS a ON a.name=o.agent WHERE o.id=? AND o.delivered_at IS NULL`, id).Scan(&handle, &state, &text, &gate, &ticket, &agent, &attempts, &restarting, &rolePending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("outbox %d: %w", id, err)
+	}
+	if restarting || rolePending {
+		return false, nil
 	}
 	if attempts >= 5 {
 		return false, nil
