@@ -76,7 +76,7 @@ func addSpecTicket(t *testing.T, s *store.Store, id, status, owner string) {
 }
 func freezeSpec(t *testing.T, s *store.Store, spec Spec) {
 	t.Helper()
-	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, originalSpec) }, 0)
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, originalSpec, FreezeArgs{}) }, 0)
 }
 func proposeSpec(t *testing.T, s *store.Store, spec Spec, why string, tickets []string, patch string) string {
 	t.Helper()
@@ -86,13 +86,13 @@ func proposeSpec(t *testing.T, s *store.Store, spec Spec, why string, tickets []
 func TestFreezeSpec(t *testing.T) {
 	s, spec := specFixture(t)
 	for _, text := range []string{"no requirements\n", " [S-1] indented\n", "[S-x] invalid\n"} {
-		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, text) }, 3)
+		specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, text, FreezeArgs{}) }, 3)
 	}
 	if got := specValue(t, s.DB, "SELECT count(*) FROM spec"); got != "0" {
 		t.Fatal("invalid freeze created version")
 	}
 	specWrite(t, s, func(tx *store.Tx) (string, error) {
-		result, err := spec.Freeze(tx, originalSpec)
+		result, err := spec.Freeze(tx, originalSpec, FreezeArgs{})
 		if err != nil {
 			return result, err
 		}
@@ -120,7 +120,7 @@ func TestFreezeSpec(t *testing.T) {
 	if err := os.Chtimes(path, before, before); err != nil {
 		t.Fatal(err)
 	}
-	result := specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, originalSpec) }, 0)
+	result := specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, originalSpec, FreezeArgs{}) }, 0)
 	if result.Result != "no-op" {
 		t.Fatalf("repeat=%+v", result)
 	}
@@ -128,7 +128,7 @@ func TestFreezeSpec(t *testing.T) {
 	if err != nil || !info.ModTime().Equal(before) {
 		t.Fatalf("immutable version rewritten: %v, %v", info, err)
 	}
-	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, amendedSpec) }, 3)
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, amendedSpec, FreezeArgs{}) }, 3)
 	if got := specValue(t, s.DB, "SELECT count(*) FROM spec"); got != "1" {
 		t.Fatal("live refreeze created version")
 	}
@@ -140,7 +140,7 @@ func TestFreezeSpec(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(spec.Dir, "v2.md"), []byte("orphan"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-2] Next epoch\n") }, 0)
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-2] Next epoch\n", FreezeArgs{}) }, 0)
 	data, err := os.ReadFile(filepath.Join(spec.Dir, "v2.md"))
 	if err != nil || string(data) != "[S-2] Next epoch\n" {
 		t.Fatalf("orphan not replaced: %s, %v", data, err)
@@ -161,7 +161,7 @@ func TestFreezeRecoversOrphanAfterRollback(t *testing.T) {
 	if _, err := s.DB.Exec("CREATE TRIGGER fail_request BEFORE INSERT ON log BEGIN SELECT RAISE(ABORT,'request failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.Write(context.Background(), store.Request{Actor: "human/terminal", Command: "spec freeze"}, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, originalSpec) })
+	_, err := s.Write(context.Background(), store.Request{Actor: "human/terminal", Command: "spec freeze"}, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, originalSpec, FreezeArgs{}) })
 	var sqliteErr interface{ Code() int }
 	if !errors.As(err, &sqliteErr) || sqliteErr.Code() != 1811 {
 		t.Fatalf("want SQLITE_CONSTRAINT_TRIGGER, got %v", err)
@@ -175,7 +175,7 @@ func TestFreezeRecoversOrphanAfterRollback(t *testing.T) {
 	if _, err := s.DB.Exec("DROP TRIGGER fail_request"); err != nil {
 		t.Fatal(err)
 	}
-	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, amendedSpec) }, 0)
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, amendedSpec, FreezeArgs{}) }, 0)
 	if data, err := os.ReadFile(filepath.Join(spec.Dir, "v1.md")); err != nil || string(data) != amendedSpec {
 		t.Fatalf("orphan not replaced: %s, %v", data, err)
 	}

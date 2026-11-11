@@ -235,3 +235,151 @@ func TestDeliveredRowNeedsNoSecondAttempt(t *testing.T) {
 		t.Fatal(delivered, err)
 	}
 }
+
+func TestSendBeforeSpawnFollowsRoleDoorbell(t *testing.T) {
+	f := liveRuntime(t, ticketFixture(t))
+	runBookkeep(t, f, f.EnsureAgents)
+	r := ticketWrite(t, f, "human/terminal", "send", func(tx *store.Tx) (string, error) {
+		return f.Send(tx, Actor{"human/terminal", "human"}, "worker-1", "new idea", SendArgs{})
+	}, 0)
+	if warnings := f.AfterCommit(context.Background(), store.Request{Actor: "human/terminal", Command: "send"}, r.Effects); len(warnings) != 0 {
+		t.Fatal(warnings)
+	}
+	if calls(t, "doorbell") != 0 {
+		t.Fatal("message delivered before spawn")
+	}
+	agentsPass(t, f)
+	if err := f.passRepairs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(os.Getenv("JAX_LIVE_CALLS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "doorbell ") {
+			var bell contract.DoorbellReq
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "doorbell ")), &bell); err != nil {
+				t.Fatal(err)
+			}
+			texts = append(texts, bell.Text)
+		}
+	}
+	if len(texts) != 2 || !strings.HasPrefix(texts[0], "You are worker-1 in jax.") || !strings.HasPrefix(texts[1], "M-1 from human/terminal") {
+		t.Fatal(texts)
+	}
+}
+
+func TestRolePrecedesOlderMessagesThroughDeliveryEntrypoints(t *testing.T) {
+	for _, entry := range []string{"repair", "send"} {
+		for _, barrier := range []string{"ready", "failed", "held", "exhausted"} {
+			t.Run(entry+"/"+barrier, func(t *testing.T) {
+				f := ticketFixture(t)
+				log := runtimeProbe(t)
+				runBookkeep(t, f, f.EnsureAgents)
+				execState(t, f, "UPDATE agent SET handle=name")
+				queueDoorbell(t, f, "worker-1", "older message", "", "")
+				role := queueDoorbell(t, f, "worker-1", "You are worker-1 in jax. Read worker.md", "", "")
+				switch barrier {
+				case "failed":
+					t.Setenv("JAX_TEST_RUNTIME_FAIL", "1")
+				case "held":
+					execState(t, f, "UPDATE outbox SET needs_worktree='T-1/c1' WHERE id="+strconv.FormatInt(role, 10))
+				case "exhausted":
+					execState(t, f, "UPDATE outbox SET attempts=5 WHERE id="+strconv.FormatInt(role, 10))
+				}
+				if entry == "repair" {
+					queueDoorbell(t, f, "worker-1", "newer message", "", "")
+					if err := f.passRepairs(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					r := ticketWrite(t, f, "human/terminal", "send", func(tx *store.Tx) (string, error) {
+						return f.Send(tx, Actor{"human/terminal", "human"}, "worker-1", "context", SendArgs{})
+					}, 0)
+					warnings := f.AfterCommit(context.Background(), store.Request{Actor: "human/terminal", Command: "send"}, r.Effects)
+					want := 0
+					if barrier == "failed" {
+						want = 1
+					}
+					if len(warnings) != want {
+						t.Fatal(warnings)
+					}
+				}
+				bells := probeDoorbells(t, log)
+				if barrier == "ready" {
+					if len(bells) != 3 || !strings.HasPrefix(bells[0].Text, "You are worker-1 in jax.") || bells[1].Text != "older message" || (bells[2].Text != "newer message" && !strings.HasPrefix(bells[2].Text, "M-1 from human/terminal")) {
+						t.Fatal(bells)
+					}
+				} else {
+					want := 0
+					if barrier == "failed" {
+						want = 1
+					}
+					if len(bells) != want || (want == 1 && !strings.HasPrefix(bells[0].Text, "You are worker-1 in jax.")) {
+						t.Fatal(bells)
+					}
+					wantState(t, f, "2", "SELECT count(*) FROM outbox WHERE id<>? AND delivered_at IS NULL AND attempts=0", role)
+				}
+			})
+		}
+	}
+}
+
+func TestRestartPendingHoldsDeliveryUntilCleared(t *testing.T) {
+	for _, entry := range []string{"repair", "send", "one"} {
+		t.Run(entry, func(t *testing.T) {
+			f := ticketFixture(t)
+			log := runtimeProbe(t)
+			runBookkeep(t, f, f.EnsureAgents)
+			execState(t, f, "UPDATE agent SET handle=name")
+			role := queueDoorbell(t, f, "worker-1", "You are worker-1 in jax. Read worker.md", "", "")
+			runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "restart_pending:worker-1", "") })
+			r := ticketWrite(t, f, "human/terminal", "send", func(tx *store.Tx) (string, error) {
+				return f.Send(tx, Actor{"human/terminal", "human"}, "worker-1", "next idea", SendArgs{})
+			}, 0)
+			execState(t, f, "UPDATE outbox SET attempts=2 WHERE id="+strconv.FormatInt(role, 10))
+			for i := 0; i < 2; i++ {
+				switch entry {
+				case "repair":
+					if err := f.passRepairs(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				case "send":
+					if warnings := f.AfterCommit(context.Background(), store.Request{Actor: "human/terminal", Command: "send"}, r.Effects); len(warnings) != 0 {
+						t.Fatal(warnings)
+					}
+				case "one":
+					if delivered, err := f.deliverOne(context.Background(), store.Request{Actor: "pass"}, role); err != nil || delivered {
+						t.Fatal(delivered, err)
+					}
+				}
+			}
+			if bells := probeDoorbells(t, log); len(bells) != 0 {
+				t.Fatal("restart hold delivered rows", bells)
+			}
+			wantState(t, f, "2", "SELECT attempts FROM outbox WHERE id=?", role)
+			wantState(t, f, "2", "SELECT count(*) FROM outbox WHERE delivered_at IS NULL")
+			wantState(t, f, "0", "SELECT attempts FROM outbox WHERE id<>?", role)
+			wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind IN ('delivering','delivered','side_effect')")
+			queueDoorbell(t, f, "worker-2", "independent", "", "")
+			if err := f.passRepairs(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if bells := probeDoorbells(t, log); len(bells) != 1 || bells[0].Handle != "worker-2" {
+				t.Fatal(bells)
+			}
+			execState(t, f, "DELETE FROM kv WHERE key='restart_pending:worker-1'")
+			if err := f.passRepairs(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			bells := probeDoorbells(t, log)
+			if len(bells) != 3 || !strings.HasPrefix(bells[1].Text, "You are worker-1 in jax.") || !strings.HasPrefix(bells[2].Text, "M-1 from human/terminal") {
+				t.Fatal(bells)
+			}
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE delivered_at IS NULL")
+			wantState(t, f, "2", "SELECT attempts FROM outbox WHERE id=?", role)
+		})
+	}
+}
