@@ -136,9 +136,15 @@ func TestForgeCheckCreatesMissingRepo(t *testing.T) {
 }
 func TestForgeCheckNegativeAssertions(t *testing.T) {
 	f := passFixture(t)
+	// jax resolves a forge next to its own executable before PATH, so the
+	// wrapper takes the sibling's place and calls the real forge renamed.
+	sibling := filepath.Join(filepath.Dir(f.binary), "jax-forge-git")
+	real := filepath.Join(t.TempDir(), "jax-forge-git")
+	if err := os.Rename(sibling, real); err != nil {
+		t.Fatal(err)
+	}
 	for _, state := range []string{"landed", "closed"} {
 		t.Run(state, func(t *testing.T) {
-			dir := t.TempDir()
 			script := `#!/bin/sh
 request=$(cat)
 raw=$(printf '%s\n' "$request" | "$JAX_REAL_FORGE" "$@") || exit $?
@@ -147,11 +153,11 @@ case "$raw" in
 *) printf '%s' "$raw";;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "jax-forge-git"), []byte(script), 0700); err != nil {
+			if err := os.WriteFile(sibling, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
 			broken := f
-			broken.env = append(append([]string{}, f.env...), "JAX_REAL_FORGE="+filepath.Join(filepath.Dir(f.binary), "jax-forge-git"), "JAX_FALSE_STATE="+state, "PATH="+dir+string(os.PathListSeparator)+filepath.Dir(f.binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			broken.env = append(append([]string{}, f.env...), "JAX_REAL_FORGE="+real, "JAX_FALSE_STATE="+state)
 			out := broken.run(t, "", 1, "forge", "check", "git")
 			if !strings.Contains(out, "FAIL "+state) {
 				t.Fatalf("assertion did not fail: %s", out)

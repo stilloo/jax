@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/stilloo/jax/contract"
@@ -45,4 +46,26 @@ func Call(ctx context.Context, binary, op string, timeout time.Duration, env map
 		resp = new(json.RawMessage)
 	}
 	return json.Unmarshal(out.Bytes(), resp)
+}
+
+// Resolve prefers a backend installed next to the running jax executable,
+// so a pass started from a shell without jax's bin directory on PATH can
+// still spawn; otherwise exec searches PATH for name.
+func Resolve(name string) string {
+	executable, err := os.Executable()
+	if err != nil {
+		return name
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	return resolveIn(filepath.Dir(executable), name)
+}
+
+func resolveIn(dir, name string) string {
+	path := filepath.Join(dir, name)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		return path
+	}
+	return name
 }

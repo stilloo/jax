@@ -102,10 +102,7 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		if t.Status != "in_progress" && t.Status != "done" {
 			return "", store.Rejected{Reason: "ticket is not in progress or done"}
 		}
-		body := args.Question
-		for i, option := range args.Options {
-			body += fmt.Sprintf("\n%d. %s", i+1, option)
-		}
+		body := questionBody(args.Question, args.Options)
 		kind, status := "question", "needs_user"
 		if op == "blocked" {
 			kind, status = "blocked", "blocked"

@@ -72,7 +72,7 @@ func LoadConfig() (Config, error) {
 		if agent.Name == "timer" || agent.Name == "pass" {
 			return config, fmt.Errorf("reserved agent name: %s", agent.Name)
 		}
-		if agent.Role != "worker" && agent.Role != "dispatcher" {
+		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" {
 			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
 		}
 		if names[agent.Name] {

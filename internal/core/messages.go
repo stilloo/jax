@@ -117,6 +117,12 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 	}
 	return id, tx.Outbox(recipient, id+" from "+actor.Name+"; run jax inbox", "", args.Ticket)
 }
+
+// InboxAll prints every message to the actor, read or not, and marks
+// nothing, so a session that died before recording a message can recover it.
+func (f Factory) InboxAll(tx *store.Tx, actor Actor) (string, error) {
+	return messages(tx, actor.Name, true)
+}
 func (f Factory) Inbox(tx *store.Tx, actor Actor) (string, error) {
 	text, err := unreadMessages(tx, actor.Name)
 	if err != nil {
@@ -126,8 +132,11 @@ func (f Factory) Inbox(tx *store.Tx, actor Actor) (string, error) {
 	return text, err
 }
 func unreadMessages(q workingReader, recipient string) (string, error) {
+	return messages(q, recipient, false)
+}
+func messages(q workingReader, recipient string, all bool) (string, error) {
 	var text strings.Builder
-	rows, err := q.Query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,'') FROM message WHERE recipient=? AND read_at IS NULL ORDER BY rowid", recipient)
+	rows, err := q.Query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,'') FROM message WHERE recipient=? AND (? OR read_at IS NULL) ORDER BY rowid", recipient, all)
 	if err := eachRow(rows, err, func() error {
 		var id, sender, body, reply, ticket, expect string
 		if err := rows.Scan(&id, &sender, &body, &reply, &ticket, &expect); err != nil {

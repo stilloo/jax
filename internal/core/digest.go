@@ -40,7 +40,11 @@ func (f Factory) digest(ctx context.Context, actor Actor, asJSON bool, out io.Wr
 			if item.Urgent {
 				urgent = " [urgent]"
 			}
-			fmt.Fprintf(&text, "%s %s %s%s\n%s\n\n", item.ID, item.Kind, item.Ticket, urgent, item.Body)
+			subject := item.Ticket
+			if subject == "" {
+				subject = "(" + item.CreatedBy + ")"
+			}
+			fmt.Fprintf(&text, "%s %s %s%s\n%s\n\n", item.ID, item.Kind, subject, urgent, item.Body)
 		}
 		if len(n.Ready) > 0 {
 			fmt.Fprintln(&text, "Ready to merge:")

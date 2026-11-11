@@ -17,7 +17,7 @@ func Call(ctx context.Context, name string, env map[string]string, op string, re
 	if name == "" {
 		name = "git"
 	}
-	err := backend.Call(ctx, "jax-forge-"+name, op, callTimeout, env, req, resp)
+	err := backend.Call(ctx, backend.Resolve("jax-forge-"+name), op, callTimeout, env, req, resp)
 	if op == "verdict" {
 		return err
 	}

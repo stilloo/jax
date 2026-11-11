@@ -161,8 +161,14 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			return factory.Send(tx, actor, flags.Arg(0), flags.Arg(1), core.SendArgs{Expect: values["expect"], ReplyTo: values["reply-to"], Ticket: values["ticket"]})
 		case "inbox":
 			var err error
-			inbox, err = factory.Inbox(tx, actor)
+			if values["all"] == "true" {
+				inbox, err = factory.InboxAll(tx, actor)
+			} else {
+				inbox, err = factory.Inbox(tx, actor)
+			}
 			return "applied", err
+		case "ask":
+			return factory.Ask(tx, actor, flags.Arg(0), core.AskArgs{Urgent: values["urgent"] == "true", Options: options})
 		case "taste promote":
 			return factory.Taste(tx, actor, "promote", flags.Arg(0), flags.Arg(1))
 		case "taste strike":

@@ -79,18 +79,19 @@ var permissions = map[string]permission{
 	"peek": {"human dispatcher", false}, "send": {"human dispatcher agent", false}, "inbox": {"human dispatcher agent timer pass", false},
 	"up": {"human", true}, "down": {"human", true}, "stop": {"human", true}, "start": {"human", true},
 	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human dispatcher", false},
-	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher", true}, "assign": {"human dispatcher pass", true},
+	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher architect", true}, "assign": {"human dispatcher pass", true},
 	"req start": {"agent", false}, "req done": {"agent", false}, "req needs-user": {"agent", false}, "req reread": {"agent", false},
-	"answer": {"human dispatcher", false}, "review": {"human dispatcher", true}, "pass": {"human timer", true},
+	"answer": {"human dispatcher", false}, "ask": {"architect", false}, "review": {"human dispatcher", true}, "pass": {"human timer", true},
 }
 
 func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bool) {
-	role := actor.Role
-	if role != "human" && role != "dispatcher" && role != "pass" && role != "timer" {
-		role = "agent"
+	class := actor.Role
+	if class != "human" && class != "dispatcher" && class != "pass" && class != "timer" {
+		class = "agent"
 	}
 	p, exists := permissions[command]
-	if actor.Name == "" || !exists || !strings.Contains(" "+p.roles+" ", " "+role+" ") {
+	listed := func(role string) bool { return strings.Contains(" "+p.roles+" ", " "+role+" ") }
+	if actor.Name == "" || !exists || !listed(class) && !listed(actor.Role) {
 		return false, false
 	}
 	switch {

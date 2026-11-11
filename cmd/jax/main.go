@@ -27,7 +27,8 @@ type command struct {
 var commands = []command{
 	{"peek", "<agent> [--lines n]", 1, 1, "", "lines", "", false},
 	{"send", "<agent> <text> [--expect 30m] [--reply-to M-k] [--ticket T]", 2, 2, "expect,reply-to,ticket", "", "", true},
-	{"inbox", "", 0, 0, "", "", "", true},
+	{"inbox", "[--all]", 0, 0, "", "", "all", true},
+	{"ask", "<question> [--urgent] [--option <text>]...", 1, 1, "", "", "urgent", true},
 	{"taste promote", "<line-id> T<n>", 2, 2, "", "", "", true}, {"taste strike", "T<n>", 1, 1, "", "", "", true},
 	{"req blocked", "<ticket> --claim n <why>", 2, 2, "", "claim", "", true},
 	{"up", "", 0, 0, "", "", "", true}, {"down", "", 0, 0, "", "", "", true},
@@ -144,7 +145,7 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		}
 	}
 	var options []string
-	if c.name == "req needs-user" {
+	if c.name == "req needs-user" || c.name == "ask" {
 		fs.Func("option", "suggested answer (repeatable)", func(s string) error { options = append(options, s); return nil })
 	}
 	// Parse one flag at a time so -- terminates flags even after positional arguments.
