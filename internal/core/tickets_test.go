@@ -26,7 +26,7 @@ owns=['S-2']
 func ticketFixture(t *testing.T) Factory {
 	t.Helper()
 	s, spec := specFixture(t)
-	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] One\n[S-2] Two\n") }, 0)
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] One\n[S-2] Two\n", FreezeArgs{}) }, 0)
 	return Factory{Store: s, Config: Config{Runtime: "probe", Agents: []AgentConfig{{Name: "worker-1", Role: "worker", Family: "openai"}, {Name: "worker-2", Role: "worker", Family: "openai"}, {Name: "dispatcher", Role: "dispatcher"}}}}
 }
 func ticketWrite(t *testing.T, f Factory, actor, command string, fn func(*store.Tx) (string, error), want int) store.Result {
@@ -91,7 +91,7 @@ func TestTicketAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := Spec{GitDir: f.Store.RepoPath, Dir: fmt.Sprintf("%s/spec", strings.TrimSuffix(f.Store.Path, "/jax.db"))}
-	specWrite(t, f.Store, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] Next feature\n") }, 0)
+	specWrite(t, f.Store, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] Next feature\n", FreezeArgs{}) }, 0)
 	ticketWrite(t, f, "human/terminal", "ticket add", func(tx *store.Tx) (string, error) {
 		return f.AddTickets(tx, []byte("[[ticket]]\nid='T-4'\nowns=['S-1']\n"))
 	}, 0)
@@ -125,7 +125,7 @@ func TestTicketRequiresSpecAndRollsBack(t *testing.T) {
 	s, spec := specFixture(t)
 	f := Factory{Store: s}
 	ticketWrite(t, f, "human/terminal", "ticket add", func(tx *store.Tx) (string, error) { return f.AddTickets(tx, []byte(ticketsTOML)) }, 4)
-	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] One\n[S-2] Two\n") }, 0)
+	specWrite(t, s, func(tx *store.Tx) (string, error) { return spec.Freeze(tx, "[S-1] One\n[S-2] Two\n", FreezeArgs{}) }, 0)
 	if _, err := s.DB.Exec("CREATE TRIGGER fail_ticket BEFORE INSERT ON ticket WHEN NEW.id='T-2' BEGIN SELECT RAISE(ABORT,'ticket failure'); END"); err != nil {
 		t.Fatal(err)
 	}

@@ -178,6 +178,18 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 			return "", err
 		}
 	}
+	// The cut is done: freezes may take the epoch again, and each architect
+	// whose cut this was gets a fresh session for its next idea.
+	rows, err = tx.Query("DELETE FROM kv WHERE key LIKE 'cut_pending:%' RETURNING key")
+	var cut []string
+	if err := eachRow(rows, err, func() error { var key string; err := rows.Scan(&key); cut = append(cut, key); return err }); err != nil {
+		return "", err
+	}
+	for _, key := range cut {
+		if err := setKV(tx, "restart_pending:"+strings.TrimPrefix(key, "cut_pending:"), "cut"); err != nil {
+			return "", err
+		}
+	}
 	return "applied", nil
 }
 

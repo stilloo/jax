@@ -43,7 +43,16 @@ func Stale(q SpecReader, ticket string) (bool, int, error) {
 	}
 	return by.Valid, int(by.Int64), err
 }
-func (s Spec) Freeze(tx *store.Tx, text string) (string, error) {
+
+// FreezeArgs carries what the freeze rule needs beyond the text: the frozen
+// file's path and the home of every configured architect, because a spec
+// written in an architect's home hands that architect the ticket cut.
+type FreezeArgs struct {
+	Path       string
+	Architects map[string]string
+}
+
+func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error) {
 	version, current, err := currentSpec(tx)
 	if err != nil {
 		return "", err
@@ -61,7 +70,38 @@ func (s Spec) Freeze(tx *store.Tx, text string) (string, error) {
 	if live > 0 {
 		return "", store.Rejected{Reason: "live tickets prevent refreeze"}
 	}
-	return "applied", s.save(tx, version+1, text, []string{"*"})
+	// A pending cut holds the epoch until that design's tickets exist.
+	var key, pending string
+	err = tx.QueryRow("SELECT key,value FROM kv WHERE key LIKE 'cut_pending:%' ORDER BY key LIMIT 1").Scan(&key, &pending)
+	if err == nil {
+		return "", store.Rejected{Reason: fmt.Sprintf("tickets of %s not yet cut by %s", pending, strings.TrimPrefix(key, "cut_pending:"))}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	version++
+	if err := s.save(tx, version, text, []string{"*"}); err != nil {
+		return "", err
+	}
+	if args.Path == "" {
+		return "applied", nil
+	}
+	for name, home := range args.Architects {
+		if store.RelativeWithin(home, args.Path) == "" {
+			continue
+		}
+		frozen := fmt.Sprintf("v%d", version)
+		if _, err := tx.Exec("UPDATE item SET state='answered',answer=?,answered_by=?,answered_at=?,answer_source='' WHERE created_by=? AND kind='question' AND ticket IS NULL AND state='open'", "frozen as "+frozen, tx.Actor(), tx.At(), name); err != nil {
+			return "", err
+		}
+		if err := setKV(tx, "cut_pending:"+name, frozen); err != nil {
+			return "", err
+		}
+		if err := tx.Outbox(name, "spec "+frozen+" frozen; cut tickets", "", ""); err != nil {
+			return "", err
+		}
+	}
+	return "applied", nil
 }
 
 type ProposalArgs struct {
