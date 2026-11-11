@@ -353,6 +353,11 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 	if err := writeRoleFiles(roles); err != nil {
 		return f.agentFailure(ctx, "role files "+a.Name, err)
 	}
+	if a.RoleFile != "" {
+		if _, err := os.ReadFile(a.RoleFile); err != nil {
+			return f.agentFailure(ctx, "role file "+a.Name, err)
+		}
+	}
 	spawn, err := f.spawnRequest(a, current.Gen, home)
 	if a.Name == "timer" {
 		spawn, err = f.timerRequest(current.Gen)
@@ -400,7 +405,11 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 		if _, err := tx.Exec("DELETE FROM outbox WHERE agent=? AND delivered_at IS NULL AND text LIKE ?", a.Name, "You are "+a.Name+" in jax.%"); err != nil {
 			return "", err
 		}
-		if err := tx.Outbox(a.Name, fmt.Sprintf("You are %s in jax. Read %s, then run jax whoami", a.Name, filepath.Join(roles, applied.Role+".md")), "", ""); err != nil {
+		roleText := filepath.Join(roles, applied.Role+".md")
+		if applied.RoleFile != "" {
+			roleText = applied.RoleFile
+		}
+		if err := tx.Outbox(a.Name, fmt.Sprintf("You are %s in jax. Read %s, then run jax whoami", a.Name, roleText), "", ""); err != nil {
 			return "", err
 		}
 		return "applied", replayDoorbells(tx, a.Name, boundary)

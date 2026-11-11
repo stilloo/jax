@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -29,6 +31,9 @@ type AgentConfig struct {
 	Model      string            `toml:"model"`
 	ProfileDir string            `toml:"profile_dir"`
 	Env        map[string]string `toml:"env"`
+	// RoleFile replaces the store's role text for this agent; role still
+	// decides its permissions and pass rules.
+	RoleFile string `toml:"role_file" json:"role_file"`
 }
 
 func (c Config) Clock() clock.Clock { return clock.Environment{TestClock: c.TestClock} }
@@ -68,6 +73,11 @@ func LoadConfig() (Config, error) {
 		return config, err
 	}
 	names := make(map[string]bool)
+	for i := range config.Agents {
+		if err := resolveRoleFile(home, &config.Agents[i]); err != nil {
+			return config, err
+		}
+	}
 	for _, agent := range config.Agents {
 		if agent.Name == "timer" || agent.Name == "pass" {
 			return config, fmt.Errorf("reserved agent name: %s", agent.Name)
@@ -81,6 +91,27 @@ func LoadConfig() (Config, error) {
 		names[agent.Name] = true
 	}
 	return config, nil
+}
+
+func resolveRoleFile(home string, agent *AgentConfig) error {
+	path := agent.RoleFile
+	if path == "" {
+		return nil
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		path = filepath.Join(user, rest)
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(home, path)
+	}
+	if store.RelativeWithin(filepath.Join(home, "stores"), path) != "" {
+		return fmt.Errorf("role_file must not name a store file; edit the store copy instead")
+	}
+	agent.RoleFile = path
+	return nil
 }
 
 func (c Config) interval() (time.Duration, error) {

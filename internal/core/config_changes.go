@@ -21,7 +21,12 @@ func configBlock(a AgentConfig) (string, string) {
 	if env == nil {
 		env = map[string]string{}
 	}
-	data, _ := json.Marshal(map[string]any{"name": a.Name, "role": a.Role, "cli": cli, "family": a.Family, "model": a.Model, "env": env})
+	block := map[string]any{"name": a.Name, "role": a.Role, "cli": cli, "family": a.Family, "model": a.Model, "env": env}
+	// Present only when set, so snapshots of agents without it are unchanged.
+	if a.RoleFile != "" {
+		block["role_file"] = a.RoleFile
+	}
+	data, _ := json.Marshal(block)
 	sum := sha256.Sum256(data)
 	return string(data), hex.EncodeToString(sum[:])
 }
@@ -82,7 +87,11 @@ func (f Factory) passConfigs(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec("UPDATE agent SET change_pending=(COALESCE(config_sha,'')<>? AND (change_pending=1 OR EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status='in_progress') OR (?<>? AND EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status NOT IN('merged','cancelled'))))) WHERE name=?", hash, a.Name, a.Role, applied.Role, a.Name, a.Name)
+			held, err := architectHeld(tx, a.Name, applied.Role, a.Role)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec("UPDATE agent SET change_pending=(COALESCE(config_sha,'')<>? AND (change_pending=1 OR ? OR EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status='in_progress') OR (?<>? AND EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status NOT IN('merged','cancelled'))))) WHERE name=?", hash, held, a.Name, a.Role, applied.Role, a.Name, a.Name)
 			if err != nil {
 				return err
 			}
@@ -99,7 +108,11 @@ func applySpawnConfig(tx *store.Tx, a AgentConfig) error {
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM ticket WHERE owner=? AND status NOT IN('merged','cancelled'))", a.Name).Scan(&claims); err != nil {
 		return err
 	}
-	pending := claims && old.Role != a.Role
+	held, err := architectHeld(tx, a.Name, old.Role, a.Role)
+	if err != nil {
+		return err
+	}
+	pending := (claims || held) && old.Role != a.Role
 	if pending {
 		a.Role = old.Role
 	}
@@ -108,4 +121,16 @@ func applySpawnConfig(tx *store.Tx, a AgentConfig) error {
 		return err
 	}
 	return setKV(tx, "agent_config:"+a.Name, raw)
+}
+
+// architectHeld reports whether a role change to or from architect must
+// wait because the agent still has an idea in flight: an open question it
+// asked, or a pending cut or restart.
+func architectHeld(q SpecReader, name, from, to string) (bool, error) {
+	if from == to || from != "architect" && to != "architect" {
+		return false, nil
+	}
+	var held bool
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE created_by=? AND kind='question' AND state='open') OR EXISTS(SELECT 1 FROM kv WHERE key IN (?,?))", name, "cut_pending:"+name, "restart_pending:"+name).Scan(&held)
+	return held, err
 }

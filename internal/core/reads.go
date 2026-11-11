@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/stilloo/jax/internal/store"
 )
@@ -56,6 +57,13 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			busy = busy || stop != ""
 			fmt.Fprintf(out, "%s role=%s family=%s desired=%s busy=%t available=%t handle=%s last_state=%s stop_for=%s\n", a.Name, a.Role, family, desired, busy, a.Role == "worker" && desired == "running" && !busy, handle, state, stop)
 		}
+		edited, err := editedRoles(filepath.Join(filepath.Dir(f.Store.Path), "roles"))
+		if err != nil {
+			return err
+		}
+		for _, role := range edited {
+			fmt.Fprintf(out, "roles/%s.md edited, behind the shipped text\n", role)
+		}
 	}
 	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,status,COALESCE(owner,''),claim FROM ticket WHERE (?='' OR (owner=? AND status NOT IN ('merged','cancelled'))) ORDER BY id", owner, owner)
 	if err := eachRow(rows, err, func() error {
@@ -78,7 +86,51 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 		return err
 	}
 	if name == "whoami" {
-		return f.brief(ctx, out)
+		if err := f.brief(ctx, out); err != nil {
+			return err
+		}
+		return f.agentBriefing(ctx, actor, out)
+	}
+	return nil
+}
+
+// agentBriefing gives a fresh session what it needs to continue from the
+// store: the origin to clone and, for an architect, its questions and the
+// state of its cut.
+func (f Factory) agentBriefing(ctx context.Context, actor Actor, out io.Writer) error {
+	origin := "unknown"
+	if url, err := repoGit(ctx, f.Store.RepoPath, "remote", "get-url", "origin"); err == nil {
+		origin = strings.TrimSpace(string(url))
+	}
+	fmt.Fprintln(out, "origin", origin)
+	if actor.Role != "architect" {
+		return nil
+	}
+	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,state,body,COALESCE(answer,'-') FROM item WHERE created_by=? AND kind='question' ORDER BY created_at,CAST(substr(id,3) AS INTEGER)", actor.Name)
+	if err := eachRow(rows, err, func() error {
+		var id, state, body, answer string
+		if err := rows.Scan(&id, &state, &body, &answer); err != nil {
+			return err
+		}
+		head := []rune(strings.ReplaceAll(body, "\n", " "))
+		if len(head) > 80 {
+			head = head[:80]
+		}
+		fmt.Fprintf(out, "%s state=%s body=%s answer=%s\n", id, state, string(head), answer)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, key := range []string{"cut_pending", "restart_pending"} {
+		var value string
+		err := f.Store.DB.QueryRowContext(ctx, "SELECT value FROM kv WHERE key=?", key+":"+actor.Name).Scan(&value)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s=%s\n", key, value)
 	}
 	return nil
 }
