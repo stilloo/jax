@@ -169,7 +169,7 @@ func TestSpawnWithRoleFile(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if strings.Join(names, ",") != "architect.md,dispatcher.md,worker.md" {
+	if strings.Join(names, ",") != "architect.md,dispatcher.md,reviewer.md,worker.md" {
 		t.Fatal("records", names)
 	}
 	if readFile(t, filepath.Join(filepath.Dir(f.Store.Path), "roles", "worker.md")) != string(shipped(t, "worker.md")) {

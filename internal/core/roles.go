@@ -10,7 +10,7 @@ import (
 	"github.com/stilloo/jax/roles"
 )
 
-var roleNames = []string{"worker", "dispatcher", "architect"}
+var roleNames = []string{"worker", "dispatcher", "architect", "reviewer"}
 
 // roleFileState compares a store copy with its .shipped record, the
 // embedded text and the text shipped before records existed. A nil copy or

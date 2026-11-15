@@ -33,7 +33,7 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 	}
 	f.window = &window
 	agents := func(ctx context.Context) error { _, err := f.passAgents(ctx); return err }
-	steps := []func(context.Context) error{f.passAutoMerges, f.passMerges, f.passRepairs, agents, f.passPushes, f.passProgress, f.passStops, f.passMessages}
+	steps := []func(context.Context) error{f.passAutoMerges, f.passMerges, f.passRepairs, agents, f.passReviews, f.passPushes, f.passProgress, f.passStops, f.passMessages}
 	if !window.Wake {
 		steps = append(steps, f.passNudges)
 	}
@@ -328,7 +328,7 @@ func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
 		if err == nil && !ready && a.Name == "timer" && a.Handle == "" && a.Desired == "running" {
 			warnings = append(warnings, fmt.Errorf("runtime spawn timer restart limited"))
 		}
-		if err == nil && ready {
+		if err == nil && ready && (config.Role != "reviewer" || f.Config.ResidentReviews()) {
 			err = f.spawnAgent(ctx, config)
 		}
 		if err != nil {

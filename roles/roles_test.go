@@ -32,7 +32,7 @@ func TestArchitectHandoverTicketsAndFreezeDoorbell(t *testing.T) {
 }
 
 func TestEmbeddedRoleFiles(t *testing.T) {
-	for _, path := range []string{"worker.md", "dispatcher.md", "architect.md", "previous/worker.md", "previous/dispatcher.md"} {
+	for _, path := range []string{"worker.md", "dispatcher.md", "architect.md", "reviewer.md", "previous/worker.md", "previous/dispatcher.md"} {
 		t.Run(path, func(t *testing.T) {
 			data, err := Files.ReadFile(path)
 			if err != nil {
@@ -59,5 +59,17 @@ func TestPreviousRoleFilesMatchShippedDigests(t *testing.T) {
 				t.Fatalf("digest=%s want %s", got, want)
 			}
 		})
+	}
+}
+
+func TestReviewerInstructions(t *testing.T) {
+	data, err := Files.ReadFile("reviewer.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"jax whoami", "jax inbox", "assigned: none", "repo/", "read-only", "jax review show <id>", "Fetch", "whole head", "full finding", "never review only the fixes", "context as a cache", "request and the commit win", "none = true", "[[finding]]", "P0, P1, P2 or P3", "Never invent findings", "jax review post <id> --claim <n> --file <path>", "Never run `jax review`", "subagents"} {
+		if !strings.Contains(string(data), rule) {
+			t.Errorf("reviewer role missing %q", rule)
+		}
 	}
 }

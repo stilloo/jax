@@ -15,6 +15,7 @@ import (
 const defaultPassEvery = "2m"
 
 type Config struct {
+	Reviews      string            `toml:"reviews"`
 	Forge        string            `toml:"forge"`
 	ForgeEnv     map[string]string `toml:"forge_env"`
 	Runtime      string            `toml:"runtime"`
@@ -37,6 +38,9 @@ type AgentConfig struct {
 }
 
 func (c Config) ResidentReviews() bool {
+	if c.Reviews != "" {
+		return c.Reviews == "resident"
+	}
 	for _, a := range c.Agents {
 		if a.Role == "reviewer" {
 			return true
@@ -106,8 +110,14 @@ func LoadConfig() (Config, error) {
 			families[agent.Family] = true
 		}
 	}
-	if config.ResidentReviews() && len(families) < 2 {
+	if len(families) > 0 && len(families) < 2 {
 		return config, fmt.Errorf("reviewers must cover at least two families")
+	}
+	if config.Reviews != "" && config.Reviews != "resident" && config.Reviews != "subprocess" {
+		return config, fmt.Errorf("invalid reviews: %s", config.Reviews)
+	}
+	if config.Reviews == "resident" && len(families) == 0 {
+		return config, fmt.Errorf("resident reviews needs reviewers")
 	}
 	return config, nil
 }

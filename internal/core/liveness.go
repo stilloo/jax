@@ -36,7 +36,7 @@ type agentRow struct {
 }
 
 func readAgent(q SpecReader, name string) (a agentRow, err error) {
-	err = q.QueryRow(`SELECT name,desired,COALESCE(handle,''),spawn_gen,COALESCE(last_state,''),COALESCE(last_hook,''),COALESCE(last_hook_at,''),COALESCE(spawned_at,''),COALESCE(stop_for,''),EXISTS(SELECT 1 FROM ticket t WHERE t.owner=agent.name AND t.status='in_progress' AND `+freshSQL+`) FROM agent WHERE name=?`, name).Scan(&a.Name, &a.Desired, &a.Handle, &a.Gen, &a.State, &a.Hook, &a.HookAt, &a.SpawnAt, &a.StopFor, &a.Eligible)
+	err = q.QueryRow(`SELECT name,desired,COALESCE(handle,''),spawn_gen,COALESCE(last_state,''),COALESCE(last_hook,''),COALESCE(last_hook_at,''),COALESCE(spawned_at,''),COALESCE(stop_for,''),EXISTS(SELECT 1 FROM ticket t WHERE t.owner=agent.name AND t.status='in_progress' AND `+freshSQL+`) OR EXISTS(SELECT 1 FROM review_request r WHERE r.reviewer=agent.name AND r.state='assigned') FROM agent WHERE name=?`, name).Scan(&a.Name, &a.Desired, &a.Handle, &a.Gen, &a.State, &a.Hook, &a.HookAt, &a.SpawnAt, &a.StopFor, &a.Eligible)
 	return
 }
 func (a agentRow) hooked() bool { return parsed(a.HookAt).After(parsed(a.SpawnAt)) }
@@ -65,6 +65,15 @@ func (f Factory) restartDecision(ctx context.Context, name string, gen int, reas
 		allowed, err = reserveRestart(tx, name, gen, reason, commit)
 		return err
 	})
+	if err == nil && !allowed {
+		a, readErr := readAgent(f.Store.DB, name)
+		if readErr != nil {
+			return false, readErr
+		}
+		if a.Desired == "stopped" && a.Handle != "" {
+			_, err = f.stopSession(ctx, name, a.Handle, "", "restart_limit", 0)
+		}
+	}
 	return allowed, err
 }
 func reserveRestart(tx *store.Tx, name string, gen int, reason string, commit bool) (bool, error) {
@@ -80,7 +89,22 @@ func reserveRestart(tx *store.Tx, name string, gen int, reason string, commit bo
 			return false, err
 		}
 		if n >= 2 {
-			return false, agentDead(tx, name, "restart_limit", name+" restarted 3 times in an hour", 0)
+			if err := agentDead(tx, name, "restart_limit", name+" restarted 3 times in an hour", 0); err != nil {
+				return false, err
+			}
+			config, err := appliedConfig(tx, AgentConfig{Name: name})
+			if err != nil {
+				return false, err
+			}
+			if config.Role == "reviewer" {
+				if _, err := tx.Exec("UPDATE agent SET desired='stopped' WHERE name=?", name); err != nil {
+					return false, err
+				}
+				if err := requeueReviewer(tx, name); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
 		}
 	}
 	if !commit {
@@ -112,13 +136,17 @@ func clearHandle(tx *store.Tx, name, handle, reason string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := requeueReviewer(tx, name); err != nil {
+		return false, err
+	}
 	if name == "timer" {
 		if _, err := tx.Exec("DELETE FROM kv WHERE key='timer_handle' AND value=?", handle); err != nil {
 			return false, err
 		}
 	}
 	automatic := desired == "running" && reason != "human"
-	if _, err := event(tx, name, "retired", "", 0, map[string]any{"generation": gen, "restart": automatic, "reason": reason}); err != nil {
+	retired, err := event(tx, name, "retired", "", 0, map[string]any{"generation": gen, "restart": automatic, "reason": reason})
+	if err != nil {
 		return false, err
 	}
 	if automatic {
@@ -127,7 +155,18 @@ func clearHandle(tx *store.Tx, name, handle, reason string) (bool, error) {
 				return false, err
 			}
 		}
-		return reserveRestart(tx, name, gen, reason, true)
+		ready, err := reserveRestart(tx, name, gen, reason, true)
+		if err == nil && !ready {
+			var stopped bool
+			if err := tx.QueryRow("SELECT desired='stopped' FROM agent WHERE name=?", name).Scan(&stopped); err != nil {
+				return false, err
+			}
+			if stopped {
+				// A limit-stopped session resumes only through an explicit start.
+				_, err = tx.Exec("UPDATE log SET detail=json_set(detail,'$.restart',json('false')) WHERE id=?", retired)
+			}
+		}
+		return ready, err
 	}
 	return desired == "running", nil
 }
@@ -151,6 +190,16 @@ func (f Factory) stopSession(ctx context.Context, name, handle, value, reason st
 			detail := map[string]any{"for": value, "reason": reason, "handle": handle, "pending": true, "stopped": false}
 			if len(delivery) > 0 && delivery[0] != 0 {
 				detail["delivery"] = delivery[0]
+			}
+			// Orphan cleanup must not return a newer session's work.
+			var current bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM agent WHERE name=? AND handle=?)", name, handle).Scan(&current); err != nil {
+				return err
+			}
+			if current {
+				if err := requeueReviewer(tx, name); err != nil {
+					return err
+				}
 			}
 			marker, err = event(tx, name, "stop", "", 0, detail)
 			return err
@@ -184,6 +233,36 @@ func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 	if err != nil || w.Wake {
 		return false, err
 	}
+
+	if config, ok := f.Config.Agent(a.Name); ok && f.Config.ResidentReviews() {
+		config, err = appliedConfig(f.Store.DB, config)
+		if err != nil {
+			return false, err
+		}
+		if config.Role == "reviewer" {
+			var id string
+			var claim int
+			err := f.Store.DB.QueryRowContext(ctx, "SELECT id,review_claim FROM review_request WHERE reviewer=? AND state='assigned'", a.Name).Scan(&id, &claim)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+			if err == nil {
+				var delivered sql.NullString
+				err = f.Store.DB.QueryRowContext(ctx, "SELECT delivered_at FROM outbox WHERE agent=? AND text=? ORDER BY id DESC LIMIT 1", a.Name, reviewAssignment(id, claim)).Scan(&delivered)
+				if errors.Is(err, sql.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				if !delivered.Valid || a.Desired != "running" || !a.Eligible {
+					return false, nil
+				}
+				return hungAt(w.At, w.Floor, a.Hook, later(parsed(a.HookAt), parsed(delivered.String)).Format(time.RFC3339), a.SpawnAt), nil
+			}
+		}
+	}
+
 	if a.HookAt == "" {
 		return false, f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass silent"}, func(tx *store.Tx) error {
 			a, err := readAgent(tx, a.Name)

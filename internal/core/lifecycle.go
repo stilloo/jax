@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/stilloo/jax/contract"
 	"github.com/stilloo/jax/internal/store"
@@ -25,6 +26,23 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		}
 	}
 	if command == "up" {
+		if !f.Config.ResidentReviews() {
+			rows, err := tx.Query("SELECT id FROM review_set WHERE state IN ('open','complete') ORDER BY rowid")
+			var sets []string
+			if err := eachRow(rows, err, func() error {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				sets = append(sets, id)
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			if len(sets) > 0 {
+				return "", store.Rejected{Reason: "unrecorded review sets: " + strings.Join(sets, ", ")}
+			}
+		}
 		var first int
 		if err := tx.QueryRow("SELECT count(*) FROM kv WHERE key='first_up_at'").Scan(&first); err != nil {
 			return "", err
@@ -52,19 +70,24 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		return "", err
 	}
 
-	if command == "stop" || command == "down" {
-		rows, err := tx.Query("SELECT name,handle FROM agent WHERE handle IS NOT NULL AND (?='down' OR name=?) ORDER BY rowid", command, name)
-		if err := eachRow(rows, err, func() error {
-			var a, h string
-			if err := rows.Scan(&a, &h); err != nil {
-				return err
-			}
-			tx.AddEffect(store.Effect{Kind: "runtime-stop", Agent: a, Handle: h})
-			return nil
-		}); err != nil {
+	if command == "up" && !f.Config.ResidentReviews() {
+		disabled, err := disabledReviewers(tx, f.Config)
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec("UPDATE agent SET desired='stopped' WHERE name IN (SELECT value FROM json_each(?))", agentNames(disabled)); err != nil {
+			return "", err
+		}
+		if err := queueControlStops(tx, command, name, disabled); err != nil {
 			return "", err
 		}
 	}
+	if command == "stop" || command == "down" {
+		if err := queueControlStops(tx, command, name, nil); err != nil {
+			return "", err
+		}
+	}
+
 	if command == "up" {
 		tx.AddEffect(store.Effect{Kind: "timer-start"})
 	}
@@ -75,6 +98,49 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	}
 	return "applied", nil
 }
+
+// Include persisted reviewer configs so removing the pool also stops its sessions.
+func disabledReviewers(tx *store.Tx, config Config) ([]AgentConfig, error) {
+	names := map[string]bool{}
+	for _, a := range config.Agents {
+		if a.Role == "reviewer" {
+			names[a.Name] = true
+		}
+	}
+	rows, err := tx.Query("SELECT name FROM agent WHERE EXISTS(SELECT 1 FROM kv WHERE key='agent_config:'||agent.name AND json_extract(value,'$.role')='reviewer') ORDER BY rowid")
+	if err := eachRow(rows, err, func() error {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		names[name] = true
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var disabled []AgentConfig
+	for name := range names {
+		disabled = append(disabled, AgentConfig{Name: name})
+	}
+	return disabled, nil
+}
+func queueControlStops(tx *store.Tx, command, name string, disabled []AgentConfig) error {
+	rows, err := tx.Query("SELECT name,COALESCE(handle,'') FROM agent WHERE desired='stopped' AND (?='down' OR name=? OR (?='up' AND name IN (SELECT value FROM json_each(?)))) ORDER BY rowid", command, name, command, agentNames(disabled))
+	return eachRow(rows, err, func() error {
+		var agent, handle string
+		if err := rows.Scan(&agent, &handle); err != nil {
+			return err
+		}
+		if err := requeueReviewer(tx, agent); err != nil {
+			return err
+		}
+		if handle != "" {
+			tx.AddEffect(store.Effect{Kind: "runtime-stop", Agent: agent, Handle: handle})
+		}
+		return nil
+	})
+}
+
 func (f Factory) timerRequest(gen int) (contract.SpawnReq, error) {
 	interval, err := f.Config.interval()
 	if err != nil {
