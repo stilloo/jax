@@ -190,14 +190,23 @@ Do not change approval settings or credentials to make a judge work.
 **reviews: resident**
 
 Read `reviews: resident` from `jax whoami`. Never start judge subprocesses
-or subagents in this mode. Use the resident request flow in §6 for every
-judge, including this question panel. Save the draft at
+or subagents in this mode. Read `jax list` and count agents with role
+`reviewer` per family. The allowed `k` is 1 through the smallest family's
+count. Use the §3 process question to obtain the human's approval of the
+spec-review size before any request, including the question panel. For a
+full idea, ask that question before the panel even though the full process
+is the default. For a small idea, include it in the first interview batch.
+Use only the approved size; never change it on your own. If it cannot be
+met, ask the human with `jax ask` and wait rather than shrink the review.
+
+Use the resident request flow in §6 for every judge, including this
+question panel. Save the draft at
 `docs/design/<slug>/spec.md`, with the frame, shaping and prior decision
 references the panel needs. Commit it, run `jax whoami`, and push
 `jax/idea-<slug>` before requesting:
 
 ```sh
-jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens questions
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k> --lens questions
 ```
 
 The seven lenses produce questions, not an implementation:
@@ -212,6 +221,8 @@ The seven lenses produce questions, not an implementation:
 | Stakeholders | Users and operators whose needs or costs were missed |
 | Collides-with-decisions | Conflicts with existing subsystem decisions and reserved calls |
 
+Pass the approved `--per-family <k>`. The full-process panel keeps
+`--lens questions`; the light process skips the panel.
 The `questions` lens covers all seven challenges. Ask for questions with
 evidence and architectural consequences in the verdict findings.
 
@@ -297,6 +308,22 @@ recover it and its answer from `whoami`.
 If the dispatcher answers a reserved question, a `Handover:` item or a
 `Probe approval:` item, ask again for the human's decision. Such an answer
 does not authorize a freeze or a probe.
+
+**reviews: resident**
+
+The process question states the spec-review size for each offered process.
+Light means one reviewer per family, one design round, and no lens.
+Full proposes `k` within the §2 pool bound, with one lens per reviewer
+within each family, and a one-line reason for that size and those lenses.
+Name the proposed `k` and lenses in the question and record them with the
+answer in the frame. Only the human's answer approves the spec-review
+size, including for a full idea; wait for it before requesting the panel
+or any other review. This approval requirement applies even when the full
+process is the default. After a restart, recover the approved size and
+lenses from that question and answer. If the answer leaves them unclear,
+ask the human and wait. Do not change them without a new human answer.
+
+**Both modes**
 
 ## 4. Resolve flags with approved spikes
 
@@ -386,6 +413,18 @@ values, lifecycle ordering, configuration, errors and retries must agree.
 Trace the acceptance scenarios through those seams. Choose a canonical
 home for shared definitions instead of creating drifting copies.
 
+**reviews: resident**
+
+Include exactly one column-0 line in `spec.md` for the code-review size:
+`Review: <k> per family`, optionally followed by `; lenses <a>, <b>`.
+Light writes `Review: 1 per family`, with no lenses. For full, choose `k`
+within the §2 pool bound and name one lens per reviewer within each family;
+explain the choice in one line. This is the proposed code-review size;
+the human's freeze approves it through the §8 handover. The spec-review
+size remains the one approved by the process answer.
+
+**Both modes**
+
 ## 6. Review, incorporate and converge
 
 **reviews: subprocess**
@@ -470,13 +509,21 @@ a boundary themselves, without other current-round reviews or your defense
 of the draft:
 
 ```sh
-jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k>
 ```
 
 Use one increasing round sequence for this spec across the question panel,
 design rounds, focused rechecks, seam review, simplification and stress
 passes. Give each new request the next unused round number; a replay of
-the same request keeps its number. Design rounds use no lens.
+the same request keeps its number. Every request, including later rounds,
+replays, re-requests after cancellation, rechecks, seam, simplification and
+stress passes, carries the approved `--per-family <k>` from the process
+answer. On light, use `--per-family 1` and no `--lens`, including on a
+focused recheck. Full design rounds append one `--lens <name>` for each
+approved lens, in order; lenses are assigned round-robin within each
+family. The full question panel and focused passes keep their named lenses
+(`questions`, `recheck`, `seam`, `simplify`, `stress`) as shown. Never let a
+later round or recheck fall back to a smaller default size.
 
 After every `jax review request`, including a replay, and on every
 session start with a review in flight, run `jax review show RS-m` using
@@ -519,7 +566,7 @@ new evidence shows a material error. For a disputed P0/P1, obtain a focused
 judge recheck through the same pushed-spec request flow:
 
 ```sh
-jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens recheck
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k> --lens recheck
 ```
 
 Check the set's state as above; wait for that round's complete doorbell
@@ -565,7 +612,7 @@ across their producers and consumers. Push the draft and request the seam
 review through the same flow:
 
 ```sh
-jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens seam
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k> --lens seam
 ```
 
 Check its state as above; wait for its complete doorbell only while it is
@@ -626,10 +673,11 @@ still applies.
 Read `reviews: resident` from `jax whoami`. Use the §6 push, request,
 complete-doorbell, show and archive flow; never start judge subprocesses or
 subagents. Run a simplification pass after convergence, pushing the draft
-and requesting the next round:
+and requesting the next round with the approved `--per-family <k>` from
+the process answer, retaining the named lens on each pass:
 
 ```sh
-jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens simplify
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k> --lens simplify
 ```
 
 After every `jax review request`, including a replay, and on every
@@ -663,7 +711,7 @@ Stress-test the resulting design adversarially through the same flow,
 after pushing the resulting draft:
 
 ```sh
-jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens stress
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k> --lens stress
 ```
 
 Repeat the state check above after this request; wait for the round's
@@ -736,6 +784,16 @@ freeze doorbell. When it says `spec v<n> frozen; tickets ... cut`, run no
 `ticket add`, and stop: the tickets were applied by the freeze. The pass
 holds deliveries and restarts you once idle. When it says
 `spec v<n> frozen; cut tickets`, use the fallback in §9.
+
+**reviews: resident**
+
+State the spec's exact `Review:` line in the §8 handover alongside its
+`Process:` line, including any lenses. Explain that the human's freeze
+approves this code-review size. If a later request cannot meet it, the
+size goes back to the human as a spec proposal; no agent reduces it on
+its own.
+
+**Both modes**
 
 ## 9. Prepare tickets and stop after freeze
 

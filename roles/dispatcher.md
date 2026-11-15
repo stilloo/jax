@@ -68,13 +68,34 @@ actually used in the review file's `families` array, alongside its
 
 Read `reviews: resident` from `jax whoami`. The
 `<T> done at <sha> (<ref>); review it` doorbell starts a review. Never start
-judge subprocesses or subagents. Request the current completion head:
+judge subprocesses or subagents. Read the single column-0 `Review:` line
+from the frozen spec version the ticket was built against, its
+`done_spec_version`, not the latest spec or an unfrozen draft. For
+`Review: <k> per family`, pass `--per-family <k>`; for optional
+`; lenses <a>, <b>`, append one `--lens <name>` per named lens, in order.
+For example, `Review: 2 per family; lenses correctness, security` gives
+`--per-family 2 --lens correctness --lens security`. A line without lenses
+adds no `--lens`. No `Review:` line means no size or lens flags: omit both
+`--per-family` and `--lens` so the default is one per family with no lens.
+Request the current completion head, adding the flags from that line:
 
 ```sh
-jax review request <T> --head <sha> --round <n> --per-family 1
+jax review request <T> --head <sha> --round <n> [--per-family <k>] [--lens <name>]...
 ```
 
-Start with round 1 for the current claim.
+Start with round 1 for the current claim. Pass the same frozen spec's size
+and lenses on every ticket request, round 1 and later, including replays,
+re-requests after cancellation and resubmits. Re-read the built-against
+frozen version for each new completion.
+
+If a request is rejected with "<family> has <n> reviewers", do not retry
+with a smaller `k`. The frozen size is the human's approval. Use
+`jax spec propose` to propose a patch to that version's `Review:` line,
+explaining the pool limit and the proposed size and lenses; wait for the
+human to accept or reject it. Do not change the requested size on your
+own or use the proposal before acceptance. After acceptance, check the
+ticket's state and built-against spec version again before requesting
+review; if it is no longer `done`, wait for its new completion.
 
 After every `jax review request`, including a replay, and on every
 session start with a review in flight, run `jax review show RS-m` using
