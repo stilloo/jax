@@ -358,7 +358,7 @@ func TestArchitectWhoami(t *testing.T) {
 	}
 	origin := strings.TrimSpace(gitSpec(t, filepath.Dir(f.Store.RepoPath), "remote", "get-url", "origin"))
 	head := strings.ReplaceAll(long, "\n", " ")[:80]
-	want := "origin " + origin + "\nN-1 state=answered body=" + head + " answer=sqlite\nN-2 state=open body=Handover: spec ready answer=-\ncut_pending=v2\nrestart_pending=cut\n"
+	want := "origin " + origin + "\nforge git\nN-1 state=answered body=" + head + " answer=sqlite\nN-2 state=open body=Handover: spec ready answer=-\ncut_pending=v2\nrestart_pending=cut\n"
 	if !strings.HasPrefix(out.String(), "architect\n") || !strings.HasSuffix(out.String(), want) {
 		t.Fatalf("whoami=%q\nwant suffix %q", out.String(), want)
 	}
@@ -366,7 +366,7 @@ func TestArchitectWhoami(t *testing.T) {
 	if err := f.Read(context.Background(), Actor{"worker-1", "worker"}, "whoami", "", false, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(out.String(), "origin "+origin+"\n") {
+	if !strings.HasSuffix(out.String(), "origin "+origin+"\nforge git\n") {
 		t.Fatalf("worker whoami=%q", out.String())
 	}
 }
@@ -377,8 +377,16 @@ func TestWhoamiOriginUnknown(t *testing.T) {
 	if err := f.Read(context.Background(), Actor{"worker-1", "worker"}, "whoami", "", false, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(out.String(), "origin unknown\n") {
+	if !strings.HasSuffix(out.String(), "origin unknown\nforge git\n") {
 		t.Fatalf("whoami=%q", out.String())
+	}
+	f.Config.Forge = "github"
+	out.Reset()
+	if err := f.Read(context.Background(), Actor{"worker-1", "worker"}, "whoami", "", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out.String(), "origin unknown\nforge github\n") {
+		t.Fatalf("github whoami=%q", out.String())
 	}
 }
 

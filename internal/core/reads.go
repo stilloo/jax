@@ -103,6 +103,11 @@ func (f Factory) agentBriefing(ctx context.Context, actor Actor, out io.Writer) 
 		origin = strings.TrimSpace(string(url))
 	}
 	fmt.Fprintln(out, "origin", origin)
+	forgeName := f.Config.Forge
+	if forgeName == "" {
+		forgeName = "git"
+	}
+	fmt.Fprintln(out, "forge", forgeName)
 	if actor.Role != "architect" {
 		return nil
 	}

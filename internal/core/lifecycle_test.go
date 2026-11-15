@@ -46,7 +46,7 @@ func TestLifecycleUpTimerAndDown(t *testing.T) {
 			}
 		}
 	}
-	if !spawn.Headless || spawn.Name != "jax-"+f.Store.Key+"-timer-g0" || spawn.Cwd != filepath.Dir(f.Store.RepoPath) || strings.Join(spawn.Argv, "|") != "sh|-c|while true; do jax pass; sleep 120; done" || spawn.Env["JAX_AGENT"] != "timer" || spawn.Env["JAX_KEY"] != f.Store.Key || spawn.Env["JAX_HOME"] != f.Store.Home || !strings.HasPrefix(spawn.Env["PATH"], filepath.Join(f.Store.Home, "bin")+string(os.PathListSeparator)) {
+	if !spawn.Headless || spawn.Name != "jax-"+f.Store.Key+"-timer-g0" || spawn.Cwd != filepath.Dir(f.Store.RepoPath) || strings.Join(spawn.Argv, "|") != "sh|-c|"+timerScript(filepath.Dir(f.Store.Path), 120) || spawn.Env["JAX_AGENT"] != "timer" || spawn.Env["JAX_KEY"] != f.Store.Key || spawn.Env["JAX_HOME"] != f.Store.Home || !strings.HasPrefix(spawn.Env["PATH"], filepath.Join(f.Store.Home, "bin")+string(os.PathListSeparator)) {
 		t.Fatalf("timer request: %+v", spawn)
 	}
 	if got := specValue(t, f.Store.DB, "SELECT value FROM kv WHERE key='timer_handle'"); got != spawn.Name {

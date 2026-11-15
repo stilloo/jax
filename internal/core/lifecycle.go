@@ -84,7 +84,7 @@ func (f Factory) timerRequest(gen int) (contract.SpawnReq, error) {
 	if filepath.Base(cwd) == ".git" {
 		cwd = filepath.Dir(cwd)
 	}
-	return contract.SpawnReq{Name: fmt.Sprintf("jax-%s-timer-g%d", f.Store.Key, gen), Cwd: cwd, Headless: true, Argv: []string{"sh", "-c", fmt.Sprintf("while true; do jax pass; sleep %d; done", int64(interval.Seconds()))}, Env: map[string]string{"JAX_AGENT": "timer", "JAX_KEY": f.Store.Key, "JAX_HOME": f.Store.Home, "PATH": filepath.Join(f.Store.Home, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")}}, nil
+	return contract.SpawnReq{Name: fmt.Sprintf("jax-%s-timer-g%d", f.Store.Key, gen), Cwd: cwd, Headless: true, Argv: []string{"sh", "-c", timerScript(filepath.Dir(f.Store.Path), int64(interval.Seconds()))}, Env: map[string]string{"JAX_AGENT": "timer", "JAX_KEY": f.Store.Key, "JAX_HOME": f.Store.Home, "PATH": filepath.Join(f.Store.Home, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")}}, nil
 }
 func (f Factory) startTimer(ctx context.Context) error {
 	f.Config.Agents = nil

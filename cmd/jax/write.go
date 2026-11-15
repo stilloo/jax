@@ -220,6 +220,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		fmt.Fprint(out, "already applied: ")
 	}
 	fmt.Fprintln(out, result.Result)
+	// An applied change gets an early pass, so the next handoff need not wait
+	// for the timer's interval. A replay changed nothing new.
+	if result.Code == 0 && !result.Replayed {
+		factory.KickPass()
+	}
 	for _, warning := range factory.AfterCommit(ctx, request, result.Effects) {
 		fmt.Fprintln(stderr, "warning:", strings.Join(strings.Fields(warning.Error()), " "))
 	}

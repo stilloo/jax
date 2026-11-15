@@ -9,9 +9,13 @@ decisions. A `stop_for` means stop at once.
 
 Change directory into the worktree `whoami` names and work only there. Read
 the spec at the printed path. Run `jax req start <T> --claim n` before the
-first commit. Commit and push to `jax/<T>-c<n>`. With the GitHub forge, open
-a PR for that branch and use its PR number as the ref; with the git forge,
-use the branch name as the ref. Report completion with
+first commit. Commit and push to `jax/<T>-c<n>`. The `forge` line of
+`whoami` names the store's forge. With `forge github`, open a PR for that
+branch and use its PR number as the ref; with `forge git`, open no PR and
+use the branch name as the ref. Before reporting, check that every file and
+report the ticket body names as a deliverable, such as a verification
+report under `docs/verification/`, is in the pushed head; a missing one
+costs a review round. Report completion with
 `jax req done <T> --claim n --sha <head> --ref <ref>`.
 Jax notifies the dispatcher after `req done`; do not send a separate
 completion message to it.

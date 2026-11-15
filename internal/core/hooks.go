@@ -122,7 +122,7 @@ func Hook(ctx context.Context, cwd, env, event string, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return s.Bookkeep(ctx, store.Request{Actor: agent.Name, Command: "__hook"}, func(tx *store.Tx) error {
+	err = s.Bookkeep(ctx, store.Request{Actor: agent.Name, Command: "__hook"}, func(tx *store.Tx) error {
 		if _, err := tx.Exec("INSERT OR IGNORE INTO agent(name) VALUES(?)", agent.Name); err != nil {
 			return err
 		}
@@ -132,4 +132,10 @@ func Hook(ctx context.Context, cwd, env, event string, in io.Reader) error {
 		_, err := tx.Exec("UPDATE agent SET last_hook=?,last_hook_at=?,last_hook_cwd=? WHERE name=?", event, tx.At(), reported, agent.Name)
 		return err
 	})
+	// An agent that just went idle can take a held doorbell: ask for an
+	// early pass instead of waiting for the timer's interval.
+	if err == nil && event == "stop" {
+		Factory{Store: s}.KickPass()
+	}
+	return err
 }
