@@ -138,6 +138,118 @@ func TestExistingStoreRequiresManualMigration(t *testing.T) {
 	newer.Close()
 }
 
+func TestManualMigrationAddsReviewTables(t *testing.T) {
+	repo := migrationFixture(t)
+	files := fstest.MapFS{}
+	for _, name := range []string{"migrations/001.sql", "migrations/002.sql"} {
+		data, err := fs.ReadFile(Migrations, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: data}
+	}
+	s, err := open(repo, fstest.MapFS{"migrations/001.sql": files["migrations/001.sql"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "2" {
+		t.Fatalf("version=%s", got)
+	}
+	want := "store is version 2, binary expects 3: apply internal/store/migrations/002.sql by hand"
+	opened, err := open(repo, files)
+	if opened != nil {
+		opened.Close()
+	}
+	if err == nil || err.Error() != want {
+		t.Fatalf("old store open=%v want=%s", err, want)
+	}
+	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "2" {
+		t.Fatalf("binary migrated existing store=%s", got)
+	}
+	if got := scalar(t, s.DB, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('review_set','review_request')"); got != "0" {
+		t.Fatal("binary created review tables at open")
+	}
+	conn, err := s.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	var lines []string
+	for _, line := range strings.Split(string(files["migrations/002.sql"].Data), "\n") {
+		if !strings.HasPrefix(line, ".") {
+			lines = append(lines, line)
+		}
+	}
+	if _, err := conn.ExecContext(context.Background(), strings.Join(lines, "\n")); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := open(repo, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	if got := scalar(t, migrated.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "3" {
+		t.Fatalf("manual migration version=%s", got)
+	}
+	if _, err := migrated.DB.Exec("INSERT INTO review_set(id,subject,idea,round,head_sha,per_family,requested_by,requested_at) VALUES('RS-1','T-1','test',1,'head',1,'author','now')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrated.DB.Exec("INSERT INTO review_request(id,set_id,family) VALUES('RV-1','RS-1','reviewer')"); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar(t, migrated.DB, "SELECT s.state||'/'||r.state||'/'||r.review_claim FROM review_set s JOIN review_request r ON r.set_id=s.id"); got != "open/queued/0" {
+		t.Fatalf("review defaults=%s", got)
+	}
+}
+
+func TestReviewMigrationGuardPreservesStore(t *testing.T) {
+	repo := migrationFixture(t)
+	s, err := open(repo, Migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.DB.Exec("INSERT INTO review_set(id,subject,idea,round,head_sha,per_family,requested_by,requested_at) VALUES('RS-1','T-1','test',1,'head',1,'author','now')"); err != nil {
+		t.Fatal(err)
+	}
+	before := scalar(t, s.DB, "SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)")
+	data, err := fs.ReadFile(Migrations, "migrations/002.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	var lines []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, ".") {
+			lines = append(lines, line)
+		}
+	}
+	_, err = conn.ExecContext(context.Background(), strings.Join(lines, "\n"))
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) || coded.Code() != 275 {
+		t.Fatalf("manual reapply must fail SQLITE_CONSTRAINT_CHECK (275): %v", err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "3" {
+		t.Fatalf("guard changed version=%s", got)
+	}
+	if got := scalar(t, s.DB, "SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)"); got != before {
+		t.Fatal("reapplying changed schema")
+	}
+	if got := scalar(t, s.DB, "SELECT id||'/'||subject||'/'||state FROM review_set"); got != "RS-1/T-1/open" {
+		t.Fatalf("reapplying changed data=%s", got)
+	}
+}
+
 func TestMigrationFailureRefusesPartialStore(t *testing.T) {
 	repo := migrationFixture(t)
 	path := filepath.Join(t.TempDir(), "partial.db")
