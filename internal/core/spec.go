@@ -48,10 +48,10 @@ func Stale(q SpecReader, ticket string) (bool, int, error) {
 // file's path and the home of every configured architect, because a spec
 // written in an architect's home hands that architect the ticket cut.
 type FreezeArgs struct {
-	Path       string
-	Architects map[string]string
-	Tickets    []byte
-	Cut        func(*store.Tx, []byte) (string, error)
+	Path        string
+	Architects  map[string]string
+	ReadTickets func() ([]byte, error)
+	Cut         func(*store.Tx, []byte) (string, error)
 }
 
 func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error) {
@@ -97,10 +97,18 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 		if store.RelativeWithin(home, args.Path) == "" {
 			continue
 		}
+		var tickets []byte
+		if args.ReadTickets != nil {
+			var err error
+			tickets, err = args.ReadTickets()
+			if err != nil {
+				return "", err
+			}
+		}
 		frozen := fmt.Sprintf("v%d", version)
 		doorbell := "spec " + frozen + " frozen; cut tickets"
-		if args.Tickets != nil {
-			if _, err := args.Cut(tx, args.Tickets); err != nil {
+		if tickets != nil {
+			if _, err := args.Cut(tx, tickets); err != nil {
 				var rejected store.Rejected
 				if errors.As(err, &rejected) {
 					return "", store.Rejected{Reason: "tickets.toml: " + rejected.Reason}
@@ -121,6 +129,9 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 			}
 			if err := setKV(tx, "restart_pending:"+name, "cut"); err != nil {
 				return "", err
+			}
+			if len(ids) > 2 {
+				ids = []string{ids[0], ids[len(ids)-1]}
 			}
 			doorbell = "spec " + frozen + " frozen; tickets " + strings.Join(ids, "..") + " cut"
 		} else if err := setKV(tx, "cut_pending:"+name, frozen); err != nil {

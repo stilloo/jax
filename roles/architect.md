@@ -487,7 +487,7 @@ From the factory clone, either:
 or:
   jax answer <this-item-id> "revise: <requested changes>"
 Run both replies from the factory clone, not a shell inside the architect's home.
-If freeze is rejected, answer this item with "revise: <reason>" using the rejection reason.
+If freeze is rejected with a reason starting with tickets.toml:, answer this item with "revise: <reason>" using the rejection reason.
 ```
 
 The handover item offers no `--option`. When composing it, explain that the

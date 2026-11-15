@@ -188,11 +188,14 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			if err != nil {
 				return "", err
 			}
-			tickets, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
-			if err != nil && !os.IsNotExist(err) {
-				return "", err
-			}
-			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, Architects: architects, Tickets: tickets,
+			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, Architects: architects,
+				ReadTickets: func() ([]byte, error) {
+					data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
+					if os.IsNotExist(err) {
+						return nil, nil
+					}
+					return data, err
+				},
 				Cut: func(tx *store.Tx, data []byte) (string, error) { return factory.AddTickets(tx, data) },
 			})
 		case "spec propose":

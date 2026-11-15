@@ -106,4 +106,29 @@ func TestFreezeWithSiblingTicketsCLI(t *testing.T) {
 			t.Errorf("%s = %q, want %q", query, got, want)
 		}
 	}
+	if err := os.Remove(tickets); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(tickets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.run(t, "", 0, "spec", "freeze", relative); got != "no-op" {
+		t.Fatal(got)
+	}
+}
+
+func TestFreezeOutsideArchitectHomeIgnoresTicketsDirectoryCLI(t *testing.T) {
+	f := newCLIFixture(t)
+	path := filepath.Join(f.repo, "spec.md")
+	if err := os.WriteFile(path, []byte("[S-1] One\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(f.repo, "tickets.toml"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, "", 0, "spec", "freeze", path)
+	db := f.database(t)
+	if got := cliValue(t, db, "SELECT count(*) FROM spec"); got != "1" {
+		t.Fatal(got)
+	}
 }

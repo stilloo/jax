@@ -44,12 +44,15 @@ func freeze(t *testing.T, f Factory, spec Spec, path, text string, want int) (st
 	if err != nil {
 		t.Fatal(err)
 	}
-	tickets, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
 	result, err := f.Store.Write(context.Background(), store.Request{Actor: "human/terminal", Command: "spec freeze"}, func(tx *store.Tx) (string, error) {
-		return spec.Freeze(tx, text, FreezeArgs{Path: path, Architects: homes, Tickets: tickets,
+		return spec.Freeze(tx, text, FreezeArgs{Path: path, Architects: homes,
+			ReadTickets: func() ([]byte, error) {
+				data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
+				if os.IsNotExist(err) {
+					return nil, nil
+				}
+				return data, err
+			},
 			Cut: func(tx *store.Tx, data []byte) (string, error) { return f.AddTickets(tx, data) },
 		})
 	})
@@ -140,6 +143,45 @@ func TestFreezeOutsideArchitectHomeIgnoresTickets(t *testing.T) {
 	wantState(t, f, "0", "SELECT count(*) FROM ticket")
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'restart_pending:%'")
 	wantState(t, f, "idea", "SELECT value FROM kv WHERE key='spec_slug:v1'")
+}
+
+func TestFreezeChecksRefreezeBeforeReadingTickets(t *testing.T) {
+	for _, reason := range []string{"identical text", "live tickets", "pending cut"} {
+		t.Run(reason, func(t *testing.T) {
+			f, spec := cutFactory(t)
+			homes, err := f.ArchitectHomes(f.Store.DB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := "[S-1] One\n"
+			path := specFile(t, homes["architect"], text)
+			first := path
+			if reason == "live tickets" {
+				first = specFile(t, t.TempDir(), text)
+			}
+			freeze(t, f, spec, first, text, 0)
+			if reason == "live tickets" {
+				ticketWrite(t, f, "human/terminal", "ticket add", func(tx *store.Tx) (string, error) {
+					return f.AddTickets(tx, []byte("[[ticket]]\nid='T-1'\nowns=['S-1']\n"))
+				}, 0)
+			}
+			code := 0
+			if reason != "identical text" {
+				text = "[S-1] Changed\n"
+				code = 3
+			}
+			result := specWrite(t, f.Store, func(tx *store.Tx) (string, error) {
+				return spec.Freeze(tx, text, FreezeArgs{Path: path, Architects: homes, ReadTickets: func() ([]byte, error) {
+					t.Fatal("read tickets before refreeze checks")
+					return nil, nil
+				}})
+			}, code)
+			if code == 0 && result.Result != "no-op" {
+				t.Fatalf("identical freeze=%+v", result)
+			}
+			wantState(t, f, "1", "SELECT count(*) FROM spec")
+		})
+	}
 }
 
 func TestFreezeRefusedByLiveTicketsHasNoEffects(t *testing.T) {
@@ -240,10 +282,11 @@ func fakeFreezeRuntime(t *testing.T, f Factory) (Factory, string) {
 
 func TestFreezeCutsTicketsFromHandover(t *testing.T) {
 	for _, tc := range []struct {
-		name, text, tickets, ids string
+		name, text, tickets, ids, rangeText string
 	}{
-		{"one", "[S-1] One\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n", "T-1"},
-		{"file order", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-3']\n", "T-1..T-3..T-2"},
+		{"one", "[S-1] One\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n", "T-1", "T-1"},
+		{"three", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-2']\n", "T-1,T-2,T-3", "T-1..T-3"},
+		{"file order", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-3']\n", "T-1,T-3,T-2", "T-1..T-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, spec := cutFactory(t)
@@ -264,12 +307,12 @@ func TestFreezeCutsTicketsFromHandover(t *testing.T) {
 			handoverTickets(t, path, tc.tickets)
 			freeze(t, f, spec, path, tc.text, 0)
 			wantState(t, f, "1", "SELECT count(*) FROM spec")
-			wantState(t, f, strings.ReplaceAll(tc.ids, "..", ","), "SELECT group_concat(id) FROM (SELECT id FROM ticket ORDER BY rowid)")
+			wantState(t, f, tc.ids, "SELECT group_concat(id) FROM (SELECT id FROM ticket ORDER BY rowid)")
 			wantState(t, f, "0", "SELECT count(*) FROM ticket WHERE epoch<>1 OR spec_read<>1 OR status<>'open' OR owner IS NOT NULL")
 			wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'")
 			wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:architect'")
 			wantState(t, f, "idea", "SELECT value FROM kv WHERE key='spec_slug:v1'")
-			wantState(t, f, "spec v1 frozen; tickets "+tc.ids+" cut", "SELECT text FROM outbox WHERE agent='architect'")
+			wantState(t, f, "spec v1 frozen; tickets "+tc.rangeText+" cut", "SELECT text FROM outbox WHERE agent='architect'")
 			wantState(t, f, "answered:frozen as v1", "SELECT state||':'||answer FROM item WHERE id='N-1'")
 			wantState(t, f, "1", "SELECT count(*) FROM log WHERE command='spec freeze' AND result='applied'")
 			wantState(t, f, "0", "SELECT count(*) FROM log WHERE command='ticket add'")

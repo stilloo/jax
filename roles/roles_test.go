@@ -21,7 +21,8 @@ func TestArchitectHandoverTicketsAndFreezeDoorbell(t *testing.T) {
 		"`spec v<n> frozen; cut tickets`, use the fallback in §9.",
 		"If the answer quotes a `tickets.toml:` reason",
 		"fix and validate the file, commit, push and hand over again",
-		"If freeze is rejected, answer this item with \"revise: <reason>\"",
+		"If freeze is rejected with a reason starting with tickets.toml:, answer this item with \"revise: <reason>\"",
+		"If freeze is refused because tickets are live or another cut is pending,\nthe human retries when the lineage is free. Leave the handover pending.",
 		"neither `cut_pending` nor `restart_pending` is set for this agent",
 	} {
 		if !strings.Contains(string(data), rule) {
