@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stilloo/jax/internal/store"
 )
 
 func TestReviewCommandsCLI(t *testing.T) {
@@ -86,6 +92,9 @@ func TestReviewRequestSubprocessCLI(t *testing.T) {
 	if got := f.run(t, "dispatcher", 3, "review", "request", "T-1", "--head", "head", "--round", "1"); !strings.Contains(got, "no reviewers configured") {
 		t.Fatal(got)
 	}
+	if got := f.run(t, "", 3, specReviewCLIArgs("HEAD")...); !strings.Contains(got, "no reviewers configured") {
+		t.Fatal(got)
+	}
 }
 func TestReviewSubcommandUsage(t *testing.T) {
 	for _, args := range [][]string{
@@ -118,5 +127,191 @@ func TestReviewRequestGlobalRIDBeforeSubcommand(t *testing.T) {
 	}
 	if got := f.run(t, "dispatcher", 3, "review", "--rid=request-id", "request", "T-1", "--head", "head", "--round", "1"); !strings.Contains(got, "already applied:") {
 		t.Fatal(got)
+	}
+}
+
+func specReviewCLI(t *testing.T) (cliFixture, string) {
+	t.Helper()
+	f := newCLIFixture(t)
+	config := `runtime='fake'
+test_clock=true
+[[agent]]
+name='architect'
+role='architect'
+[[agent]]
+name='c-r'
+role='reviewer'
+family='claude'
+[[agent]]
+name='o-r'
+role='reviewer'
+family='openai'
+`
+	if err := os.WriteFile(filepath.Join(f.home, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote := t.TempDir()
+	reviewGitCLI(t, remote, "init", "--bare", "-q")
+	reviewGitCLI(t, f.repo, "remote", "add", "origin", remote)
+	reviewGitCLI(t, f.repo, "push", "-q", "origin", "HEAD:refs/heads/jax/idea-idea")
+	f.run(t, "architect", 0, "list")
+	return f, remote
+}
+func reviewGitCLI(t *testing.T, repo string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+func specReviewCLIArgs(commit string) []string {
+	return []string{"review", "request", "--spec", "docs/design/idea/spec.md", "--commit", commit, "--round", "1"}
+}
+func TestSpecReviewFetchDoesNotLockStore(t *testing.T) {
+	f, _ := specReviewCLI(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	entered := filepath.Join(dir, "entered")
+	release := filepath.Join(dir, "release")
+	script := `#!/bin/sh
+for arg in "$@"; do
+ if [ "$arg" = fetch ]; then
+  : > "$JAX_FETCH_ENTERED"
+  while [ ! -e "$JAX_FETCH_RELEASE" ]; do sleep 0.01; done
+ fi
+done
+exec "$JAX_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.binary, specReviewCLIArgs("HEAD")...)
+	cmd.Dir = f.repo
+	cmd.WaitDelay = time.Second
+	for _, entry := range f.env {
+		if !strings.HasPrefix(entry, "PATH=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Env = append(cmd.Env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "JAX_AGENT=architect", "JAX_REAL_GIT="+realGit, "JAX_FETCH_ENTERED="+entered, "JAX_FETCH_RELEASE="+release)
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	var commandErr error
+	go func() {
+		commandErr = cmd.Wait()
+		close(finished)
+	}()
+	defer func() {
+		os.WriteFile(release, nil, 0600)
+		cancel()
+		<-finished
+	}()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	waiting := true
+	for waiting {
+		select {
+		case <-finished:
+			t.Fatalf("request exited before fetch: %v: %s", commandErr, &output)
+		case <-deadline.C:
+			t.Fatal("fetch did not start")
+		case <-ticker.C:
+			if _, err := os.Stat(entered); err == nil {
+				waiting = false
+			}
+		}
+	}
+	db := f.database(t)
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=100"); err != nil {
+		t.Fatal(err)
+	}
+	writer := store.Store{DB: db}
+	_, writeErr := writer.Write(context.Background(), store.Request{Actor: "human/terminal", Command: "test concurrent writer"}, func(tx *store.Tx) (string, error) {
+		_, err := tx.Exec("INSERT INTO kv(key,value) VALUES('concurrent_writer','applied')")
+		return "applied", err
+	})
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	<-finished
+	if commandErr != nil {
+		t.Fatalf("request: %v: %s", commandErr, &output)
+	}
+	if writeErr != nil {
+		t.Fatalf("writer blocked during review fetch: %v", writeErr)
+	}
+	if got := cliValue(t, db, "SELECT value FROM kv WHERE key='concurrent_writer'"); got != "applied" {
+		t.Fatal(got)
+	}
+}
+func TestSpecReviewFetchErrorIsReported(t *testing.T) {
+	f, _ := specReviewCLI(t)
+	badOrigin := filepath.Join(t.TempDir(), "missing-origin")
+	reviewGitCLI(t, f.repo, "remote", "set-url", "origin", badOrigin)
+	got := f.run(t, "architect", 1, specReviewCLIArgs("HEAD")...)
+	if !strings.Contains(got, "fetch") || !strings.Contains(got, badOrigin) || strings.Contains(got, "commit not pushed") {
+		t.Fatal(got)
+	}
+	if got := f.run(t, "c-r", 3, specReviewCLIArgs("HEAD")...); !strings.Contains(got, "not allowed for c-r") {
+		t.Fatal(got)
+	}
+}
+
+func TestSpecReviewRejectsUnpushedCommit(t *testing.T) {
+	for _, state := range []string{"missing branch", "deleted branch", "local commit"} {
+		t.Run(state, func(t *testing.T) {
+			f, remote := specReviewCLI(t)
+			if state == "local commit" {
+				reviewGitCLI(t, f.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "local change")
+			} else {
+				reviewGitCLI(t, remote, "update-ref", "-d", "refs/heads/jax/idea-idea")
+				if state == "missing branch" {
+					reviewGitCLI(t, f.repo, "update-ref", "-d", "refs/remotes/origin/jax/idea-idea")
+				}
+			}
+			if got := f.run(t, "architect", 3, specReviewCLIArgs("HEAD")...); got != "rejected:commit not pushed to jax/idea-idea" {
+				t.Fatal(got)
+			}
+			if got := cliValue(t, f.database(t), "SELECT count(*) FROM review_set"); got != "0" {
+				t.Fatal("rejected request created a set")
+			}
+		})
+	}
+}
+
+func TestSpecReviewStoresResolvedCommit(t *testing.T) {
+	for _, commit := range []string{"HEAD", "branch", "abbreviated"} {
+		t.Run(commit, func(t *testing.T) {
+			f, _ := specReviewCLI(t)
+			head := reviewGitCLI(t, f.repo, "rev-parse", "HEAD")
+			input := commit
+			if commit == "branch" {
+				input = "review-head"
+				reviewGitCLI(t, f.repo, "branch", input)
+			}
+			if commit == "abbreviated" {
+				input = head[:12]
+			}
+			f.run(t, "architect", 0, specReviewCLIArgs(input)...)
+			db := f.database(t)
+			if got := cliValue(t, db, "SELECT head_sha FROM review_set WHERE id='RS-1'"); got != head {
+				t.Fatalf("head_sha=%s want %s", got, head)
+			}
+		})
 	}
 }

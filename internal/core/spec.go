@@ -87,8 +87,8 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 	if err := s.insert(tx, version, text, []string{"*"}); err != nil {
 		return "", err
 	}
+	slug := filepath.Base(filepath.Dir(args.Path))
 	if args.Path != "" {
-		slug := filepath.Base(filepath.Dir(args.Path))
 		parts := strings.Split(filepath.ToSlash(filepath.Clean(args.Path)), "/")
 		for i := 0; i+3 < len(parts); i++ {
 			if parts[i] == "docs" && parts[i+1] == "design" {
@@ -102,7 +102,7 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 	if args.Path == "" {
 		return "applied", s.publish(version, text)
 	}
-	if err := setKV(tx, fmt.Sprintf("spec_slug:v%d", version), filepath.Base(filepath.Dir(args.Path))); err != nil {
+	if err := setKV(tx, fmt.Sprintf("spec_slug:v%d", version), slug); err != nil {
 		return "", err
 	}
 	for name, home := range args.Architects {

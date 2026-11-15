@@ -293,7 +293,13 @@ func TestReviewSpecReachabilityAndFreeze(t *testing.T) {
 	head := gitSpec(t, repo, "rev-parse", "HEAD")
 	args := ReviewRequestArgs{SpecPath: "docs/design/idea/nested/spec.md", Head: head, Round: 1, PerFamily: 1}
 	run := func(actor Actor, args ReviewRequestArgs, code int) store.Result {
-		return ticketWrite(t, f, actor.Name, "review request", func(tx *store.Tx) (string, error) { return f.RequestReview(tx, actor, args) }, code)
+		args, err := f.PrepareReviewRequest(context.Background(), args)
+		return ticketWrite(t, f, actor.Name, "review request", func(tx *store.Tx) (string, error) {
+			if err != nil {
+				return "", err
+			}
+			return f.RequestReview(tx, actor, args)
+		}, code)
 	}
 	architect := Actor{"architect", "architect"}
 	if !strings.Contains(run(architect, args, 3).Result, "commit not pushed to jax/idea-idea") {
@@ -322,6 +328,9 @@ func TestReviewSpecReachabilityAndFreeze(t *testing.T) {
 		return spec.Freeze(tx, "[S-1] New idea\n", FreezeArgs{Path: filepath.Join(repo, "docs/design/idea/nested/spec.md")})
 	}, 0)
 	assertCancelledSet(t, f, "RS-2", 2)
+	if got := specValue(t, f.Store.DB, "SELECT value FROM kv WHERE key='spec_slug:v2'"); got != "idea" {
+		t.Fatalf("frozen spec slug=%s want idea", got)
+	}
 }
 func TestReviewShowAndWhoami(t *testing.T) {
 	f := residentFactory(t)
@@ -442,6 +451,27 @@ func TestReviewCancellationKeepsDeliveredAssignment(t *testing.T) {
 		t.Fatal(got)
 	}
 	if got := recordSet(t, f, 1, "families=['claude']", 3).Result; !strings.Contains(got, "has no complete set") {
+		t.Fatal(got)
+	}
+}
+
+func TestReviewReplayAfterPoolShrinks(t *testing.T) {
+	f := residentFactory(t)
+	original := requestSet(t, f, 1, 2, "head", 0)
+	var agents []AgentConfig
+	for _, agent := range f.Config.Agents {
+		if agent.Name != "claude-r2" {
+			agents = append(agents, agent)
+		}
+	}
+	f.Config.Agents = agents
+	if got := requestSet(t, f, 1, 2, "head", 0); got.Result != original.Result {
+		t.Fatalf("replay=%+v want %+v", got, original)
+	}
+	ticketWrite(t, f, "human/terminal", "cancel", func(tx *store.Tx) (string, error) {
+		return f.CancelReview(tx, Actor{"human/terminal", "human"}, "RS-1")
+	}, 0)
+	if got := requestSet(t, f, 1, 2, "head", 3); got.Result != "rejected:claude has 1 reviewers" {
 		t.Fatal(got)
 	}
 }

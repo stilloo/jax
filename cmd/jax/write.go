@@ -139,6 +139,20 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		base, err = factory.PrepareAssign(ctx, flags.Arg(0))
 		base.Err = err
 	}
+	var reviewArgs core.ReviewRequestArgs
+	var reviewErr error
+	if name == "review request" {
+		round, _ := strconv.Atoi(values["round"])
+		k, _ := strconv.Atoi(values["per-family"])
+		head := values["head"]
+		if values["spec"] != "" {
+			head = values["commit"]
+		}
+		reviewArgs = core.ReviewRequestArgs{Ticket: flags.Arg(0), SpecPath: values["spec"], Head: head, Round: round, PerFamily: k, Lenses: options}
+		if allowed, _ := core.Allowed(actor, name, core.PermissionArgs{Source: reviewArgs.SpecPath}); allowed && config.ResidentReviews() {
+			reviewArgs, reviewErr = factory.PrepareReviewRequest(ctx, reviewArgs)
+		}
+	}
 	unlock, err := factory.LifecycleLock(ctx, name)
 	if err != nil {
 		return fail(err)
@@ -217,13 +231,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		case "ticket add":
 			return factory.AddTickets(tx, data, values["replaces"])
 		case "review request":
-			round, _ := strconv.Atoi(values["round"])
-			k, _ := strconv.Atoi(values["per-family"])
-			head := values["head"]
-			if values["spec"] != "" {
-				head = values["commit"]
+			if reviewErr != nil {
+				return "", reviewErr
 			}
-			return factory.RequestReview(tx, actor, core.ReviewRequestArgs{Ticket: flags.Arg(0), SpecPath: values["spec"], Head: head, Round: round, PerFamily: k, Lenses: options})
+			return factory.RequestReview(tx, actor, reviewArgs)
 		case "review post":
 			return factory.PostReview(tx, actor, flags.Arg(0), claim, data)
 		case "review waive":

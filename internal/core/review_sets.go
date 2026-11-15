@@ -21,6 +21,35 @@ type ReviewRequestArgs struct {
 	Lenses                 []string
 }
 
+func reviewSpecIdea(args ReviewRequestArgs) (string, error) {
+	parts := strings.Split(args.SpecPath, "/")
+	if args.Ticket != "" || path.Clean(args.SpecPath) != args.SpecPath || len(parts) < 4 || parts[0] != "docs" || parts[1] != "design" || parts[2] == "" || parts[2] == "." || parts[2] == ".." || strings.Contains(args.SpecPath, "\\") {
+		return "", store.Rejected{Reason: "spec path must be under docs/design/<slug>/"}
+	}
+	return parts[2], nil
+}
+
+// PrepareReviewRequest fetches spec commits before the store write lock is held.
+func (f Factory) PrepareReviewRequest(ctx context.Context, args ReviewRequestArgs) (ReviewRequestArgs, error) {
+	if args.SpecPath == "" {
+		return args, nil
+	}
+	if _, err := reviewSpecIdea(args); err != nil {
+		return args, err
+	}
+	// A wildcard fetch succeeds when an idea branch is absent. Pruning removes
+	// deleted branches so the local reachability check cannot use a stale ref.
+	if _, err := repoGit(ctx, f.Store.RepoPath, "fetch", "--prune", "origin", "+refs/heads/jax/idea-*:refs/remotes/origin/jax/idea-*"); err != nil {
+		return args, fmt.Errorf("fetch review commits: %w", err)
+	}
+	head, err := repoGit(ctx, f.Store.RepoPath, "rev-parse", "--verify", args.Head+"^{commit}")
+	if err != nil {
+		return args, err
+	}
+	args.Head = strings.TrimSpace(string(head))
+	return args, nil
+}
+
 func reviewPermission(tx *store.Tx, actor Actor, command string, args PermissionArgs) error {
 	ok, violation := Allowed(actor, command, args)
 	if !ok {
@@ -42,36 +71,17 @@ func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs
 	if args.Round < 1 || args.PerFamily < 1 || args.Head == "" {
 		return "", store.Rejected{Reason: "round, per-family and head are required and must be positive"}
 	}
-	pool := map[string]int{}
-	for _, a := range f.Config.Agents {
-		if a.Role == "reviewer" {
-			pool[a.Family]++
-		}
-	}
-	families := make([]string, 0, len(pool))
-	for family := range pool {
-		families = append(families, family)
-	}
-	sort.Strings(families)
-	for _, family := range families {
-		if args.PerFamily > pool[family] {
-			return "", store.Rejected{Reason: fmt.Sprintf("%s has %d reviewers", family, pool[family])}
-		}
-	}
 	subject, idea := args.Ticket, ""
 	var ticket, claim, version, base, specPath any
 	if args.SpecPath != "" {
-		parts := strings.Split(args.SpecPath, "/")
-		if args.Ticket != "" || path.Clean(args.SpecPath) != args.SpecPath || len(parts) < 4 || parts[0] != "docs" || parts[1] != "design" || parts[2] == "" || parts[2] == "." || parts[2] == ".." || strings.Contains(args.SpecPath, "\\") {
-			return "", store.Rejected{Reason: "spec path must be under docs/design/<slug>/"}
+		var err error
+		idea, err = reviewSpecIdea(args)
+		if err != nil {
+			return "", err
 		}
-		idea = parts[2]
 		subject = "spec:" + idea
 		specPath = args.SpecPath
 		ref := "refs/remotes/origin/jax/idea-" + idea
-		if _, err := repoGit(tx.Context(), f.Store.RepoPath, "fetch", "origin", "+refs/heads/jax/idea-"+idea+":"+ref); err != nil {
-			return "", store.Rejected{Reason: "commit not pushed to jax/idea-" + idea}
-		}
 		if _, err := repoGit(tx.Context(), f.Store.RepoPath, "merge-base", "--is-ancestor", "--", args.Head, ref); err != nil {
 			return "", store.Rejected{Reason: "commit not pushed to jax/idea-" + idea}
 		}
@@ -109,6 +119,22 @@ func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
+	}
+	pool := map[string]int{}
+	for _, a := range f.Config.Agents {
+		if a.Role == "reviewer" {
+			pool[a.Family]++
+		}
+	}
+	families := make([]string, 0, len(pool))
+	for family := range pool {
+		families = append(families, family)
+	}
+	sort.Strings(families)
+	for _, family := range families {
+		if args.PerFamily > pool[family] {
+			return "", store.Rejected{Reason: fmt.Sprintf("%s has %d reviewers", family, pool[family])}
+		}
 	}
 	err = tx.QueryRow(`INSERT INTO review_set(id,subject,idea,round,ticket,claim,head_sha,path,per_family,spec_version,base_sha,requested_by,requested_at) SELECT 'RS-'||(COALESCE(MAX(CAST(substr(id,4) AS INTEGER)),0)+1),?,?,?,?,?,?,?,?,?,?,?,? FROM review_set RETURNING id`, subject, idea, args.Round, ticket, claim, args.Head, specPath, args.PerFamily, version, base, actor.Name, tx.At()).Scan(&id)
 	if err != nil {
