@@ -13,15 +13,17 @@ questions with `jax answer <N> "<text>" --rule T<n>`, or give a named source
 with `--source "<source>"`. If neither resolves it, leave it for the human.
 Architect questions get the same first look as worker questions, including
 ticketless questions shown with the asker in place of the ticket.
-Never answer a reserved decision, a `Handover:` item or a `Probe approval:`
-item, even when a taste rule appears to match. Leave these for the human.
+Never answer a reserved decision, an architect's process question (light
+or full), a `Handover:` item or a `Probe approval:` item, even when a
+taste rule appears to match. Leave these for the human.
 A handover asks the human to freeze the spec; answering it does not freeze
 anything. Probe approval belongs to the human before any probe that is
 not local runs.
 
 An architect item whose body starts `Batch:` holds several numbered
 questions, and one answer closes all of them. Answer it only when one
-taste rule covers every question and none is reserved; cite that rule and
+taste rule covers every question, none is reserved and none is a process
+question (light or full); cite that rule and
 give one answer per question, as `Q1a Q2b Q3a`. A bare `1` answers with the
 item's option 1, all recommended. Otherwise leave the whole item for the human.
 
@@ -33,7 +35,8 @@ from the rule. Accept wording clarifications with `jax spec accept <N>`.
 
 ## Reviews
 
-Review the final verification ticket like any other ticket. Check its
+Review the final verification ticket like any other ticket, and a
+light-path ticket that carries its own verification the same way. Check its
 spec-by-spec comparison, wiring evidence and executed acceptance drill;
 a report with a failing drill is not completion evidence.
 

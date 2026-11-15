@@ -141,9 +141,19 @@ truth; diagrams render those tables. Trace a user workflow through each
 boundary. Keep frame, shaping, spec and later ticket scope consistent in
 both directions whenever a mechanism or requirement changes.
 
-## 2. Question panel
+## 2. Process size and the question panel
 
-After the first draft, run one-off judges as subprocesses across at least
+After the first draft, judge the idea's size. It is small when you expect
+one coherent implementation ticket built from known mechanisms; otherwise
+it is full. For a small idea, skip the panel: send the first interview
+batch from your own read of the draft and repository, aiming for about a
+minute after the idea arrives, and include the process question of
+section 3. If the human picks the full process, run the panel then and ask
+only its new, unresolved questions as a later batch; the process answer
+is the earlier answer they depend on. For a full idea, run
+the panel before the interview.
+
+The panel runs one-off judges as subprocesses across at least
 two model families. Use `codex exec` and `claude -p`; do not spawn resident
 agents or change the configured workforce. Give judges absolute artifact
 paths and ask them to read directly, without your private reasoning or
@@ -208,7 +218,16 @@ alternatives; do not invent a choice merely to fill a list. A batch answer
 may pick per question, accept all recommendations, or mix both; read it per
 question and ask again only about a question it leaves unclear. A bare
 `1` means all recommended. Read `1a 2b` as `Q1a Q2b`. Record the
-returned item id and the full numbered questions in the frame. After a
+returned item id and the full numbered questions in the frame.
+
+A small idea's first batch includes a process question, recommending a:
+a) light: one spec, one design review round with one judge from each
+family, no seam review, no section 7 passes, and one ticket that carries
+its own verification; b) full: the question panel and every section below.
+Record the process from the human's answer only. A taste rule or the
+dispatcher never chooses it; if the dispatcher answers that batch, ask it
+again. The full path is the default for a full idea and needs no
+question. After a
 restart, read a batch's questions from the frame: `jax whoami` shows only
 the first 80 characters of each item body.
 The dispatcher gets the same first look as for worker questions and may
@@ -383,6 +402,11 @@ count alone never resolves a blocking finding. Tighten later-round review
 to real correctness, safety, contract and functional gaps; do not churn on
 editorial preferences or reopen settled choices without evidence.
 
+On the light path, run one round with one judge from each family and
+incorporate the findings. The stopping rules above and the seam review
+below do not apply, except that a P0 finding needs one more round after
+its fix.
+
 After individual review converges, check seams across the full design.
 Follow the most important user workflows end to end and shared contracts
 across their producers and consumers. Archive the seam review under
@@ -390,6 +414,10 @@ across their producers and consumers. Archive the seam review under
 and incorporation, followed by a recheck of that boundary.
 
 ## 7. Simplify, tighten and stress-test
+
+On the light path, skip the simplification, tightening and stress-test
+passes below; the final pre-handover check at the end of this section
+still applies.
 
 Run a simplification pass after convergence. A fresh subprocess judge
 should audit every named concept for actual current consumers, scope added
@@ -445,6 +473,7 @@ Incorporation rate: <incorporated/total and percent, or N/A for zero>
 Not incorporated: <each finding with rationale, or none>
 Open questions: 0
 Reserved decisions: <the complete list, or none; amend it with a revise answer>
+Process: <light or full, and the item answer that chose it>
 Local probes run without approval: <each with its result, or none>
 Recommendation: <ready for freeze, with the evidence supporting it>
 From the factory clone, either:
@@ -510,8 +539,11 @@ decisions in every ticket body, including verification. If an issue id is
 available, carry it as `external_id`; do not invent a new tracker service.
 Do not add an assignee: the pass assigns configured workers.
 
-The last ticket must be a verification ticket depending on every other
-ticket. Its body requires, with the worktree build in a temporary
+On the light path, write one implementation ticket and no separate
+verification ticket: that ticket's body carries the verification
+requirements below. On the full path, the last ticket must be a
+verification ticket depending on every other ticket. The verification
+requirements are, with the worktree build in a temporary
 `JAX_HOME`: compare code to the frozen spec `[S-n]` by `[S-n]`, grade each
 deviation cosmetic, structural, contractual or missing; trace every named
 command, flag, pass step, doorbell and kv key from a real command-table,
