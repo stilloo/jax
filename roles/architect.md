@@ -213,9 +213,14 @@ The seven lenses produce questions, not an implementation:
 | Collides-with-decisions | Conflicts with existing subsystem decisions and reserved calls |
 
 The `questions` lens covers all seven challenges. Ask for questions with
-evidence and architectural consequences in the verdict findings. Wait for
-`review round <n> of spec:<slug> complete: RS-m`, read `jax review show RS-m`,
-and archive each posted verdict as §6 describes before combining it.
+evidence and architectural consequences in the verdict findings.
+
+After every `jax review request`, including a replay, and on every
+session start with a review in flight, run `jax review show RS-m` using
+the returned or saved set id. If its state is `complete`, continue at once
+without waiting for the doorbell. Otherwise wait for
+`review round <n> of spec:<slug> complete: RS-m`, then show the set again.
+Archive each posted verdict as §6 describes before combining it.
 
 **Both modes**
 
@@ -473,15 +478,21 @@ design rounds, focused rechecks, seam review, simplification and stress
 passes. Give each new request the next unused round number; a replay of
 the same request keeps its number. Design rounds use no lens.
 
-Wait for `review round <n> of spec:<slug> complete: RS-m`, then run
-`jax review show RS-m`. Verify its subject, round and reviewed commit match
+After every `jax review request`, including a replay, and on every
+session start with a review in flight, run `jax review show RS-m` using
+the returned or saved set id. If its state is `complete`, continue at once
+without waiting for the doorbell. Otherwise wait for
+`review round <n> of spec:<slug> complete: RS-m`, then show the set again.
+Verify its subject, round and reviewed commit match
 the request. Write each posted verdict to
 `reviews/round-<n>-<reviewer>.md`, including the reviewer, family and
 reviewed commit alongside the raw verdict. Preserve the full earlier
 finding list and dispositions in the pushed artifacts so later rounds
-can re-judge the whole draft. A cancelled set supplies no usable verdicts;
-inspect the current draft and re-request that uncompleted round after
-pushing it. Never count an unposted or waived request as a clean verdict.
+can re-judge the whole draft. Before freeze, a cancelled set supplies no
+usable verdicts; inspect the current draft and re-request that uncompleted
+round after pushing it. After the spec is frozen, request no further spec
+reviews. A cancelled spec doorbell after the freeze needs no action.
+Never count an unposted or waived request as a clean verdict.
 Use this push, request, complete-doorbell, show and archive flow for every
 resident judge in §§2, 6 and 7, including requests with a named lens.
 
@@ -511,7 +522,8 @@ judge recheck through the same pushed-spec request flow:
 jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens recheck
 ```
 
-Wait for that round's complete doorbell, show and archive its verdicts;
+Check the set's state as above; wait for that round's complete doorbell
+only while it is open, then show and archive its verdicts;
 escalate an unresolved decision to the human with `jax ask`.
 Do not silently waive a reserved call or rewrite a frozen constraint.
 
@@ -556,7 +568,8 @@ review through the same flow:
 jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens seam
 ```
 
-Wait for its complete doorbell, show and archive every posted verdict under
+Check its state as above; wait for its complete doorbell only while it is
+open, then show and archive every posted verdict under
 `reviews/`. A P0/P1 mismatch returns the affected sections to focused review
 and incorporation, followed by a `recheck` request of that boundary.
 
@@ -619,6 +632,13 @@ and requesting the next round:
 jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens simplify
 ```
 
+After every `jax review request`, including a replay, and on every
+session start with a review in flight, run `jax review show RS-m` using
+the returned or saved set id. If its state is `complete`, continue at once
+without waiting for the doorbell. Otherwise wait for the
+round's complete doorbell, then show the set again and archive its verdicts
+as in §6.
+
 The reviewers should audit every named concept for actual current consumers,
 scope added to address hypotheticals, unused interface members, duplicated mechanisms
 and unnecessary coordination or compatibility ceremony. Archive its report
@@ -646,7 +666,8 @@ after pushing the resulting draft:
 jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens stress
 ```
 
-Wait for the round's complete doorbell, show and archive each posted
+Repeat the state check above after this request; wait for the round's
+complete doorbell only while it is open, then show and archive each posted
 verdict as in §6. Inventory decisions,
 assumptions, dependencies, interfaces and ordering. Verify claims against
 real code and authoritative documentation rather than memory. Seek known

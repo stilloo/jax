@@ -95,6 +95,9 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 				slug = parts[i+2]
 			}
 		}
+		if _, err := tx.Exec("UPDATE review_set SET state='recorded' WHERE subject=? AND state='complete'", "spec:"+slug); err != nil {
+			return "", err
+		}
 		if err := cancelSubjectSets(tx, "subject", "spec:"+slug, "spec frozen"); err != nil {
 			return "", err
 		}

@@ -74,19 +74,27 @@ judge subprocesses or subagents. Request the current completion head:
 jax review request <T> --head <sha> --round <n> --per-family 1
 ```
 
-Start with round 1 for the current claim. Wait for
-`review round <n> of <T> complete: RS-m`, then run `jax review show RS-m`.
+Start with round 1 for the current claim.
+
+After every `jax review request`, including a replay, and on every
+session start with a review in flight, run `jax review show RS-m` using
+the returned or saved set id. If its state is `complete`, continue at once
+without waiting for the doorbell. Otherwise wait for
+`review round <n> of <T> complete: RS-m`, then show the set again.
 Check its ticket, claim, head and spec version against the current
 completion before using its posted verdicts.
 
 After `review round <n> of <T> cancelled: RS-m`, discard that set's
-verdicts. Only an unrecorded round gets this doorbell. Request the next
-round `jax review` accepts for the ticket's current claim, at its current
-head: the same round after a resubmit, and round 1 after a reassignment.
+verdicts. Only an unrecorded round gets this doorbell. Run `jax list <T>`:
+if its status is `merged` or `cancelled`, stop reviewing that ticket,
+including when it was cancelled by `ticket add --replaces`. Otherwise
+request the next round `jax review` accepts for the ticket's current
+claim, at its current head: the same round after a resubmit, and round 1 after a reassignment.
 If the ticket is not yet `done`, wait for its new completion. After
 recording a `continue` round n, request round n+1 once the worker resubmits.
 A merge-main resubmit after an accepted round needs no new round
-(decision 16).
+(decision 16). After an accepted round n, a resubmit with changes beyond a
+merge of `main` needs round n+1 at the new head.
 
 Union the posted findings, verify each against the diff, and never
 majority-vote. Map P0 and P1 to `high`, P2 to `medium`, and P3 to `low`.
@@ -98,8 +106,12 @@ check. Submit the combined file with
 `jax review <T> --claim n --spec-version v --head S --round r --file F`.
 
 **Both modes**
-Use this review file schema; a clean round contains `families` alone, with
-no `[[finding]]` entries:
+Use this review file schema. A later round lists every finding still open
+from earlier rounds with its existing id and new state: `fixed` with
+evidence, `waived` with a reason, or still `open`. Carry these findings even
+when every current reviewer posts `none = true`. A round contains
+`families` alone, with no `[[finding]]` entries, only when there are no new
+findings and no earlier finding is open:
 
 ```toml
 families = ["openai", "claude"]       # reviewer families of this round's judges

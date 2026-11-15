@@ -475,3 +475,79 @@ func TestReviewReplayAfterPoolShrinks(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestFreezeRecordsCompletedSpecReviews(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rejected=%t", reject), func(t *testing.T) {
+			s, spec := specFixture(t)
+			f := Factory{Store: s, Config: Config{Agents: []AgentConfig{
+				{Name: "claude-r", Role: "reviewer", Family: "claude"},
+				{Name: "openai-r", Role: "reviewer", Family: "openai"},
+			}}}
+			repo := filepath.Dir(s.RepoPath)
+			path := filepath.Join(repo, "docs", "design", "idea", "spec.md")
+			writeFile(t, path, []byte(originalSpec))
+			gitSpec(t, repo, "add", "docs")
+			commitSpec(t, repo)
+			origin := t.TempDir()
+			gitSpec(t, origin, "init", "--bare", "-q")
+			gitSpec(t, repo, "remote", "add", "origin", origin)
+			gitSpec(t, repo, "push", "origin", "HEAD:refs/heads/jax/idea-idea")
+			for round := 1; round <= 2; round++ {
+				args, err := f.PrepareReviewRequest(context.Background(), ReviewRequestArgs{
+					SpecPath: "docs/design/idea/spec.md", Head: "HEAD", Round: round, PerFamily: 1,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticketWrite(t, f, "architect", "review request", func(tx *store.Tx) (string, error) {
+					return f.RequestReview(tx, Actor{"architect", "architect"}, args)
+				}, 0)
+			}
+			for i, reviewer := range []string{"claude-r", "openai-r", "claude-r", "openai-r"} {
+				id := fmt.Sprintf("RV-%d", i+1)
+				assignReview(t, f, id, reviewer, 1)
+				if i < 3 {
+					postReview(t, f, id, reviewer, 1, 0, "none=true")
+				}
+			}
+			wantState(t, f, "complete", "SELECT state FROM review_set WHERE id='RS-1'")
+			wantState(t, f, "open", "SELECT state FROM review_set WHERE id='RS-2'")
+			var doorbellCount int
+			if err := s.DB.QueryRow("SELECT count(*) FROM outbox").Scan(&doorbellCount); err != nil {
+				t.Fatal(err)
+			}
+			args := FreezeArgs{Path: path, Architects: map[string]string{"architect": repo}}
+			code := 0
+			if reject {
+				code = 3
+				args.ReadTickets = func() ([]byte, error) { return []byte("invalid["), nil }
+				args.Cut = func(tx *store.Tx, data []byte) (string, error) { return f.AddTickets(tx, data) }
+			}
+			result := specWrite(t, s, func(tx *store.Tx) (string, error) {
+				return spec.Freeze(tx, originalSpec, args)
+			}, code)
+			if reject {
+				if !strings.HasPrefix(result.Result, "rejected:tickets.toml:") {
+					t.Fatal(result)
+				}
+				wantState(t, f, "complete", "SELECT state FROM review_set WHERE id='RS-1'")
+				wantState(t, f, "open", "SELECT state FROM review_set WHERE id='RS-2'")
+				wantState(t, f, "3", "SELECT count(*) FROM review_request WHERE state='posted' AND verdict='none=true'")
+				wantState(t, f, "1", "SELECT count(*) FROM review_request WHERE state='assigned'")
+				wantState(t, f, fmt.Sprint(doorbellCount), "SELECT count(*) FROM outbox")
+				wantState(t, f, "0", "SELECT count(*) FROM spec")
+				return
+			}
+			wantState(t, f, "recorded", "SELECT state FROM review_set WHERE id='RS-1'")
+			wantState(t, f, "2", "SELECT count(*) FROM review_request WHERE set_id='RS-1' AND state='posted' AND verdict='none=true'")
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='review round 1 of spec:idea complete: RS-1'")
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE text='review round 1 of spec:idea cancelled: RS-1'")
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text LIKE '%RS-1'")
+			assertCancelledSet(t, f, "RS-2", 2)
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='architect' AND text='review round 2 of spec:idea cancelled: RS-2'")
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE text='review RV-4 claim 1 assigned; run jax whoami'")
+			wantState(t, f, "1", "SELECT count(*) FROM spec")
+		})
+	}
+}
