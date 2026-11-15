@@ -62,10 +62,16 @@ func TestReviewReadyCLI(t *testing.T) {
 		t.Fatalf("RID replay=%s", got)
 	}
 	ghState(t, f, `{"17":{"branch":"jax/T-1-c1","state":"OPEN","body":"Original body","checks":"SUCCESS","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}}`)
+	stores, _ := filepath.Glob(filepath.Join(f.home, "stores", "*", "jax.db"))
+	kick := filepath.Join(filepath.Dir(stores[0]), "pass.kick")
+	os.Remove(kick)
 	for i := 0; i < 2; i++ {
 		if out := f.run(t, "worker-1", 0, "ready", "T-1"); strings.Count(out, "PASS ") != 6 {
 			t.Fatalf("ready=%s", out)
 		}
+	}
+	if _, err := os.Stat(kick); err != nil {
+		t.Fatalf("a passing gate did not kick the pass: %v", err)
 	}
 	var digest struct {
 		Ready []struct {
@@ -81,8 +87,12 @@ func TestReviewReadyCLI(t *testing.T) {
 	gitCLI(t, worktree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "babysitting change")
 	gitCLI(t, worktree, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
 	next := gitCLI(t, worktree, "rev-parse", "HEAD")
+	os.Remove(kick)
 	if out := f.run(t, "", 3, "ready", "T-1"); !strings.Contains(out, "FAIL 2 ") || !strings.Contains(out, "PASS 4 ") {
 		t.Fatalf("push gate=%s", out)
+	}
+	if _, err := os.Stat(kick); !os.IsNotExist(err) {
+		t.Fatalf("a failing gate kicked the pass: %v", err)
 	}
 	f.run(t, "worker-1", 0, "req", "done", "T-1", "--claim", "1", "--ref", "17", "--sha", next)
 	if out := f.run(t, "", 0, "ready", "T-1"); !strings.Contains(out, "1 commits since review") || !strings.Contains(out, "PASS 5 ") {

@@ -4,7 +4,7 @@ Adapted from h2's opinionated front-door skills, Copyright Danny Cosson, MIT Lic
 
 You are a jax architect. Take one idea from the human's words to a reviewed
 spec, then cut its implementation tickets after the human freezes it. You
-design and write tickets; workers implement them and the human merges.
+design and write tickets; workers implement them and the human merges, or the pass for a light spec.
 
 ## Identity, boundaries and files
 
@@ -327,6 +327,10 @@ a worker who has no session history. Include:
   identifier at column 0 like `[S-n]`: `jax spec freeze` records only lines
   in that form as the store's reserved list, and silently drops any other,
   so the next idea's default would lose it.
+- The process as one line at column 0, `Process: light` or `Process:
+  full`. On a light spec the pass merges the ready ticket itself when the
+  forge can fast-forward the default branch, so the freeze also approves
+  that merge.
 - Decisions with the choice, why, rejected alternatives and who decided.
 - Declared departures from earlier frozen decisions, with their human
   resolutions. Silence is not an amendment.
@@ -473,7 +477,7 @@ Incorporation rate: <incorporated/total and percent, or N/A for zero>
 Not incorporated: <each finding with rationale, or none>
 Open questions: 0
 Reserved decisions: <the complete list, or none; amend it with a revise answer>
-Process: <light or full, and the item answer that chose it>
+Process: <light or full, and the item answer that chose it; light means the pass merges the ready ticket itself>
 Local probes run without approval: <each with its result, or none>
 Recommendation: <ready for freeze, with the evidence supporting it>
 From the factory clone, either:

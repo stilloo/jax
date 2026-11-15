@@ -102,6 +102,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		if err != nil {
 			return fail(err)
 		}
+		// A passing gate may let the pass merge a light-path ticket at once.
+		if code == 0 {
+			factory.KickPass()
+		}
 		return code
 	}
 	if name == "needs-you" || name == "list" || name == "whoami" {

@@ -33,7 +33,7 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 	}
 	f.window = &window
 	agents := func(ctx context.Context) error { _, err := f.passAgents(ctx); return err }
-	steps := []func(context.Context) error{f.passMerges, f.passRepairs, agents, f.passPushes, f.passProgress, f.passStops, f.passMessages}
+	steps := []func(context.Context) error{f.passAutoMerges, f.passMerges, f.passRepairs, agents, f.passPushes, f.passProgress, f.passStops, f.passMessages}
 	if !window.Wake {
 		steps = append(steps, f.passNudges)
 	}

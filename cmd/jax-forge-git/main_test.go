@@ -187,3 +187,68 @@ func TestVerdictValidation(t *testing.T) {
 		})
 	}
 }
+
+func mergeTest(t *testing.T, req contract.ForgeMergeReq) contract.ForgeMergeResp {
+	t.Helper()
+	data, _ := json.Marshal(req)
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"merge"}, bytes.NewReader(data), &out); err != nil {
+		t.Fatal(err)
+	}
+	var result contract.ForgeMergeResp
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// TestGitMerge fast-forwards main to a reviewed head and refuses a moved
+// ref or a moved main, leaving main untouched.
+func TestGitMerge(t *testing.T) {
+	origin, repo := t.TempDir(), t.TempDir()
+	gitTest(t, origin, "init", "--bare", "--initial-branch=main", "-q")
+	gitTest(t, repo, "init", "--initial-branch=main", "-q")
+	gitTest(t, repo, "remote", "add", "origin", origin)
+	base := commitTest(t, repo)
+	gitTest(t, repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+	gitTest(t, repo, "checkout", "-qb", "feature")
+	reviewed := commitTest(t, repo)
+	gitTest(t, repo, "push", "-q", "origin", "HEAD:refs/heads/feature")
+	gitDir := filepath.Join(repo, ".git")
+	mainAt := func() string { return gitTest(t, origin, "rev-parse", "refs/heads/main") }
+
+	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "unreviewed follow-up")
+	gitTest(t, repo, "push", "-q", "origin", "HEAD:refs/heads/feature")
+	if got := mergeTest(t, contract.ForgeMergeReq{Repo: gitDir, Ref: "feature", Head: reviewed}); got.State != "refused" || mainAt() != base {
+		t.Fatalf("moved ref=%+v main=%s", got, mainAt())
+	}
+	gitTest(t, repo, "push", "-q", "--force", "origin", reviewed+":refs/heads/feature")
+
+	gitTest(t, repo, "checkout", "-q", "--detach", base)
+	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "other work on main")
+	other := gitTest(t, repo, "rev-parse", "HEAD")
+	gitTest(t, repo, "push", "-q", "origin", other+":refs/heads/main")
+	if got := mergeTest(t, contract.ForgeMergeReq{Repo: gitDir, Ref: "feature", Head: reviewed}); got.State != "refused" || !strings.Contains(got.Detail, "fast-forward") || mainAt() != other {
+		t.Fatalf("moved main=%+v main=%s", got, mainAt())
+	}
+	gitTest(t, repo, "push", "-q", "--force", "origin", base+":refs/heads/main")
+
+	// The clone still caches main as origin's default and pushes to a decoy,
+	// while the remote's default branch is now trunk.
+	gitTest(t, repo, "fetch", "-q", "origin")
+	gitTest(t, repo, "remote", "set-head", "origin", "main")
+	gitTest(t, repo, "push", "-q", "origin", base+":refs/heads/trunk")
+	gitTest(t, origin, "symbolic-ref", "HEAD", "refs/heads/trunk")
+	decoy := t.TempDir()
+	gitTest(t, decoy, "init", "--bare", "-q")
+	gitTest(t, repo, "config", "remote.origin.pushurl", decoy)
+	if got := mergeTest(t, contract.ForgeMergeReq{Repo: gitDir, Ref: "feature", Head: reviewed}); got.State != "merged" || mainAt() != base {
+		t.Fatalf("merge=%+v main=%s want %s", got, mainAt(), base)
+	}
+	if got := gitTest(t, origin, "rev-parse", "refs/heads/trunk"); got != reviewed {
+		t.Fatalf("trunk=%s want %s", got, reviewed)
+	}
+	if got := gitTest(t, decoy, "for-each-ref"); got != "" {
+		t.Fatalf("merge pushed to pushurl: %s", got)
+	}
+}

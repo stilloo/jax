@@ -36,6 +36,13 @@ func Call(ctx context.Context, name string, env map[string]string, op string, re
 		if err != nil {
 			*result = contract.ForgeChecksResp{State: "unknown", Detail: err.Error()}
 		}
+	case *contract.ForgeMergeResp:
+		if err == nil && !slices.Contains([]string{"merged", "refused", "unknown"}, result.State) {
+			err = fmt.Errorf("invalid merge state %q", result.State)
+		}
+		if err != nil {
+			*result = contract.ForgeMergeResp{State: "unknown", Detail: err.Error()}
+		}
 	default:
 		return err
 	}

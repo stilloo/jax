@@ -76,7 +76,10 @@ touches_spec = false
 ```
 
 After an accepted review, run `jax ready <T>` to check the merge gate. The
-human merges refs listed as ready by `jax needs-you`.
+human merges refs listed as ready by `jax needs-you`, except that for a spec
+frozen with a `Process: light` line the pass merges a ready ref itself when
+the forge can fast-forward the default branch; the human merges any ref it
+refuses, which stays listed as ready.
 
 Edit the judge flow, lenses, and models in
 `$JAX_HOME/stores/<key>/roles/dispatcher.md`. The store copy persists across
