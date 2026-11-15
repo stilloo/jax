@@ -3,8 +3,32 @@ package roles
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 )
+
+func TestArchitectHandoverTicketsAndFreezeDoorbell(t *testing.T) {
+	data, err := Files.ReadFile("architect.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{
+		"Tickets: <each ticket id, title and dependencies; none for an empty dependency list>",
+		"Prepare and validate `tickets.toml` as described in §9 before handover.",
+		"Commit the completed design, reviews and `tickets.toml`",
+		"Re-read `jax list` for free ids immediately before committing the file.",
+		"When it says `spec v<n> frozen; tickets ... cut`, run no\n`ticket add`, and stop",
+		"`spec v<n> frozen; cut tickets`, use the fallback in §9.",
+		"If the answer quotes a `tickets.toml:` reason",
+		"fix and validate the file, commit, push and hand over again",
+		"If freeze is rejected, answer this item with \"revise: <reason>\"",
+		"neither `cut_pending` nor `restart_pending` is set for this agent",
+	} {
+		if !strings.Contains(string(data), rule) {
+			t.Errorf("architect role missing %q", rule)
+		}
+	}
+}
 
 func TestEmbeddedRoleFiles(t *testing.T) {
 	for _, path := range []string{"worker.md", "dispatcher.md", "architect.md", "previous/worker.md", "previous/dispatcher.md"} {

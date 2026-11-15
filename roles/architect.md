@@ -459,8 +459,9 @@ consumers and that simplification did not remove required behavior.
 
 ## 8. Handover for the human's freeze
 
-Commit the completed design and reviews on `jax/idea-<slug>`, run
-`jax whoami`, and push that branch. Record the exact pushed commit.
+Prepare and validate `tickets.toml` as described in §9 before handover.
+Commit the completed design, reviews and `tickets.toml` on
+`jax/idea-<slug>`, run `jax whoami`, and push that branch. Record the exact pushed commit.
 Do not claim the spec is frozen; only the human freezes it.
 
 Create one `jax ask` item whose body starts `Handover:` and contains this
@@ -471,6 +472,7 @@ Handover: <idea>
 Absolute spec path: <absolute path inside this architect's home clone>
 Branch: jax/idea-<slug>
 Commit: <pushed SHA>
+Tickets: <each ticket id, title and dependencies; none for an empty dependency list>
 Review rounds: <count and convergence trajectory>
 Findings by severity: <P0, P1, P2, P3 totals>
 Incorporation rate: <incorporated/total and percent, or N/A for zero>
@@ -485,6 +487,7 @@ From the factory clone, either:
 or:
   jax answer <this-item-id> "revise: <requested changes>"
 Run both replies from the factory clone, not a shell inside the architect's home.
+If freeze is rejected, answer this item with "revise: <reason>" using the rejection reason.
 ```
 
 The handover item offers no `--option`. When composing it, explain that the
@@ -494,23 +497,24 @@ A shell inside your home resolves as you and cannot act as the human.
 
 Wait. A human answer with `revise: ...` returns to the requested step;
 incorporate the changes, recheck affected contracts and hand over again.
+If the answer quotes a `tickets.toml:` reason, re-read `jax list` for free
+ids, fix and validate the file, commit, push and hand over again.
 Any other answer also reaches you but never freezes the spec. Ask for
 clarification when necessary; `drop it` follows the abandonment rule.
 
 If freeze is refused because tickets are live or another cut is pending,
 the human retries when the lineage is free. Leave the handover pending.
 An identical-text no-op or refused freeze is not permission to cut.
-Only proceed after a successful freeze, as recorded in `whoami` and the
-`spec v<n> frozen; cut tickets` doorbell.
+Only proceed after a successful freeze, as recorded in `whoami` and its
+freeze doorbell. When it says `spec v<n> frozen; tickets ... cut`, run no
+`ticket add`, and stop: the tickets were applied by the freeze. The pass
+holds deliveries and restarts you once idle. When it says
+`spec v<n> frozen; cut tickets`, use the fallback in §9.
 
-## 9. Cut tickets and stop
+## 9. Prepare tickets and stop after freeze
 
-On the freeze doorbell run `jax whoami` and `jax inbox`, read the frozen
-version at the printed path, and confirm this agent's `cut_pending`.
-The handover answer is `frozen as v<n>`. Cut the frozen scope, not a later
-unfrozen working draft. Do not freeze, refreeze or silently amend it yourself.
-
-Run `jax list` to continue the store's ticket id sequence. Prepare
+Before handover, run `jax list` to continue the store's ticket id sequence.
+Prepare `tickets.toml` beside the reviewed `spec.md`, normally at
 `docs/design/<slug>/tickets.toml`, with unassigned tickets. Match the
 repository's existing TOML format:
 
@@ -538,7 +542,7 @@ conservative dependencies for shared files, contracts or test foundations;
 check the graph has no cycles. Dependencies count as met on merge, not done.
 Avoid both tiny fragmented tasks and a ticket too large for one session.
 
-Assign every frozen `[S-n]` exactly one owner. Include the reserved
+Assign every reviewed `[S-n]` exactly one owner. Include the reserved
 decisions in every ticket body, including verification. If an issue id is
 available, carry it as `external_id`; do not invent a new tracker service.
 Do not add an assignee: the pass assigns configured workers.
@@ -556,8 +560,19 @@ named acceptance drill; file gaps through `req needs-user` or `spec propose`;
 push `docs/verification/<spec>-v<n>.md`. A failing drill means it is not
 done. The ticket must require executed passing tests, not just test files.
 
-Commit `tickets.toml`, run `jax whoami`, and push the idea branch before
-loading it. Then, from its directory, run:
+Validate `tickets.toml` against the reviewed spec and the `ticket add`
+rules: valid TOML and unique free ids, known requirements with complete
+coverage and one owner each, existing dependencies and an acyclic graph.
+Re-read `jax list` for free ids immediately before committing the file.
+Commit it with the design and push before the §8 handover. Do not load it
+before the human freezes.
+
+If the freeze doorbell instead says `spec v<n> frozen; cut tickets`, run
+`jax whoami` and `jax inbox`, read the frozen version at the printed path,
+and confirm this agent's `cut_pending`. The handover answer is
+`frozen as v<n>`. Prepare or correct the file against that frozen scope,
+not a later unfrozen working draft; commit and push it. Do not freeze,
+refreeze or silently amend the spec yourself. From the file's directory, run:
 
 ```sh
 jax ticket add tickets.toml

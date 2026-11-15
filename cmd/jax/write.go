@@ -188,7 +188,13 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			if err != nil {
 				return "", err
 			}
-			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, Architects: architects})
+			tickets, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
+			if err != nil && !os.IsNotExist(err) {
+				return "", err
+			}
+			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, Architects: architects, Tickets: tickets,
+				Cut: func(tx *store.Tx, data []byte) (string, error) { return factory.AddTickets(tx, data) },
+			})
 		case "spec propose":
 			var reopens []string
 			if values["reopens"] != "" {

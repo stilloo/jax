@@ -2,8 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,8 +44,14 @@ func freeze(t *testing.T, f Factory, spec Spec, path, text string, want int) (st
 	if err != nil {
 		t.Fatal(err)
 	}
+	tickets, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	result, err := f.Store.Write(context.Background(), store.Request{Actor: "human/terminal", Command: "spec freeze"}, func(tx *store.Tx) (string, error) {
-		return spec.Freeze(tx, text, FreezeArgs{Path: path, Architects: homes})
+		return spec.Freeze(tx, text, FreezeArgs{Path: path, Architects: homes, Tickets: tickets,
+			Cut: func(tx *store.Tx, data []byte) (string, error) { return f.AddTickets(tx, data) },
+		})
 	})
 	code := result.Code
 	if err != nil {
@@ -78,7 +87,7 @@ func TestArchitectHomes(t *testing.T) {
 	}
 }
 
-func TestFreezeUnderArchitectHomeHandsOverTheCut(t *testing.T) {
+func TestFreezeWithoutTicketsKeepsCutPending(t *testing.T) {
 	f, spec := cutFactory(t)
 	homes, _ := f.ArchitectHomes(f.Store.DB)
 	ask(t, f, "architect", "Which store?")
@@ -87,6 +96,8 @@ func TestFreezeUnderArchitectHomeHandsOverTheCut(t *testing.T) {
 	text := "[S-1] One\n[S-2] Two\n"
 	path := specFile(t, homes["architect"], text)
 	freeze(t, f, spec, path, text, 0)
+	wantState(t, f, "idea", "SELECT value FROM kv WHERE key='spec_slug:v1'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'restart_pending:%'")
 
 	wantState(t, f, "N-1:answered:frozen as v1:human/terminal:,N-2:answered:frozen as v1:human/terminal:,N-3:open:::",
 		"SELECT group_concat(id||':'||state||':'||COALESCE(answer,'')||':'||COALESCE(answered_by,'')||':'||COALESCE(answer_source,''),',') FROM (SELECT * FROM item ORDER BY id)")
@@ -116,14 +127,19 @@ func TestFreezeUnderArchitectHomeHandsOverTheCut(t *testing.T) {
 	wantState(t, f, "open", "SELECT state FROM item WHERE id='N-3'")
 }
 
-func TestFreezeElsewhereSetsNothing(t *testing.T) {
+func TestFreezeOutsideArchitectHomeIgnoresTickets(t *testing.T) {
 	f, spec := cutFactory(t)
 	ask(t, f, "architect", "Which store?")
 	text := "[S-1] One\n"
-	freeze(t, f, spec, specFile(t, t.TempDir(), text), text, 0)
+	path := specFile(t, t.TempDir(), text)
+	handoverTickets(t, path, "invalid TOML [")
+	freeze(t, f, spec, path, text, 0)
 	wantState(t, f, "open", "SELECT state FROM item WHERE id='N-1'")
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'")
 	wantState(t, f, "0", "SELECT count(*) FROM outbox")
+	wantState(t, f, "0", "SELECT count(*) FROM ticket")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'restart_pending:%'")
+	wantState(t, f, "idea", "SELECT value FROM kv WHERE key='spec_slug:v1'")
 }
 
 func TestFreezeRefusedByLiveTicketsHasNoEffects(t *testing.T) {
@@ -199,4 +215,181 @@ func TestAnswerRingsArchitect(t *testing.T) {
 	before := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox")
 	answer(human, dead, "restarted it")
 	wantState(t, f, before, "SELECT count(*) FROM outbox")
+}
+
+func handoverTickets(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "tickets.toml"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fakeFreezeRuntime(t *testing.T, f Factory) (Factory, string) {
+	t.Helper()
+	bin, runtimeDir := t.TempDir(), t.TempDir()
+	cmd := exec.Command("go", "build", "-o", filepath.Join(bin, "jax-runtime-fake"), "../../cmd/jax-runtime-fake")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake runtime: %v: %s", err, out)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("JAX_FAKE_DIR", runtimeDir)
+	f.Config.Runtime = "fake"
+	f.Config.TestClock = true
+	return f, runtimeDir
+}
+
+func TestFreezeCutsTicketsFromHandover(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, tickets, ids string
+	}{
+		{"one", "[S-1] One\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n", "T-1"},
+		{"file order", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-3']\n", "T-1..T-3..T-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, spec := cutFactory(t)
+			f, _ = fakeFreezeRuntime(t, f)
+			origin := t.TempDir()
+			gitSpec(t, origin, "init", "--bare", "-q")
+			repo := filepath.Dir(f.Store.RepoPath)
+			gitSpec(t, repo, "remote", "add", "origin", origin)
+			branch := gitSpec(t, repo, "symbolic-ref", "--short", "HEAD")
+			gitSpec(t, repo, "push", "-qu", "origin", "HEAD")
+			gitSpec(t, origin, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+			homes, err := f.ArchitectHomes(f.Store.DB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask(t, f, "architect", "Handover: spec ready")
+			path := specFile(t, homes["architect"], tc.text)
+			handoverTickets(t, path, tc.tickets)
+			freeze(t, f, spec, path, tc.text, 0)
+			wantState(t, f, "1", "SELECT count(*) FROM spec")
+			wantState(t, f, strings.ReplaceAll(tc.ids, "..", ","), "SELECT group_concat(id) FROM (SELECT id FROM ticket ORDER BY rowid)")
+			wantState(t, f, "0", "SELECT count(*) FROM ticket WHERE epoch<>1 OR spec_read<>1 OR status<>'open' OR owner IS NOT NULL")
+			wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'")
+			wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:architect'")
+			wantState(t, f, "idea", "SELECT value FROM kv WHERE key='spec_slug:v1'")
+			wantState(t, f, "spec v1 frozen; tickets "+tc.ids+" cut", "SELECT text FROM outbox WHERE agent='architect'")
+			wantState(t, f, "answered:frozen as v1", "SELECT state||':'||answer FROM item WHERE id='N-1'")
+			wantState(t, f, "1", "SELECT count(*) FROM log WHERE command='spec freeze' AND result='applied'")
+			wantState(t, f, "0", "SELECT count(*) FROM log WHERE command='ticket add'")
+			if data, err := os.ReadFile(filepath.Join(spec.Dir, "v1.md")); err != nil || string(data) != tc.text {
+				t.Fatalf("published=%q, %v", data, err)
+			}
+			// A repeated freeze must not attempt to add the same tickets again.
+			if r, _ := freeze(t, f, spec, path, tc.text, 0); r.Result != "no-op" {
+				t.Fatalf("repeated freeze=%+v", r)
+			}
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='architect'")
+			if err := f.Pass(context.Background(), "", io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			wantState(t, f, "assigned:worker-1", "SELECT status||':'||owner FROM ticket WHERE id='T-1'")
+		})
+	}
+}
+
+func TestFreezeRejectsInvalidTicketsWithoutWriting(t *testing.T) {
+	for _, tc := range []struct{ name, data, reason string }{
+		{"uncovered", "[[ticket]]\nid='T-1'\nowns=['S-1']\n", "uncovered spec items: S-2"},
+		{"duplicate", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-1'\nowns=['S-2']\n", "duplicate ticket: T-1"},
+		{"toml", "invalid TOML [", "invalid tickets:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, spec := cutFactory(t)
+			homes, err := f.ArchitectHomes(f.Store.DB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask(t, f, "architect", "Handover: spec ready")
+			text := "[S-1] One\n[S-2] Two\n"
+			path := specFile(t, homes["architect"], text)
+			handoverTickets(t, path, tc.data)
+			_, err = freeze(t, f, spec, path, text, 3)
+			if err == nil || !strings.HasPrefix(err.Error(), "rejected:tickets.toml: "+tc.reason) {
+				t.Fatalf("rejection=%v", err)
+			}
+			wantState(t, f, "0", "SELECT count(*) FROM spec")
+			wantState(t, f, "0", "SELECT count(*) FROM ticket")
+			wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%' OR key LIKE 'restart_pending:%' OR key LIKE 'spec_slug:%'")
+			wantState(t, f, "0", "SELECT count(*) FROM outbox")
+			wantState(t, f, "open", "SELECT state FROM item WHERE id='N-1'")
+			if _, err := os.Stat(filepath.Join(spec.Dir, "v1.md")); !os.IsNotExist(err) {
+				t.Fatalf("rejected freeze published a file: %v", err)
+			}
+			// A corrected handover can freeze the same version without a stray file.
+			handoverTickets(t, path, ticketsTOML)
+			freeze(t, f, spec, path, text, 0)
+			wantState(t, f, "1", "SELECT MAX(version) FROM spec")
+			wantState(t, f, "2", "SELECT count(*) FROM ticket")
+		})
+	}
+}
+
+func TestFreezeCutRestartsArchitect(t *testing.T) {
+	f, spec := cutFactory(t)
+	f, runtimeDir := fakeFreezeRuntime(t, f)
+	f.Config.Agents = []AgentConfig{{Name: "architect", Role: "architect", CLI: []string{"agent"}}}
+	agentsPass(t, f)
+	setRuntimeState := func(value string) {
+		t.Helper()
+		path := filepath.Join(runtimeDir, "state.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state map[string]map[string]any
+		if err := json.Unmarshal(data, &state); err != nil {
+			t.Fatal(err)
+		}
+		handle := specValue(t, f.Store.DB, "SELECT handle FROM agent WHERE name='architect'")
+		if state[handle] == nil {
+			t.Fatalf("fake runtime missing %s", handle)
+		}
+		state[handle]["state"] = value
+		data, err = json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtimeCalls := func(op string) int {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(runtimeDir, "log.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), `"op":"`+op+`"`)
+	}
+	ask(t, f, "architect", "Handover: spec ready")
+	homes, err := f.ArchitectHomes(f.Store.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "[S-1] One\n"
+	path := specFile(t, homes["architect"], text)
+	handoverTickets(t, path, "[[ticket]]\nid='T-1'\nowns=['S-1']\n")
+	freeze(t, f, spec, path, text, 0)
+	finished := `SELECT count(*) FROM item WHERE created_by='architect' AND body LIKE 'Handover:%' AND state='answered' AND answer='frozen as v1' AND NOT EXISTS(SELECT 1 FROM kv WHERE key IN ('cut_pending:architect','restart_pending:architect'))`
+	wantState(t, f, "0", finished)
+	setRuntimeState("working")
+	agentsPass(t, f)
+	wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='restart'")
+	wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:architect'")
+	if runtimeCalls("stop") != 0 || runtimeCalls("spawn") != 1 {
+		t.Fatal("busy architect restarted")
+	}
+	setNow(t, 1)
+	setRuntimeState("idle")
+	agentsPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE actor='architect' AND kind='restart' AND json_extract(detail,'$.reason')='cut'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='restart_pending:architect'")
+	wantState(t, f, "1", finished)
+	agentsPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='restart'")
+	if runtimeCalls("stop") != 1 || runtimeCalls("spawn") != 2 {
+		t.Fatalf("restart calls: stop=%d spawn=%d", runtimeCalls("stop"), runtimeCalls("spawn"))
+	}
 }

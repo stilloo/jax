@@ -50,6 +50,8 @@ func Stale(q SpecReader, ticket string) (bool, int, error) {
 type FreezeArgs struct {
 	Path       string
 	Architects map[string]string
+	Tickets    []byte
+	Cut        func(*store.Tx, []byte) (string, error)
 }
 
 func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error) {
@@ -80,28 +82,58 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 		return "", err
 	}
 	version++
-	if err := s.save(tx, version, text, []string{"*"}); err != nil {
+	// Ticket validation reads the new spec in this transaction. Publish its
+	// file only after validation succeeds, so a rejected cut leaves no file.
+	if err := s.insert(tx, version, text, []string{"*"}); err != nil {
 		return "", err
 	}
 	if args.Path == "" {
-		return "applied", nil
+		return "applied", s.publish(version, text)
+	}
+	if err := setKV(tx, fmt.Sprintf("spec_slug:v%d", version), filepath.Base(filepath.Dir(args.Path))); err != nil {
+		return "", err
 	}
 	for name, home := range args.Architects {
 		if store.RelativeWithin(home, args.Path) == "" {
 			continue
 		}
 		frozen := fmt.Sprintf("v%d", version)
+		doorbell := "spec " + frozen + " frozen; cut tickets"
+		if args.Tickets != nil {
+			if _, err := args.Cut(tx, args.Tickets); err != nil {
+				var rejected store.Rejected
+				if errors.As(err, &rejected) {
+					return "", store.Rejected{Reason: "tickets.toml: " + rejected.Reason}
+				}
+				return "", err
+			}
+			var ids []string
+			rows, err := tx.Query("SELECT id FROM ticket WHERE epoch=? ORDER BY rowid", version)
+			if err := eachRow(rows, err, func() error {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				ids = append(ids, id)
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			if err := setKV(tx, "restart_pending:"+name, "cut"); err != nil {
+				return "", err
+			}
+			doorbell = "spec " + frozen + " frozen; tickets " + strings.Join(ids, "..") + " cut"
+		} else if err := setKV(tx, "cut_pending:"+name, frozen); err != nil {
+			return "", err
+		}
 		if _, err := tx.Exec("UPDATE item SET state='answered',answer=?,answered_by=?,answered_at=?,answer_source='' WHERE created_by=? AND kind='question' AND ticket IS NULL AND state='open'", "frozen as "+frozen, tx.Actor(), tx.At(), name); err != nil {
 			return "", err
 		}
-		if err := setKV(tx, "cut_pending:"+name, frozen); err != nil {
-			return "", err
-		}
-		if err := tx.Outbox(name, "spec "+frozen+" frozen; cut tickets", "", ""); err != nil {
+		if err := tx.Outbox(name, doorbell, "", ""); err != nil {
 			return "", err
 		}
 	}
-	return "applied", nil
+	return "applied", s.publish(version, text)
 }
 
 type ProposalArgs struct {
@@ -278,7 +310,10 @@ func (s Spec) Accept(tx *store.Tx, id string, actors ...Actor) (string, error) {
 	if err := tx.Taste(id, p.Why, "accepted", p.Why); err != nil {
 		return "", err
 	}
-	return "applied", s.save(tx, version+1, text, p.Tickets)
+	if err := s.insert(tx, version+1, text, p.Tickets); err != nil {
+		return "", err
+	}
+	return "applied", s.publish(version+1, text)
 }
 func (s Spec) invalidate(tx *store.Tx, version int, tickets []string) error {
 	for _, ticket := range tickets {
@@ -351,19 +386,24 @@ func (s Spec) Reject(tx *store.Tx, id, reason string) (string, error) {
 		return "", err
 	}
 	if kind == "clarified" {
-		return "applied", s.save(tx, version+1, text, p.Tickets)
+		if err := s.insert(tx, version+1, text, p.Tickets); err != nil {
+			return "", err
+		}
+		return "applied", s.publish(version+1, text)
 	}
 	return "applied", nil
 }
-func (s Spec) save(tx *store.Tx, version int, text string, affects []string) error {
+func (s Spec) insert(tx *store.Tx, version int, text string, affects []string) error {
 	basis, err := repoGit(tx.Context(), s.GitDir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
 	reserved := reservedLine.FindAllString(text, -1)
-	if _, err := tx.Exec("INSERT INTO spec(version,text,basis_commit,affects,reserved,created_at,actor) VALUES(?,?,?,?,?,?,?)", version, text, strings.TrimSpace(string(basis)), stringArray(affects), stringArray(reserved), tx.At(), tx.Actor()); err != nil {
-		return err
-	}
+	_, err = tx.Exec("INSERT INTO spec(version,text,basis_commit,affects,reserved,created_at,actor) VALUES(?,?,?,?,?,?,?)", version, text, strings.TrimSpace(string(basis)), stringArray(affects), stringArray(reserved), tx.At(), tx.Actor())
+	return err
+}
+
+func (s Spec) publish(version int, text string) error {
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return err
 	}
