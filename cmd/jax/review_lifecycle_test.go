@@ -49,3 +49,39 @@ func TestReviewModeSwitchCLI(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSpecReviewPreparationUsesAppliedModeCLI(t *testing.T) {
+	for _, mode := range []string{"resident", "subprocess"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _ := specReviewCLI(t)
+			db := f.database(t)
+			if _, err := db.Exec("INSERT INTO kv(key,value) VALUES('review_mode',?)", mode); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(f.home, "config.toml")
+			config, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requested := "resident"
+			if mode == "resident" {
+				requested = "subprocess"
+			}
+			if err := os.WriteFile(path, append([]byte("reviews='"+requested+"'\n"), config...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "resident" {
+				f.run(t, "architect", 0, specReviewCLIArgs("HEAD")...)
+				head := reviewGitCLI(t, f.repo, "rev-parse", "HEAD")
+				if got := cliValue(t, db, "SELECT head_sha FROM review_set"); got != head {
+					t.Fatalf("spec request was not prepared: %s want %s", got, head)
+				}
+			} else {
+				reviewGitCLI(t, f.repo, "remote", "set-url", "origin", filepath.Join(f.repo, "absent-origin"))
+				if got := f.run(t, "architect", 3, specReviewCLIArgs("HEAD")...); !strings.Contains(got, "no reviewers configured") {
+					t.Fatal(got)
+				}
+			}
+		})
+	}
+}

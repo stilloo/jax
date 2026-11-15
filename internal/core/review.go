@@ -162,7 +162,11 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 	}
 	replay := exists && savedHead == head && savedVersion == version && savedFamilies == stringArray(input.Families) && slices.Equal(saved, input.Finding)
 	var setID string
-	if f.Config.ResidentReviews() {
+	resident, err := f.ResidentReviews(tx)
+	if err != nil {
+		return "", err
+	}
+	if resident {
 		setID, err = checkReviewSet(tx, id, claim, round, head, input.Families, replay)
 		if err != nil {
 			return "", err

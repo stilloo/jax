@@ -1,6 +1,8 @@
 package core
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,6 +49,17 @@ func (c Config) ResidentReviews() bool {
 		}
 	}
 	return false
+}
+
+// ResidentReviews returns the mode last accepted by up, or the config default
+// for a store that has not applied a mode yet.
+func (f Factory) ResidentReviews(q SpecReader) (bool, error) {
+	var mode string
+	err := q.QueryRow("SELECT value FROM kv WHERE key='review_mode'").Scan(&mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return f.Config.ResidentReviews(), nil
+	}
+	return mode == "resident", err
 }
 
 func (c Config) Clock() clock.Clock { return clock.Environment{TestClock: c.TestClock} }

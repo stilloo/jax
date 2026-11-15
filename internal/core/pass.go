@@ -290,7 +290,13 @@ func (f Factory) passRepairs(ctx context.Context) error {
 	f.passCrash("after-repairs")
 	return nil
 }
-func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
+func (f Factory) passAgents(ctx context.Context) ([]error, error) {
+	return f.passAgentPool(ctx, false)
+}
+func (f Factory) passAgentPool(ctx context.Context, timerOnly bool) (warnings []error, err error) {
+	if timerOnly {
+		f.Config.Agents = nil
+	}
 	if err = f.releaseTrust(ctx); err != nil {
 		if stopError(err) != nil {
 			return nil, err
@@ -303,7 +309,26 @@ func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
 	if err := f.passConfigs(ctx); err != nil {
 		return nil, err
 	}
+	resident, err := f.ResidentReviews(f.Store.DB)
+	if err != nil {
+		return nil, err
+	}
 	agents := append([]AgentConfig(nil), f.Config.Agents...)
+	if !timerOnly {
+		disabled, err := f.retireUnusedReviewers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		configured := map[string]bool{}
+		for _, a := range agents {
+			configured[a.Name] = true
+		}
+		for _, a := range disabled {
+			if !configured[a.Name] {
+				agents = append(agents, a)
+			}
+		}
+	}
 	var timer bool
 	if err = f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent WHERE name='timer')").Scan(&timer); err != nil {
 		return nil, err
@@ -328,7 +353,7 @@ func (f Factory) passAgents(ctx context.Context) (warnings []error, err error) {
 		if err == nil && !ready && a.Name == "timer" && a.Handle == "" && a.Desired == "running" {
 			warnings = append(warnings, fmt.Errorf("runtime spawn timer restart limited"))
 		}
-		if err == nil && ready && (config.Role != "reviewer" || f.Config.ResidentReviews()) {
+		if err == nil && ready && (config.Role != "reviewer" || resident) {
 			err = f.spawnAgent(ctx, config)
 		}
 		if err != nil {

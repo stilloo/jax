@@ -53,10 +53,16 @@ func requeueReviewer(tx *store.Tx, name string) error {
 }
 
 func (f Factory) passReviews(ctx context.Context) error {
-	if !f.Config.ResidentReviews() {
-		return nil
+	resident, err := f.ResidentReviews(f.Store.DB)
+	if err != nil || !resident {
+		return err
 	}
 	return f.passStep(ctx, "reviews", func(tx *store.Tx) (string, error) {
+		// The lifecycle log preserves down after runtime handles are cleaned up.
+		var down bool
+		if err := tx.QueryRow("SELECT COALESCE((SELECT command='down' FROM log WHERE kind='request' AND command IN ('up','down') AND result='applied' ORDER BY id DESC LIMIT 1),0)").Scan(&down); err != nil {
+			return "", err
+		}
 		type request struct {
 			id, set, family, subject string
 			round                    int
@@ -120,7 +126,7 @@ func (f Factory) passReviews(ctx context.Context) error {
 				if err := tx.Outbox(best, reviewAssignment(r.id, claim), "", ""); err != nil {
 					return "", err
 				}
-			} else if !restartable {
+			} else if !restartable && !down {
 				body := fmt.Sprintf("no live %s reviewer for %s", r.family, r.set)
 				var exists bool
 				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE kind='blocked' AND state='open' AND body=?)", body).Scan(&exists); err != nil {

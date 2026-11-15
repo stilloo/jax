@@ -399,3 +399,75 @@ func (f Factory) deliver(ctx context.Context, req store.Request, id int64) error
 	_, err := f.deliverThrough(ctx, req, id)
 	return err
 }
+
+func TestOutboxAcknowledgmentDoesNotDeliverReusedID(t *testing.T) {
+	for _, replacement := range []string{"different agent", "different text"} {
+		t.Run(replacement, func(t *testing.T) {
+			f := assignedFixture(t)
+			dir := t.TempDir()
+			started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+			t.Setenv("JAX_TEST_DELIVERY_PROBE", "1")
+			t.Setenv("JAX_TEST_DELIVERY_DB", f.Store.Path)
+			t.Setenv("JAX_TEST_DELIVERY_CALLS", filepath.Join(dir, "calls"))
+			t.Setenv("JAX_TEST_DELIVERY_STARTED", started)
+			t.Setenv("JAX_TEST_DELIVERY_RELEASE", release)
+			t.Setenv("JAX_TEST_DELIVERY_BINARY", os.Args[0])
+			script := "#!/bin/sh\nexec \"$JAX_TEST_DELIVERY_BINARY\" -test.run=^TestConcurrentOutboxDelivery$\n"
+			if err := os.WriteFile(filepath.Join(dir, "jax-runtime-probe"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			reviewExec(t, f, "UPDATE agent SET handle='h1' WHERE name='worker-1'")
+			id := queueDoorbell(t, f, "worker-1", "old delivery", "", "T-1")
+			t.Setenv("JAX_TEST_DELIVERY_ID", strconv.FormatInt(id, 10))
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			defer os.WriteFile(release, nil, 0600)
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.deliverOne(ctx, store.Request{Actor: "pass", Command: "delivery"}, id)
+				done <- err
+			}()
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if _, err := os.Stat(started); err == nil {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("delivery ended before acknowledgment: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-ticker.C:
+				}
+			}
+			agent, text := "worker-1", "old delivery"
+			if replacement == "different agent" {
+				agent = "worker-2"
+			} else {
+				text = "replacement delivery"
+			}
+			runBookkeep(t, f, func(tx *store.Tx) error {
+				if _, err := tx.Exec("DELETE FROM outbox WHERE id=?", id); err != nil {
+					return err
+				}
+				return tx.Outbox(agent, text, "", "")
+			})
+			wantState(t, f, strconv.FormatInt(id, 10), "SELECT MAX(id) FROM outbox")
+			if err := os.WriteFile(release, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE id=? AND agent=? AND text=? AND delivered_at IS NULL AND attempts=0", id, agent, text)
+			wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='delivered' AND json_extract(detail,'$.outbox')=?", id)
+		})
+	}
+}

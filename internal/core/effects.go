@@ -170,14 +170,19 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 	callErr := backend.Call(ctx, f.Config.Runtime, "doorbell", contract.DoorbellReq{Handle: handle.String, Text: text.String}, nil)
 	err = f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
 		if callErr == nil {
-			if _, err := tx.Exec("UPDATE outbox SET delivered_at=? WHERE id=?", tx.At(), id); err != nil {
+			result, err := tx.Exec("UPDATE outbox SET delivered_at=? WHERE id=? AND agent=? AND text=?", tx.At(), id, agent, text.String)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil || n == 0 {
 				return err
 			}
 			detail := fmt.Sprintf(`{"outbox":%d,"marker":%d}`, id, marker)
-			_, err := tx.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivered','applied',?)", tx.At(), agent, ticket, detail)
+			_, err = tx.Exec("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivered','applied',?)", tx.At(), agent, ticket, detail)
 			return err
 		}
-		if _, err := tx.Exec("UPDATE outbox SET attempts=attempts+1 WHERE id=?", id); err != nil {
+		if _, err := tx.Exec("UPDATE outbox SET attempts=attempts+1 WHERE id=? AND agent=? AND text=?", id, agent, text.String); err != nil {
 			return err
 		}
 		result := "failed:" + callErr.Error()

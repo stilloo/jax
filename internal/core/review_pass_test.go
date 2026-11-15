@@ -283,44 +283,56 @@ func TestReviewRequeueCompareAndSwap(t *testing.T) {
 	postReview(t, f, "RV-2", "openai-r1", 1, 3, "none=true")
 }
 func TestReviewPostRacesRequeue(t *testing.T) {
-	for i := 0; i < 8; i++ {
-		f := residentFactory(t)
-		requestSet(t, f, 1, 1, "head", 0)
-		assignReview(t, f, "RV-1", "claude-r1", 1)
-		var wg sync.WaitGroup
-		start := make(chan struct{})
-		results := make(chan error, 2)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, err := f.Store.Write(context.Background(), store.Request{Actor: "claude-r1", Command: "review post"}, func(tx *store.Tx) (string, error) {
-				return f.PostReview(tx, Actor{"claude-r1", "reviewer"}, "RV-1", 1, []byte("none=true"))
-			})
-			results <- err
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			results <- f.Store.Bookkeep(context.Background(), store.Request{Actor: "pass", Command: "requeue"}, func(tx *store.Tx) error { return requeueReview(tx, "RV-1", 1) })
-		}()
-		close(start)
-		wg.Wait()
-		close(results)
-		for err := range results {
-			if err != nil {
-				t.Fatal(err)
+	for _, order := range []string{"post first", "requeue first", "concurrent"} {
+		t.Run(order, func(t *testing.T) {
+			for i := 0; i < 8; i++ {
+				f := residentFactory(t)
+				requestSet(t, f, 1, 1, "head", 0)
+				assignReview(t, f, "RV-1", "claude-r1", 1)
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				posted, requeued := make(chan struct{}), make(chan struct{})
+				var result store.Result
+				var postErr, requeueErr error
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					defer close(posted)
+					<-start
+					if order == "requeue first" {
+						<-requeued
+					}
+					result, postErr = f.Store.Write(context.Background(), store.Request{Actor: "claude-r1", Command: "review post"}, func(tx *store.Tx) (string, error) {
+						return f.PostReview(tx, Actor{"claude-r1", "reviewer"}, "RV-1", 1, []byte("none=true"))
+					})
+				}()
+				go func() {
+					defer wg.Done()
+					defer close(requeued)
+					<-start
+					if order == "post first" {
+						<-posted
+					}
+					requeueErr = f.Store.Bookkeep(context.Background(), store.Request{Actor: "pass", Command: "requeue"}, func(tx *store.Tx) error { return requeueReview(tx, "RV-1", 1) })
+				}()
+				close(start)
+				wg.Wait()
+				if postErr != nil || requeueErr != nil {
+					t.Fatalf("post: %v, requeue: %v", postErr, requeueErr)
+				}
+				if order == "post first" && result.Code != 0 {
+					t.Fatalf("post did not commit: %+v", result)
+				}
+				if result.Code == 0 {
+					wantState(t, f, "posted/none=true", "SELECT state||'/'||verdict FROM review_request WHERE id='RV-1'")
+				} else {
+					if result.Code != 3 || result.Result != "rejected:not the current claim of RV-1" {
+						t.Fatalf("unexpected post result: %+v", result)
+					}
+					wantState(t, f, "queued/none", "SELECT state||'/'||COALESCE(verdict,'none') FROM review_request WHERE id='RV-1'")
+				}
 			}
-		}
-		state := specValue(t, f.Store.DB, "SELECT state FROM review_request WHERE id='RV-1'")
-		if state != "posted" && state != "queued" {
-			t.Fatal(state)
-		}
-		if state == "posted" {
-			wantState(t, f, "none=true", "SELECT verdict FROM review_request WHERE id='RV-1'")
-		} else {
-			postReview(t, f, "RV-1", "claude-r1", 1, 3, "none=true")
-		}
+		})
 	}
 }
 

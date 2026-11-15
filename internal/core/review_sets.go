@@ -62,7 +62,11 @@ func reviewPermission(tx *store.Tx, actor Actor, command string, args Permission
 }
 
 func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs) (string, error) {
-	if !f.Config.ResidentReviews() {
+	resident, err := f.ResidentReviews(tx)
+	if err != nil {
+		return "", err
+	}
+	if !resident {
 		return "", store.Rejected{Reason: "no reviewers configured"}
 	}
 	if err := reviewPermission(tx, actor, "review request", PermissionArgs{Source: args.SpecPath}); err != nil {
@@ -110,7 +114,7 @@ func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs
 	}
 	var id, head string
 	var k int
-	err := tx.QueryRow("SELECT id,head_sha,per_family FROM review_set WHERE subject=? AND claim IS ? AND round=? AND state<>'cancelled'", subject, claim, args.Round).Scan(&id, &head, &k)
+	err = tx.QueryRow("SELECT id,head_sha,per_family FROM review_set WHERE subject=? AND claim IS ? AND round=? AND state<>'cancelled'", subject, claim, args.Round).Scan(&id, &head, &k)
 	if err == nil {
 		if head != args.Head || k != args.PerFamily {
 			return "", store.Rejected{Reason: fmt.Sprintf("round %d of %s already requested as %s", args.Round, subject, id)}

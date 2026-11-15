@@ -25,7 +25,11 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			return f.brief(ctx, out)
 		}
 		mode := "subprocess"
-		if f.Config.ResidentReviews() {
+		resident, err := f.ResidentReviews(f.Store.DB)
+		if err != nil {
+			return err
+		}
+		if resident {
 			mode = "resident"
 		}
 		fmt.Fprintln(out, "reviews:", mode)

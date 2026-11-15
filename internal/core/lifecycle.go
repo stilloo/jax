@@ -40,8 +40,15 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 				return "", err
 			}
 			if len(sets) > 0 {
-				return "", store.Rejected{Reason: "unrecorded review sets: " + strings.Join(sets, ", ")}
+				return "", store.Rejected{Reason: "cancel unrecorded review sets before switching to subprocess: " + strings.Join(sets, ", ")}
 			}
+		}
+		mode := "subprocess"
+		if f.Config.ResidentReviews() {
+			mode = "resident"
+		}
+		if err := setKV(tx, "review_mode", mode); err != nil {
+			return "", err
 		}
 		var first int
 		if err := tx.QueryRow("SELECT count(*) FROM kv WHERE key='first_up_at'").Scan(&first); err != nil {
@@ -71,7 +78,7 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	}
 
 	if command == "up" && !f.Config.ResidentReviews() {
-		disabled, err := disabledReviewers(tx, f.Config)
+		disabled, err := unusedReviewers(tx, f.Config, false)
 		if err != nil {
 			return "", err
 		}
@@ -99,12 +106,16 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	return "applied", nil
 }
 
-// Include persisted reviewer configs so removing the pool also stops its sessions.
-func disabledReviewers(tx *store.Tx, config Config) ([]AgentConfig, error) {
+// Include persisted reviewers so removed sessions remain subject to stop retries.
+func unusedReviewers(tx *store.Tx, config Config, resident bool) ([]AgentConfig, error) {
+	inUse := map[string]bool{}
 	names := map[string]bool{}
 	for _, a := range config.Agents {
 		if a.Role == "reviewer" {
-			names[a.Name] = true
+			inUse[a.Name] = resident
+			if !resident {
+				names[a.Name] = true
+			}
 		}
 	}
 	rows, err := tx.Query("SELECT name FROM agent WHERE EXISTS(SELECT 1 FROM kv WHERE key='agent_config:'||agent.name AND json_extract(value,'$.role')='reviewer') ORDER BY rowid")
@@ -113,16 +124,42 @@ func disabledReviewers(tx *store.Tx, config Config) ([]AgentConfig, error) {
 		if err := rows.Scan(&name); err != nil {
 			return err
 		}
-		names[name] = true
+		if !inUse[name] {
+			names[name] = true
+		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	var disabled []AgentConfig
 	for name := range names {
-		disabled = append(disabled, AgentConfig{Name: name})
+		disabled = append(disabled, AgentConfig{Name: name, Role: "reviewer"})
 	}
 	return disabled, nil
+}
+
+func (f Factory) retireUnusedReviewers(ctx context.Context) ([]AgentConfig, error) {
+	var disabled []AgentConfig
+	err := f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass reviewers"}, func(tx *store.Tx) error {
+		resident, err := f.ResidentReviews(tx)
+		if err != nil {
+			return err
+		}
+		disabled, err = unusedReviewers(tx, f.Config, resident)
+		if err != nil {
+			return err
+		}
+		for _, a := range disabled {
+			if _, err := tx.Exec("UPDATE agent SET desired='stopped' WHERE name=?", a.Name); err != nil {
+				return err
+			}
+			if err := requeueReviewer(tx, a.Name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return disabled, err
 }
 func queueControlStops(tx *store.Tx, command, name string, disabled []AgentConfig) error {
 	rows, err := tx.Query("SELECT name,COALESCE(handle,'') FROM agent WHERE desired='stopped' AND (?='down' OR name=? OR (?='up' AND name IN (SELECT value FROM json_each(?)))) ORDER BY rowid", command, name, command, agentNames(disabled))
@@ -153,8 +190,7 @@ func (f Factory) timerRequest(gen int) (contract.SpawnReq, error) {
 	return contract.SpawnReq{Name: fmt.Sprintf("jax-%s-timer-g%d", f.Store.Key, gen), Cwd: cwd, Headless: true, Argv: []string{"sh", "-c", timerScript(filepath.Dir(f.Store.Path), int64(interval.Seconds()))}, Env: map[string]string{"JAX_AGENT": "timer", "JAX_KEY": f.Store.Key, "JAX_HOME": f.Store.Home, "PATH": filepath.Join(f.Store.Home, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")}}, nil
 }
 func (f Factory) startTimer(ctx context.Context) error {
-	f.Config.Agents = nil
-	warnings, err := f.passAgents(ctx)
+	warnings, err := f.passAgentPool(ctx, true)
 	if err == nil && len(warnings) > 0 {
 		err = warnings[0]
 	}

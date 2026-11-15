@@ -234,7 +234,11 @@ func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 		return false, err
 	}
 
-	if config, ok := f.Config.Agent(a.Name); ok && f.Config.ResidentReviews() {
+	resident, err := f.ResidentReviews(f.Store.DB)
+	if err != nil {
+		return false, err
+	}
+	if config, ok := f.Config.Agent(a.Name); ok && resident {
 		config, err = appliedConfig(f.Store.DB, config)
 		if err != nil {
 			return false, err

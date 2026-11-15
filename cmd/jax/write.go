@@ -149,7 +149,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			head = values["commit"]
 		}
 		reviewArgs = core.ReviewRequestArgs{Ticket: flags.Arg(0), SpecPath: values["spec"], Head: head, Round: round, PerFamily: k, Lenses: options}
-		if allowed, _ := core.Allowed(actor, name, core.PermissionArgs{Source: reviewArgs.SpecPath}); allowed && config.ResidentReviews() {
+		resident, err := factory.ResidentReviews(s.DB)
+		if err != nil {
+			return fail(err)
+		}
+		if allowed, _ := core.Allowed(actor, name, core.PermissionArgs{Source: reviewArgs.SpecPath}); allowed && resident {
 			reviewArgs, reviewErr = factory.PrepareReviewRequest(ctx, reviewArgs)
 		}
 	}
