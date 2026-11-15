@@ -108,6 +108,12 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		}
 		return code
 	}
+	if name == "review show" {
+		if err := factory.ShowReview(ctx, flags.Arg(0), out); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	if name == "needs-you" || name == "list" || name == "whoami" {
 		err := factory.Read(ctx, actor, name, flags.Arg(0), name == "needs-you" && flags.Lookup("json").Value.String() == "true", out)
 		if err != nil {
@@ -142,7 +148,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
 		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false
-		if name != "answer" && name != "review" && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" && name != "spec accept" {
+		if name != "answer" && name != "review" && !strings.HasPrefix(name, "review ") && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" && name != "spec accept" {
 			allowed, violation = core.Allowed(actor, name, core.PermissionArgs{})
 		}
 		if !allowed {
@@ -154,7 +160,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			}
 		}
 		var data []byte
-		if path, read := map[string]string{"spec freeze": flags.Arg(0), "ticket add": flags.Arg(0), "spec propose": values["patch"], "review": values["file"]}[name]; read {
+		if path, read := map[string]string{"spec freeze": flags.Arg(0), "ticket add": flags.Arg(0), "spec propose": values["patch"], "review": values["file"], "review post": values["file"]}[name]; read {
 			if data, err = os.ReadFile(path); err != nil {
 				return "", err
 			}
@@ -210,6 +216,20 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			return spec.Reject(tx, flags.Arg(0), flags.Arg(1))
 		case "ticket add":
 			return factory.AddTickets(tx, data, values["replaces"])
+		case "review request":
+			round, _ := strconv.Atoi(values["round"])
+			k, _ := strconv.Atoi(values["per-family"])
+			head := values["head"]
+			if values["spec"] != "" {
+				head = values["commit"]
+			}
+			return factory.RequestReview(tx, actor, core.ReviewRequestArgs{Ticket: flags.Arg(0), SpecPath: values["spec"], Head: head, Round: round, PerFamily: k, Lenses: options})
+		case "review post":
+			return factory.PostReview(tx, actor, flags.Arg(0), claim, data)
+		case "review waive":
+			return factory.WaiveReview(tx, actor, flags.Arg(0), values["family"], values["reason"])
+		case "review cancel":
+			return factory.CancelReview(tx, actor, flags.Arg(0))
 		case "review":
 			version, _ := strconv.Atoi(values["spec-version"])
 			round, _ := strconv.Atoi(values["round"])

@@ -156,6 +156,9 @@ func (f Factory) passMerges(ctx context.Context) error {
 						return "", err
 					}
 				}
+				if err := cancelTicketSets(tx, c.ticket, "ticket merged"); err != nil {
+					return "", err
+				}
 				if err := tx.CAS(c.ticket, t.Rev, "status='merged', updated_at=?", tx.At()); err != nil {
 					return "", err
 				}

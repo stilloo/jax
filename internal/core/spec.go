@@ -87,6 +87,18 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 	if err := s.insert(tx, version, text, []string{"*"}); err != nil {
 		return "", err
 	}
+	if args.Path != "" {
+		slug := filepath.Base(filepath.Dir(args.Path))
+		parts := strings.Split(filepath.ToSlash(filepath.Clean(args.Path)), "/")
+		for i := 0; i+3 < len(parts); i++ {
+			if parts[i] == "docs" && parts[i+1] == "design" {
+				slug = parts[i+2]
+			}
+		}
+		if err := cancelSubjectSets(tx, "subject", "spec:"+slug, "spec frozen"); err != nil {
+			return "", err
+		}
+	}
 	if args.Path == "" {
 		return "applied", s.publish(version, text)
 	}
@@ -291,6 +303,9 @@ func (s Spec) Accept(tx *store.Tx, id string, actors ...Actor) (string, error) {
 				return "", err
 			}
 			if t.Status == "assigned" || t.Status == "in_progress" || t.Status == "done" || t.Status == "blocked" {
+				if err := cancelTicketSets(tx, ticket, "decision reopened"); err != nil {
+					return "", err
+				}
 				if err := tx.CAS(ticket, t.Rev, "status='needs_user',updated_at=?", tx.At()); err != nil {
 					return "", err
 				}
@@ -336,6 +351,9 @@ func (s Spec) invalidate(tx *store.Tx, version int, tickets []string) error {
 			continue
 		}
 		if status := map[string]string{"done": "assigned", "needs_user": "needs_user", "blocked": "blocked"}[t.Status]; status != "" {
+			if err := cancelTicketSets(tx, ticket, "spec invalidated"); err != nil {
+				return err
+			}
 			if err := tx.CAS(ticket, t.Rev, "status=?, done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", status, tx.At()); err != nil {
 				return err
 			}

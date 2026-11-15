@@ -279,6 +279,9 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	if err != nil {
 		return "", err
 	}
+	if err := cancelTicketSets(tx, id, "ticket assigned"); err != nil {
+		return "", err
+	}
 	claim := t.Claim + 1
 	if err := tx.CAS(id, t.Rev, "owner=?, claim=?, status=?, spec_read=?, done_pr=NULL, done_ref=NULL, done_head_sha=NULL, done_spec_version=NULL, done_family=NULL, updated_at=?", target, claim, status, version, tx.At()); err != nil {
 		return "", err

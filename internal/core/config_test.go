@@ -59,7 +59,7 @@ func TestConfigAgentValidation(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"invalid role", `[[agent]]
 name = "worker-1"
-role = "reviewer"
+role = "unknown"
 `, "invalid agent role"},
 		{"missing role", `[[agent]]
 name = "worker-1"

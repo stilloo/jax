@@ -119,6 +119,11 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		fields = "spec_read=?"
 		values = []any{args.Version}
 	}
+	if op == "done" || (t.Status == "done" && (op == "blocked" || op == "needs-user")) {
+		if err := cancelTicketSets(tx, id, "ticket "+op); err != nil {
+			return "", err
+		}
+	}
 	values = append(values, tx.At())
 	return "applied", tx.CAS(id, t.Rev, strings.Join([]string{fields, "updated_at=?"}, ", "), values...)
 }

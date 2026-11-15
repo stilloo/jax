@@ -24,6 +24,24 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 		if actor.Role == "human" {
 			return f.brief(ctx, out)
 		}
+		mode := "subprocess"
+		if f.Config.ResidentReviews() {
+			mode = "resident"
+		}
+		fmt.Fprintln(out, "reviews:", mode)
+		if actor.Role == "reviewer" {
+			var id, subject, head string
+			var claim int
+			err := f.Store.DB.QueryRowContext(ctx, "SELECT r.id,r.review_claim,s.subject,s.head_sha FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.reviewer=? AND r.state='assigned' AND s.state='open' ORDER BY r.rowid LIMIT 1", actor.Name).Scan(&id, &claim, &subject, &head)
+			if errors.Is(err, sql.ErrNoRows) {
+				fmt.Fprintln(out, "assigned: none")
+			} else if err != nil {
+				return err
+			} else {
+				fmt.Fprintf(out, "assigned: %s claim %d %s head %s\n", id, claim, subject, head)
+			}
+			fmt.Fprintln(out, "session idea: none")
+		}
 		mail, err := unreadMessages(f.Store.DB, actor.Name)
 		if err != nil {
 			return err

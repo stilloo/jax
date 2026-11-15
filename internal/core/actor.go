@@ -75,6 +75,7 @@ type permission struct {
 }
 
 var permissions = map[string]permission{
+	"review request": {"human dispatcher architect", true}, "review post": {"reviewer", false}, "review show": {"human dispatcher agent timer pass", false}, "review cancel": {"human architect", false}, "review waive": {"human", false},
 	"taste promote": {"human dispatcher", false}, "taste strike": {"human", false}, "req blocked": {"agent", false},
 	"peek": {"human dispatcher", false}, "send": {"human dispatcher agent", false}, "inbox": {"human dispatcher agent timer pass", false},
 	"up": {"human", true}, "down": {"human", true}, "stop": {"human", true}, "start": {"human", true},
@@ -95,6 +96,10 @@ func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bo
 		return false, false
 	}
 	switch {
+	case command == "review request" && actor.Role != "human":
+		ok = actor.Role == "architect" && args.Source != "" || actor.Role == "dispatcher" && args.Source == ""
+	case command == "review cancel" && actor.Role == "architect":
+		ok = actor.Name == args.Owner && strings.HasPrefix(args.Source, "spec:")
 	case command == "spec accept" && actor.Role == "dispatcher":
 		ok = args.Clarification
 	case command == "assign" && actor.Role == "pass":

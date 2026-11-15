@@ -160,7 +160,15 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			return "", err
 		}
 	}
-	if exists && savedHead == head && savedVersion == version && savedFamilies == stringArray(input.Families) && slices.Equal(saved, input.Finding) {
+	replay := exists && savedHead == head && savedVersion == version && savedFamilies == stringArray(input.Families) && slices.Equal(saved, input.Finding)
+	var setID string
+	if f.Config.ResidentReviews() {
+		setID, err = checkReviewSet(tx, id, claim, round, head, input.Families, replay)
+		if err != nil {
+			return "", err
+		}
+	}
+	if replay {
 		return "no-op", nil
 	}
 	if t.Status != "done" {
@@ -232,7 +240,15 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			return "", err
 		}
 	}
+	if setID != "" {
+		if _, err := tx.Exec("UPDATE review_set SET state='recorded' WHERE id=?", setID); err != nil {
+			return "", err
+		}
+	}
 	if verdict == "stalled" {
+		if err := cancelTicketSets(tx, id, "review stalled"); err != nil {
+			return "", err
+		}
 		if err := tx.CAS(id, t.Rev, "status='blocked', updated_at=?", tx.At()); err != nil {
 			return "", err
 		}

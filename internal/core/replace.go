@@ -66,6 +66,9 @@ func (f Factory) replaceTicket(tx *store.Tx, id string, epoch int, tickets []tic
 	if err != nil {
 		return err
 	}
+	if err := cancelTicketSets(tx, id, "ticket replaced"); err != nil {
+		return err
+	}
 	if err := tx.CAS(id, t.Rev, "status='cancelled',owner=NULL,updated_at=?", tx.At()); err != nil {
 		return err
 	}

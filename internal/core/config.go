@@ -36,6 +36,15 @@ type AgentConfig struct {
 	RoleFile string `toml:"role_file" json:"role_file"`
 }
 
+func (c Config) ResidentReviews() bool {
+	for _, a := range c.Agents {
+		if a.Role == "reviewer" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c Config) Clock() clock.Clock { return clock.Environment{TestClock: c.TestClock} }
 
 func (c Config) Agent(name string) (AgentConfig, bool) {
@@ -73,6 +82,7 @@ func LoadConfig() (Config, error) {
 		return config, err
 	}
 	names := make(map[string]bool)
+	families := make(map[string]bool)
 	for i := range config.Agents {
 		if err := resolveRoleFile(home, &config.Agents[i]); err != nil {
 			return config, err
@@ -82,13 +92,22 @@ func LoadConfig() (Config, error) {
 		if agent.Name == "timer" || agent.Name == "pass" {
 			return config, fmt.Errorf("reserved agent name: %s", agent.Name)
 		}
-		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" {
+		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" && agent.Role != "reviewer" {
 			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
 		}
 		if names[agent.Name] {
 			return config, fmt.Errorf("duplicate agent name: %s", agent.Name)
 		}
 		names[agent.Name] = true
+		if agent.Role == "reviewer" {
+			if strings.TrimSpace(agent.Family) == "" {
+				return config, fmt.Errorf("reviewer %s needs a family", agent.Name)
+			}
+			families[agent.Family] = true
+		}
+	}
+	if config.ResidentReviews() && len(families) < 2 {
+		return config, fmt.Errorf("reviewers must cover at least two families")
 	}
 	return config, nil
 }

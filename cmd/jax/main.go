@@ -46,6 +46,11 @@ var commands = []command{
 	{"pass", "", 0, 0, "", "", "", true},
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source,rule", "", "", true},
+	{"review request", "[<ticket> --head S | --spec path --commit S] --round n [--per-family k] [--lens name]...", 0, 1, "head,spec,commit", "round,per-family", "", true},
+	{"review post", "<RV> --claim n --file path", 1, 1, "file", "claim", "", true},
+	{"review show", "<RS|RV>", 1, 1, "", "", "", false},
+	{"review cancel", "<RS>", 1, 1, "", "", "", true},
+	{"review waive", "<RS> --family f --reason text", 1, 1, "family,reason", "", "", true},
 	{"review", "<ticket> --claim n --spec-version v --head S --round r --file F", 1, 1, "head,file", "claim,spec-version,round", "", true},
 	{"runtime check", "<name>", 1, 1, "", "", "", false},
 	{"forge check", "<git|github> [--repo owner/name]", 1, 1, "repo", "", "", false},
@@ -100,6 +105,22 @@ func run(args []string, out, stderr io.Writer) int {
 			name += " "
 		}
 		name, args = name+args[0], args[1:]
+		if name == "review" {
+			first := 0
+			for first < len(args) {
+				if args[first] == "--rid" && first+1 < len(args) {
+					first += 2
+				} else if strings.HasPrefix(args[first], "--rid=") {
+					first++
+				} else {
+					break
+				}
+			}
+			if first < len(args) && (args[first] == "request" || args[first] == "post" || args[first] == "show" || args[first] == "cancel" || args[first] == "waive") {
+				globals = append(globals, args[:first]...)
+				name, args = name+" "+args[first], args[first+1:]
+			}
+		}
 		if name != "spec" && name != "ticket" && name != "req" && name != "forge" && name != "runtime" && name != "taste" {
 			break
 		}
@@ -136,6 +157,9 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 			if c.name == "peek" && name == "lines" {
 				value = 40
 			}
+			if c.name == "review request" && name == "per-family" {
+				value = 1
+			}
 			fs.Int(name, value, name+" number")
 		}
 	}
@@ -145,6 +169,9 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		}
 	}
 	var options []string
+	if c.name == "review request" {
+		fs.Func("lens", "review lens (repeatable)", func(s string) error { options = append(options, s); return nil })
+	}
 	if c.name == "req needs-user" || c.name == "ask" {
 		fs.Func("option", "suggested answer (repeatable)", func(s string) error { options = append(options, s); return nil })
 	}
@@ -163,7 +190,7 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 		}
 		n := 1
 		name, _, inline := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		if !inline && strings.Contains(","+c.strings+","+c.ints+",rid,option,", ","+name+",") {
+		if !inline && strings.Contains(","+c.strings+","+c.ints+",rid,option,lens,", ","+name+",") {
 			n = min(2, len(args))
 		}
 		if err := fs.Parse(args[:n]); err != nil {
@@ -185,12 +212,15 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
-		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec propose" && name == "reopens") && !seen[name] {
+		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec propose" && name == "reopens") && !(c.name == "review request" && name != "round") && !seen[name] {
 			fmt.Fprintf(stderr, "missing required flag: --%s\n", name)
 			return usageError()
 		}
 	}
 	if fs.NArg() < c.min || fs.NArg() > c.max || c.name == "forge check" && fs.Arg(0) == "git" && seen["repo"] {
+		return usageError()
+	}
+	if c.name == "review request" && (fs.NArg() == 0 && (!seen["spec"] || !seen["commit"] || seen["head"]) || fs.NArg() == 1 && (!seen["head"] || seen["spec"] || seen["commit"])) {
 		return usageError()
 	}
 	if c.name == "ready" && !core.ValidTicketID(fs.Arg(0)) {
