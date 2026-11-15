@@ -33,7 +33,8 @@ func WriteHookConfigs(key, agent string) error {
 		}
 		hooks[event] = []any{group}
 	}
-	claude, err := json.MarshalIndent(map[string]any{"hooks": hooks, "skipDangerousModePermissionPrompt": true}, "", "  ")
+	// Predicted prompts look like typed text to the doorbell's screen check.
+	claude, err := json.MarshalIndent(map[string]any{"hooks": hooks, "skipDangerousModePermissionPrompt": true, "promptSuggestionEnabled": false}, "", "  ")
 	if err != nil {
 		return err
 	}

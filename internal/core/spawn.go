@@ -36,6 +36,8 @@ func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.Spa
 	worktrees := filepath.Join(f.Store.Home, "worktrees", f.Store.Key)
 	switch cli {
 	case "claude":
+		// Keep predicted prompts off even when another settings layer enables them.
+		env["CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"] = "false"
 		if a.Model != "" {
 			argv = append(argv, "--model", a.Model)
 		}

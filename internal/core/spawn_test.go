@@ -72,6 +72,39 @@ func TestSpawnRequestArgvEnvAndTrust(t *testing.T) {
 		}
 	}
 }
+func TestSpawnRequestPromptSuggestions(t *testing.T) {
+	const key = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
+	for _, cli := range []string{"claude", "codex", "echo"} {
+		for _, configured := range []bool{false, true} {
+			name := "unset"
+			if configured {
+				name = "enabled"
+			}
+			t.Run(cli+"/"+name, func(t *testing.T) {
+				env := isolatedCLIConfig(t)
+				if configured {
+					env[key] = "true"
+				}
+				f := assignedFixture(t)
+				req, err := f.spawnRequest(AgentConfig{Name: "worker-1", CLI: []string{"/bin/" + cli}, Env: env}, 0, t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, present := env[key]
+				if cli == "claude" {
+					want, present = "false", true
+				}
+				if got, ok := req.Env[key]; got != want || ok != present {
+					t.Fatalf("%s=%q (present=%t), want %q (present=%t)", key, got, ok, want, present)
+				}
+				if got, ok := env[key]; ok != configured || (configured && got != "true") {
+					t.Fatalf("agent env mutated: %v", env)
+				}
+			})
+		}
+	}
+}
+
 func TestPassTrustBeforeSpawnAndFailureLog(t *testing.T) {
 	for _, broken := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "parse failure"}[broken], func(t *testing.T) {
