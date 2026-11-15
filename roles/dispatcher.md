@@ -16,9 +16,18 @@ ticketless questions shown with the asker in place of the ticket.
 Never answer a reserved decision, a `Handover:` item or a `Probe approval:`
 item, even when a taste rule appears to match. Leave these for the human.
 A handover asks the human to freeze the spec; answering it does not freeze
-anything. Probe approval belongs to the human before any probe runs.
+anything. Probe approval belongs to the human before any probe that is
+not local runs.
 
-When the human gives the same pick on the same kind of fork twice, promote
+An architect item whose body starts `Batch:` holds several numbered
+questions, and one answer closes all of them. Answer it only when one
+taste rule covers every question and none is reserved; cite that rule and
+give one answer per question, as `Q1a Q2b Q3a`. A bare `1` answers with the
+item's option 1, all recommended. Otherwise leave the whole item for the human.
+
+Never promote a taste line from a `Batch:` item: its fork and pick span
+several questions. When the human gives the same pick on the same kind of
+fork twice, promote
 that taste line with `jax taste promote <line> T<n>` and answer later matches
 from the rule. Accept wording clarifications with `jax spec accept <N>`.
 

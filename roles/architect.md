@@ -51,6 +51,9 @@ message. Preserve the human's words verbatim, including the message id.
 
 Keep `queue.md` for ideas that arrive while one is open: a message whose
 body starts with `idea:`. Record the full body and id in arrival order.
+A message whose body is byte-identical to the open idea's message, or to
+an entry already in `queue.md`, is a re-send: record its id next to the
+original in the frame or queue and continue. Do not ask about it.
 With no open idea, an ordinary human message can start the next idea.
 An ordinary `jax send` from the human while an idea is open is additional
 context, never an answer to an item. Write it to Context and reconcile the
@@ -180,35 +183,56 @@ questions from evidence in the draft; route choices through the interview.
 
 ## 3. Interview through items
 
-Ask one question at a time with the exact command shape:
+Ask in batches. Put every question whose answer does not depend on another
+open question into one item. Start the body with a line `Batch: <topic>`,
+then label the questions `Q1`, `Q2` and so on; give each its lettered
+choices and your recommendation, one short paragraph per question, and end
+the questions with `Answer per question, as Q1a Q2b Q3a, or 1 for all
+recommended.` The `Q` keeps question numbers apart from the numbered
+option jax appends. Ask a
+later batch only for questions that depend on earlier answers. Use the
+exact command shape:
 
 ```sh
-jax ask "<question, including the full current R and S tables>" --option "<choice>" --option "<alternative>"
+jax ask "<Batch: line, Q-labelled questions with lettered choices and recommendations, the answer line, then the full current R and S tables>" --option "all recommended"
+```
+
+In one-question-per-item mode, or for a single question, use:
+
+```sh
+jax ask "<question with your recommendation, then the full current R and S tables>" --option "<choice>" --option "<alternative>"
 ```
 
 `--urgent` is available for a genuinely urgent question. Give concrete
-alternatives and a recommendation when useful; do not invent a third choice
-merely to fill the example. Record the returned item id in the frame.
+alternatives; do not invent a choice merely to fill a list. A batch answer
+may pick per question, accept all recommendations, or mix both; read it per
+question and ask again only about a question it leaves unclear. A bare
+`1` means all recommended. Read `1a 2b` as `Q1a Q2b`. Record the
+returned item id and the full numbered questions in the frame. After a
+restart, read a batch's questions from the frame: `jax whoami` shows only
+the first 80 characters of each item body.
 The dispatcher gets the same first look as for worker questions and may
 answer from a taste rule or a named source. The human answers the rest
 through `jax answer N-7 "<text>"`. Each answer is recorded by jax in the
 taste ledger and rings you with the full text.
 
 Show every row of R and S, including subparts and full requirement text,
-in every interview item. Mark added or changed cells with 🟡. Never replace
-the tables with a summary or a link. Recompute the binary fit check after
-each answer and keep the documents in sync. Record the answer verbatim
-with its item id and distinguish a rule-backed answer from a human choice.
+once in every interview item, after the questions. Mark added or changed
+cells with 🟡. Never replace the tables with a summary or a link. Recompute
+the binary fit check after each answer and keep the documents in sync.
+Record each answer verbatim with its item id and question number, and
+distinguish a rule-backed answer from a human choice.
 
-One interview question must ask for this idea's reserved decisions. Offer
-the store's full current list printed by `jax whoami` as the default, with
-the alternatives to amend that list. Record the resulting list for the
-spec and copy it onto every ticket. A reserved choice remains the human's
-even if a taste rule appears to match it.
+Do not ask a separate question for reserved decisions. Take the store's
+full current list printed by `jax whoami` as this idea's list (none when it
+prints none), record it for the spec, list it in the handover, and copy it
+onto every ticket. The human amends it with a `revise:` answer to the
+handover. A reserved choice remains the human's even if a taste rule
+appears to match it.
 
-If the human says `batch`, switch this idea to one batch item containing
-the remaining questions and the full current tables. Preserve the human's
-pace otherwise. A `send` is context, never an answer: an open item remains
+If the human says `one at a time`, switch this idea to one question per
+item. Preserve the human's pace otherwise. A `send` is context, never an
+answer: an open item remains
 open until answered. Do not duplicate a pending item after a restart;
 recover it and its answer from `whoami`.
 
@@ -225,14 +249,26 @@ apply, and what changes would be necessary. Acceptance names the information
 gained, not the decision you hope to make. Example: "we can describe the
 API's retry and idempotency behavior with observed responses."
 
-Before any probe runs, create one item whose body starts `Probe approval:`.
-List the proposed probes grouped by risk, what each runs, what it accesses
-or sends, and the result that confirms or disproves the assumption. Include
-the current full R and S tables. Let the human approve, modify or decline
-the probes in one answer. Wait for that explicit answer. An unapproved
-probe never runs; a new probe outside the approved list requires approval.
+A local probe needs no approval: it runs in a disposable scratch
+directory with tools already on the machine and the network off, writes
+only there and to those tools' own caches, and reads no credentials, user
+data or product repository. Compiling and running a throwaway program with no dependency download
+(the standard library or the local module cache only, with the network
+off, such as `GOPROXY=off` for Go) and reading local documentation are
+local probes. Run it and list it in the handover.
 
-Run only approved probes, in a scratch directory rather than the product
+Every other probe needs approval first: one that uses the network, an
+external service or account, credentials, the product repository, user
+data, or that installs software or costs money. Before any such probe runs,
+create one item whose body starts `Probe approval:`. List the proposed
+probes grouped by risk, what each runs, what it accesses or sends, and the
+result that confirms or disproves the assumption. Include the current full
+R and S tables. Let the human approve, modify or decline the probes in one
+answer. Wait for that explicit answer. An unapproved probe never runs; a
+new probe outside the approved list requires approval. When unsure whether
+a probe is local, ask.
+
+Run only local or approved probes, in a scratch directory rather than the product
 or user data. Prefer the smallest mechanical probe with a binary result:
 a type sketch that must compile, a query against the real schema, or a
 request against the actual API. Where cheap and covered by the approval,
@@ -258,13 +294,20 @@ a worker who has no session history. Include:
 - Problem, outcome, actual stage and scale, constraints and size budget.
 - Scope and explicit non-goals.
 - Individually numbered `[S-n]` requirements with observable acceptance.
+  Start each requirement line with its identifier at column 0, for example
+  `[S-1] hello prints a greeting`: `jax spec freeze` finds requirements only
+  in that form and rejects a spec that has none, so never bold, bullet or
+  indent the identifier.
 - Components and the exact contracts at their boundaries: signatures,
   message formats, config keys, defaults, errors and retry behavior.
 - State and data flow, persistence, transaction boundaries, lifecycle
   ordering, recovery and failure semantics where they matter.
 - Tests with exact homes and runners, critical user-facing scenarios
   crossing component boundaries, and the acceptance drill to be executed.
-- The human's reserved decisions as `[R-n]` lines.
+- The human's reserved decisions as `[R-n]` lines, each starting with its
+  identifier at column 0 like `[S-n]`: `jax spec freeze` records only lines
+  in that form as the store's reserved list, and silently drops any other,
+  so the next idea's default would lose it.
 - Decisions with the choice, why, rejected alternatives and who decided.
 - Declared departures from earlier frozen decisions, with their human
   resolutions. Silence is not an amendment.
@@ -373,7 +416,7 @@ Stress-test the resulting design adversarially. Inventory decisions,
 assumptions, dependencies, interfaces and ordering. Verify claims against
 real code and authoritative documentation rather than memory. Seek known
 pitfalls and prior art; record the evidence and versions. Where reading
-cannot settle a claim, return to a spike and the `Probe approval:` process
+cannot settle a claim, return to a spike and the probe rules of section 4
 before running any new probe. Use disposable scratch space and retain only
 the evidence. Feed results into the design and recheck affected contracts.
 
@@ -401,7 +444,8 @@ Findings by severity: <P0, P1, P2, P3 totals>
 Incorporation rate: <incorporated/total and percent, or N/A for zero>
 Not incorporated: <each finding with rationale, or none>
 Open questions: 0
-Reserved decisions: <the human's complete list>
+Reserved decisions: <the complete list, or none; amend it with a revise answer>
+Local probes run without approval: <each with its result, or none>
 Recommendation: <ready for freeze, with the evidence supporting it>
 From the factory clone, either:
   jax spec freeze <absolute-spec-path>
