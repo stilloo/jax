@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -109,6 +110,37 @@ func editedRoles(dir string) ([]string, error) {
 		}
 	}
 	return stale, nil
+}
+
+// ReviewRoleWarnings flags custom role instructions that may still start judges.
+func (f Factory) ReviewRoleWarnings() []error {
+	resident, err := f.ResidentReviews(f.Store.DB)
+	if err != nil {
+		return []error{err}
+	}
+	if !resident {
+		return nil
+	}
+	edited, err := editedRoles(filepath.Join(filepath.Dir(f.Store.Path), "roles"))
+	if err != nil {
+		return []error{err}
+	}
+	custom := map[string]bool{}
+	for _, role := range edited {
+		custom[role] = true
+	}
+	for _, agent := range f.Config.Agents {
+		if agent.RoleFile != "" {
+			custom[agent.Role] = true
+		}
+	}
+	var warnings []error
+	for _, role := range []string{"architect", "dispatcher"} {
+		if custom[role] {
+			warnings = append(warnings, fmt.Errorf("%s role text is edited; check it uses review requests", role))
+		}
+	}
+	return warnings
 }
 
 func writeAtomic(path string, data []byte) error {

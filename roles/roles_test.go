@@ -3,6 +3,7 @@ package roles
 import (
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -72,4 +73,117 @@ func TestReviewerInstructions(t *testing.T) {
 			t.Errorf("reviewer role missing %q", rule)
 		}
 	}
+}
+
+// modeBranches retains the original subprocess text between explicit mode markers.
+var modeBranches = regexp.MustCompile(`(?s)\*\*reviews: subprocess\*\*\n\n(.*?)\n\*\*reviews: resident\*\*\n\n(.*?)\n\*\*Both modes\*\*\n`)
+
+func residentSections(t *testing.T, path string, count int) []string {
+	t.Helper()
+	data, err := Files.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := modeBranches.FindAllStringSubmatch(string(data), -1)
+	if len(matches) != count {
+		t.Fatalf("%s has %d mode branches, want %d", path, len(matches), count)
+	}
+	var sections []string
+	for _, match := range matches {
+		sections = append(sections, match[2])
+	}
+	return sections
+}
+
+func requireInstructions(t *testing.T, text string, rules ...string) {
+	t.Helper()
+	for _, rule := range rules {
+		if !strings.Contains(text, rule) {
+			t.Errorf("resident instructions missing %q", rule)
+		}
+	}
+}
+
+func TestSubprocessInstructionsUnchanged(t *testing.T) {
+	for path, want := range map[string]string{
+		"architect.md":  "c6f3a9f16f485897ee5dd345ffbfe86597e2abeaa44deda7d184e47b70f7855f",
+		"dispatcher.md": "422fa77afe7d513ccba54d75482459fb0f6e3334655e5bf12e84cad4e2e96a81",
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := modeBranches.ReplaceAll(data, []byte("${1}"))
+			if got := fmt.Sprintf("%x", sha256.Sum256(original)); got != want {
+				t.Fatalf("subprocess instructions digest=%s want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestArchitectResidentQuestionPanel(t *testing.T) {
+	panel := residentSections(t, "architect.md", 3)[0]
+	requireInstructions(t, panel,
+		"Read `reviews: resident` from `jax whoami`", "Never start judge subprocesses\nor subagents",
+		"Save the draft at\n`docs/design/<slug>/spec.md`", "push\n`jax/idea-<slug>` before requesting",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens questions",
+		"all seven challenges", "questions with\nevidence and architectural consequences",
+		"Requirements", "Gaps", "Ambiguity", "Feasibility", "Scope", "Stakeholders", "Collides-with-decisions",
+		"review round <n> of spec:<slug> complete: RS-m", "jax review show RS-m", "archive each posted verdict",
+	)
+}
+
+func TestArchitectResidentDesignReview(t *testing.T) {
+	design := residentSections(t, "architect.md", 3)[1]
+	requireInstructions(t, design,
+		"Read `reviews: resident` from `jax whoami`", "never start judge subprocesses or subagents",
+		"Before each request,\ncommit the spec", "run `jax whoami`, and push the idea\nbranch `jax/idea-<slug>`",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1\n",
+		"one increasing round sequence", "next unused round number", "Design rounds use no lens",
+		"review round <n> of spec:<slug> complete: RS-m", "jax review show RS-m",
+		"subject, round and reviewed commit", "reviews/round-<n>-<reviewer>.md",
+		"reviewer, family and\nreviewed commit alongside the raw verdict", "full earlier\nfinding list and dispositions",
+		"cancelled set supplies no usable verdicts", "Never count an unposted or waived request as a clean verdict",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens recheck",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens seam",
+		"Wait for that round's complete doorbell, show and archive", "Wait for its complete doorbell, show and archive every posted verdict",
+		"union and dedupe", "verify every\nclaim directly", "Never decide by vote", "escalate an unresolved decision to the human with `jax ask`",
+		"| P0 |", "| P1 |", "| P2 |", "| P3 |", "disposition table in the spec for each round",
+		"Every non-incorporated finding needs a reason", "incorporation rate and the round-to-round trajectory",
+		"Continue if P0 findings remain or the finding count increases", "at most three findings and no P0/P1 for two consecutive rounds",
+		"zero findings for one round after at least three total rounds", "On the light path, run one round with one judge from each family",
+		"a P0 finding needs one more round after\nits fix", "A P0/P1 mismatch returns the affected sections to focused review",
+	)
+}
+
+func TestArchitectResidentSimplificationAndStress(t *testing.T) {
+	full := residentSections(t, "architect.md", 3)[2]
+	requireInstructions(t, full,
+		"On the light path, skip the simplification, tightening and stress-test", "Read `reviews: resident` from `jax whoami`",
+		"§6 push, request,\ncomplete-doorbell, show and archive flow", "never start judge subprocesses or\nsubagents",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens simplify",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens stress",
+		"pushing the draft", "after pushing the resulting draft", "Wait for the round's complete doorbell, show and archive each posted\nverdict as in §6",
+		"D0: strong delete", "D1: likely delete", "D2: defensible keep", "Apply justified D0/D1 cuts", "Document D2 keeps",
+		"Then tighten writing", "Do not change scope during a prose\npass", "probe rules of section 4", "recheck affected contracts",
+		"Before handover, rerun the fit check", "no unresolved flags, open questions",
+	)
+}
+
+func TestDispatcherResidentReviews(t *testing.T) {
+	reviews := residentSections(t, "dispatcher.md", 1)[0]
+	requireInstructions(t, reviews,
+		"Read `reviews: resident` from `jax whoami`", "Never start\njudge subprocesses or subagents",
+		"jax review request <T> --head <sha> --round <n> --per-family 1",
+		"Start with round 1 for the current claim", "review round <n> of <T> complete: RS-m", "jax review show RS-m",
+		"ticket, claim, head and spec version", "review round <n> of <T> cancelled: RS-m", "discard that set's\nverdicts",
+		"Only an unrecorded round gets this doorbell", "next\nround `jax review` accepts for the ticket's current claim, at its current\nhead",
+		"the same round after a resubmit, and round 1 after a reassignment", "If the ticket is not yet `done`, wait for its new completion",
+		"recording a `continue` round n, request round n+1 once the worker resubmits",
+		"A merge-main resubmit after an accepted round needs no new round",
+		"Union the posted findings, verify each against the diff", "never\nmajority-vote", "P0 and P1 to `high`, P2 to `medium`, and P3 to `low`",
+		"exactly the families of the set's posted requests", "never list a\nwaived family as posted", "Waivers do not bypass `jax ready`'s cross-family\ncheck",
+		"jax review <T> --claim n --spec-version v --head S --round r --file F",
+	)
 }

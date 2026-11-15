@@ -44,6 +44,8 @@ A resubmitted head whose diff against the previously accepted head is only
 a merge of `main` needs no new judge round: rely on decision 16, which keeps
 the accepted review at the earlier head valid.
 
+**reviews: subprocess**
+
 The `<T> done at <sha> (<ref>); review it` doorbell starts a review.
 Run judges yourself as short-lived subprocesses. Write `prompt.md` in the
 current directory with the diff path, the spec path, the review lenses, and
@@ -61,6 +63,41 @@ verify each against the diff, and never majority-vote. Record the families
 actually used in the review file's `families` array, alongside its
 `[[finding]]` entries. Submit it with
 `jax review <T> --claim n --spec-version v --head S --round r --file F`.
+
+**reviews: resident**
+
+Read `reviews: resident` from `jax whoami`. The
+`<T> done at <sha> (<ref>); review it` doorbell starts a review. Never start
+judge subprocesses or subagents. Request the current completion head:
+
+```sh
+jax review request <T> --head <sha> --round <n> --per-family 1
+```
+
+Start with round 1 for the current claim. Wait for
+`review round <n> of <T> complete: RS-m`, then run `jax review show RS-m`.
+Check its ticket, claim, head and spec version against the current
+completion before using its posted verdicts.
+
+After `review round <n> of <T> cancelled: RS-m`, discard that set's
+verdicts. Only an unrecorded round gets this doorbell. Request the next
+round `jax review` accepts for the ticket's current claim, at its current
+head: the same round after a resubmit, and round 1 after a reassignment.
+If the ticket is not yet `done`, wait for its new completion. After
+recording a `continue` round n, request round n+1 once the worker resubmits.
+A merge-main resubmit after an accepted round needs no new round
+(decision 16).
+
+Union the posted findings, verify each against the diff, and never
+majority-vote. Map P0 and P1 to `high`, P2 to `medium`, and P3 to `low`.
+Record exactly the families of the set's posted requests in the review
+file's `families` array, alongside its `[[finding]]` entries. A human
+waiver can complete a set without that family's verdict; never list a
+waived family as posted. Waivers do not bypass `jax ready`'s cross-family
+check. Submit the combined file with
+`jax review <T> --claim n --spec-version v --head S --round r --file F`.
+
+**Both modes**
 Use this review file schema; a clean round contains `families` alone, with
 no `[[finding]]` entries:
 

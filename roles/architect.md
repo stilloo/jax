@@ -153,6 +153,8 @@ only its new, unresolved questions as a later batch; the process answer
 is the earlier answer they depend on. For a full idea, run
 the panel before the interview.
 
+**reviews: subprocess**
+
 The panel runs one-off judges as subprocesses across at least
 two model families. Use `codex exec` and `claude -p`; do not spawn resident
 agents or change the configured workforce. Give judges absolute artifact
@@ -184,6 +186,38 @@ Each output names the lens, actual model family, artifact revision,
 question, evidence and architectural consequence. Do not count a failed
 subprocess as a clean review. Retain completed outputs under `reviews/`.
 Do not change approval settings or credentials to make a judge work.
+
+**reviews: resident**
+
+Read `reviews: resident` from `jax whoami`. Never start judge subprocesses
+or subagents in this mode. Use the resident request flow in §6 for every
+judge, including this question panel. Save the draft at
+`docs/design/<slug>/spec.md`, with the frame, shaping and prior decision
+references the panel needs. Commit it, run `jax whoami`, and push
+`jax/idea-<slug>` before requesting:
+
+```sh
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens questions
+```
+
+The seven lenses produce questions, not an implementation:
+
+| Lens | What to challenge |
+| --- | --- |
+| Requirements | Missing outcomes, constraints and observable success criteria |
+| Gaps | Missing components, failure paths and ownership |
+| Ambiguity | Terms or choices with multiple materially different interpretations |
+| Feasibility | Unverified mechanisms, interfaces and scale claims |
+| Scope | Hypothetical consumers, excess machinery and non-goals |
+| Stakeholders | Users and operators whose needs or costs were missed |
+| Collides-with-decisions | Conflicts with existing subsystem decisions and reserved calls |
+
+The `questions` lens covers all seven challenges. Ask for questions with
+evidence and architectural consequences in the verdict findings. Wait for
+`review round <n> of spec:<slug> complete: RS-m`, read `jax review show RS-m`,
+and archive each posted verdict as §6 describes before combining it.
+
+**Both modes**
 
 Union the questions, dedupe the same issue, and verify them against the
 draft and source. Never majority-vote. Keep one list ranked by whether the
@@ -349,6 +383,8 @@ home for shared definitions instead of creating drifting copies.
 
 ## 6. Review, incorporate and converge
 
+**reviews: subprocess**
+
 Run independent design judges across at least two model families as
 subprocesses using the invocation templates above. Supply the spec,
 shaping, relevant spikes and repository constraints as absolute paths.
@@ -417,7 +453,118 @@ across their producers and consumers. Archive the seam review under
 `reviews/`. A P0/P1 mismatch returns the affected sections to focused review
 and incorporation, followed by a recheck of that boundary.
 
+**reviews: resident**
+
+Read `reviews: resident` from `jax whoami`. Every judge uses review
+requests; never start judge subprocesses or subagents. Before each request,
+commit the spec and supporting frame, shaping, spikes, review prompts and
+prior findings needed to judge it, run `jax whoami`, and push the idea
+branch `jax/idea-<slug>`. Use its exact pushed commit and the
+repository-relative spec path. Reviewers must read all relevant sides of
+a boundary themselves, without other current-round reviews or your defense
+of the draft:
+
+```sh
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1
+```
+
+Use one increasing round sequence for this spec across the question panel,
+design rounds, focused rechecks, seam review, simplification and stress
+passes. Give each new request the next unused round number; a replay of
+the same request keeps its number. Design rounds use no lens.
+
+Wait for `review round <n> of spec:<slug> complete: RS-m`, then run
+`jax review show RS-m`. Verify its subject, round and reviewed commit match
+the request. Write each posted verdict to
+`reviews/round-<n>-<reviewer>.md`, including the reviewer, family and
+reviewed commit alongside the raw verdict. Preserve the full earlier
+finding list and dispositions in the pushed artifacts so later rounds
+can re-judge the whole draft. A cancelled set supplies no usable verdicts;
+inspect the current draft and re-request that uncompleted round after
+pushing it. Never count an unposted or waived request as a clean verdict.
+Use this push, request, complete-doorbell, show and archive flow for every
+resident judge in §§2, 6 and 7, including requests with a named lens.
+
+Review correctness, completeness, compatibility, testability, performance,
+security and scope. Check error and rollback paths, crash recovery,
+registration and runtime reachability, and whether the tests actually prove
+the user-facing acceptance. Also challenge excess scope, overly broad
+interfaces, design complexity, duplication and verbosity. A simpler design
+that loses no required behavior is a concrete finding.
+
+Each archived verdict retains findings, severity, specific evidence and
+required fix. Use:
+
+| Severity | Meaning |
+| --- | --- |
+| P0 | Blocking correctness or safety defect, or a missing critical mechanism |
+| P1 | Significant gap or contract mismatch likely to break implementation |
+| P2 | Concrete functional or maintainability improvement |
+| P3 | Minor issue that could confuse implementation |
+
+Wait for all reviews, union and dedupe the findings, then verify every
+claim directly. Never decide by vote. Respect settled dispositions unless
+new evidence shows a material error. For a disputed P0/P1, obtain a focused
+judge recheck through the same pushed-spec request flow:
+
+```sh
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens recheck
+```
+
+Wait for that round's complete doorbell, show and archive its verdicts;
+escalate an unresolved decision to the human with `jax ask`.
+Do not silently waive a reserved call or rewrite a frozen constraint.
+
+Integrate valid fixes into their proper sections, not a patchwork appendix.
+Update affected tests and contracts in the same operation. Append a
+disposition table in the spec for each round:
+
+| Finding | Judge/family | Severity | Summary | Disposition | Evidence or rationale |
+| --- | --- | --- | --- | --- | --- |
+| F1 | actual judge and family | P1 | Concrete issue | Incorporated | Section changed and verification |
+| F2 | actual judge and family | P2 | Concrete suggestion | Not Incorporated | Why it does not apply |
+
+Every non-incorporated finding needs a reason. A zero-finding round gets
+`No new findings`, not placeholder rows. Keep the raw review files archived
+under `reviews/`; never delete them after incorporation. Prior disposition
+tables remain the audit record and must not be rewritten to hide findings.
+
+Track per-round findings by severity and incorporation counts from the
+disposition tables, across the spec and any companion design material.
+Record totals, incorporation rate and the round-to-round trajectory. Count
+a deduped finding once, while preserving its source judges. Summarize
+themes and non-incorporation reasons; do not infer convergence from memory.
+
+Continue if P0 findings remain or the finding count increases. The stopping
+rules are at most three findings and no P0/P1 for two consecutive rounds,
+or zero findings for one round after at least three total rounds. A round
+count alone never resolves a blocking finding. Tighten later-round review
+to real correctness, safety, contract and functional gaps; do not churn on
+editorial preferences or reopen settled choices without evidence.
+
+On the light path, run one round with one judge from each family and
+incorporate the findings. The stopping rules above and the seam review
+below do not apply, except that a P0 finding needs one more round after
+its fix.
+
+After individual review converges, check seams across the full design.
+Follow the most important user workflows end to end and shared contracts
+across their producers and consumers. Push the draft and request the seam
+review through the same flow:
+
+```sh
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens seam
+```
+
+Wait for its complete doorbell, show and archive every posted verdict under
+`reviews/`. A P0/P1 mismatch returns the affected sections to focused review
+and incorporation, followed by a `recheck` request of that boundary.
+
+**Both modes**
+
 ## 7. Simplify, tighten and stress-test
+
+**reviews: subprocess**
 
 On the light path, skip the simplification, tightening and stress-test
 passes below; the final pre-handover check at the end of this section
@@ -456,6 +603,64 @@ Before handover, rerun the fit check and trace each acceptance scenario
 through concrete mechanisms. Confirm no unresolved flags, open questions
 or blocking review issues remain. Make sure all retained concepts have
 consumers and that simplification did not remove required behavior.
+
+**reviews: resident**
+
+On the light path, skip the simplification, tightening and stress-test
+passes below; the final pre-handover check at the end of this section
+still applies.
+
+Read `reviews: resident` from `jax whoami`. Use the §6 push, request,
+complete-doorbell, show and archive flow; never start judge subprocesses or
+subagents. Run a simplification pass after convergence, pushing the draft
+and requesting the next round:
+
+```sh
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens simplify
+```
+
+The reviewers should audit every named concept for actual current consumers,
+scope added to address hypotheticals, unused interface members, duplicated mechanisms
+and unnecessary coordination or compatibility ceremony. Archive its report
+under `reviews/` with each proposed deletion graded:
+
+- D0: strong delete; no consumer or pinned requirement forces it to stay.
+- D1: likely delete; the consumer is speculative and removal simplifies.
+- D2: defensible keep; a real current use justifies it.
+
+Apply justified D0/D1 cuts without removing acceptance criteria or reserved
+constraints. Document D2 keeps. Recheck affected sections and their seams
+for consistency; do not restart an additive review cycle just for deletions.
+
+Then tighten writing: cut repeated rationale, duplicated tables, review
+residue in normative prose, obvious illustrative code and overlapping
+sections. Preserve signatures, wire formats, field semantics, decisions,
+non-obvious ordering, acceptance, test commitments and all dispositions.
+If already tight, record that result. Do not change scope during a prose
+pass. Keep each pass as a reviewable commit and archive its evidence.
+
+Stress-test the resulting design adversarially through the same flow,
+after pushing the resulting draft:
+
+```sh
+jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens stress
+```
+
+Wait for the round's complete doorbell, show and archive each posted
+verdict as in §6. Inventory decisions,
+assumptions, dependencies, interfaces and ordering. Verify claims against
+real code and authoritative documentation rather than memory. Seek known
+pitfalls and prior art; record the evidence and versions. Where reading
+cannot settle a claim, return to a spike and the probe rules of section 4
+before running any new probe. Use disposable scratch space and retain only
+the evidence. Feed results into the design and recheck affected contracts.
+
+Before handover, rerun the fit check and trace each acceptance scenario
+through concrete mechanisms. Confirm no unresolved flags, open questions
+or blocking review issues remain. Make sure all retained concepts have
+consumers and that simplification did not remove required behavior.
+
+**Both modes**
 
 ## 8. Handover for the human's freeze
 

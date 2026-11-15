@@ -273,7 +273,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	if result.Code == 0 && !result.Replayed {
 		factory.KickPass()
 	}
-	for _, warning := range factory.AfterCommit(ctx, request, result.Effects) {
+	warnings := factory.AfterCommit(ctx, request, result.Effects)
+	if name == "up" && result.Code == 0 {
+		warnings = append(warnings, factory.ReviewRoleWarnings()...)
+	}
+	for _, warning := range warnings {
 		fmt.Fprintln(stderr, "warning:", strings.Join(strings.Fields(warning.Error()), " "))
 	}
 	return result.Code
