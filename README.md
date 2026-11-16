@@ -1,3 +1,321 @@
 # jax
 
-jax is a CLI and SQLite store for the rules of a small agent factory: ticket ownership and claim numbers, spec versions, questions for the human, review progress, and PR merge readiness. Agents run in a terminal runtime; jax records their requests, checks the rules, and rings doorbells.
+jax is a CLI and SQLite store for the rules of a small agent factory: ticket
+ownership and claim numbers, spec versions, questions for the human, review
+progress, and PR merge readiness. Agents run in a terminal runtime; jax
+records their requests, checks the rules, and rings doorbells.
+
+You give jax an idea. An architect agent shapes it into a spec with you,
+you freeze the spec, the architect cuts tickets, workers build them, a
+dispatcher reviews them, and you merge what passes the gate.
+
+## Requirements
+
+- macOS with the Rex terminal app running. Rex is the
+  runtime: every agent runs in its own Rex tab. The `rex` CLI must be on
+  `PATH`, or jax finds the copy inside the Rex app bundle.
+- Go 1.26 or newer, to build jax.
+- `git`.
+- The agent CLIs you configure, installed and logged in:
+  - [Claude Code](https://claude.com/claude-code) (`claude`)
+  - [Codex](https://github.com/openai/codex) (`codex`)
+- For a GitHub repository: the [GitHub CLI](https://cli.github.com) (`gh`)
+  and a GitHub account for jax to act as (see [GitHub setup](#4-github-setup)).
+
+## 1. Build and install
+
+```sh
+git clone <jax repository URL> jax
+cd jax
+make build
+mkdir -p ~/.jax/bin
+cp bin/jax bin/jax-runtime-rex bin/jax-forge-git bin/jax-forge-github ~/.jax/bin/
+```
+
+Put `~/.jax/bin` on your `PATH` (for example in `~/.zshrc`):
+
+```sh
+export PATH="$HOME/.jax/bin:$PATH"
+```
+
+jax keeps everything under `$JAX_HOME`, which defaults to `~/.jax`. Set
+`JAX_HOME` to run a second, separate factory with its own config.
+
+To upgrade later: `git pull && make build`, run `jax down` in each repo
+that is running, copy the binaries again, then `jax up`.
+
+## 2. Configure the factory
+
+Create `~/.jax/config.toml`. This one runs an architect, a dispatcher, two
+workers from two model families, and one resident reviewer per family:
+
+```toml
+runtime = "rex"
+forge = "github"            # "github" for a GitHub repo, "git" for any other git remote
+pass_every = "2m"           # how often the background pass runs
+
+[forge_env]
+GH_CONFIG_DIR = "~/.jax/gh" # jax's own GitHub login (github forge only)
+
+[[agent]]
+name = "architect"
+role = "architect"
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-fable-5-1"
+
+[[agent]]
+name = "dispatcher"
+role = "dispatcher"
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-fable-5-1"
+
+[[agent]]
+name = "worker-1"
+role = "worker"
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-opus-5-5"
+
+[[agent]]
+name = "worker-2"
+role = "worker"
+cli = ["codex", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_reasoning_effort=high"]
+family = "openai"
+
+[[agent]]
+name = "reviewer-claude"
+role = "reviewer"
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-opus-5-5"
+
+[[agent]]
+name = "reviewer-codex"
+role = "reviewer"
+cli = ["codex", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_reasoning_effort=high"]
+family = "openai"
+```
+
+### Config keys
+
+| Key | Meaning |
+|---|---|
+| `runtime` | Terminal runtime. `rex`. |
+| `forge` | Where code lands: `github` (PRs on GitHub) or `git` (branches merged into `main` on any git remote). Default `git`. |
+| `[forge_env]` | Environment passed to every forge call. |
+| `pass_every` | Interval of the background pass. Default `2m`. |
+| `reviews` | `resident` or `subprocess`. Optional; see [Review modes](#review-modes). |
+| `export_remote` | Optional git remote that receives the store's markdown export. |
+
+Each `[[agent]]` has:
+
+| Key | Meaning |
+|---|---|
+| `name` | Unique name. `timer` and `pass` are reserved. |
+| `role` | `architect`, `dispatcher`, `worker` or `reviewer`. |
+| `cli` | The command that starts the agent. |
+| `family` | Model family, such as `claude` or `openai`. Reviews draw judges from at least two families. |
+| `model` | Optional model id passed to the CLI. |
+| `env` | Optional extra environment for this agent. |
+| `role_file` | Optional path to a role text that replaces the built-in one. |
+
+Agents run with permission prompts off, because an agent waiting on a
+prompt looks hung and nobody is at the keyboard to answer it. The safety
+comes from the rules jax enforces on every request.
+
+The agent `PATH` is `~/.jax/bin` followed by the `PATH` of the shell that
+ran `jax up`, so run `jax up` from a shell where `claude`, `codex` and
+`rex` all resolve.
+
+Config changes take effect at each agent's next spawn; `jax list` shows
+changes that are still pending.
+
+### Review modes
+
+- **resident**: reviewers are long-running agents (`role = "reviewer"`).
+  The architect and dispatcher send review requests with `jax review
+  request` and the pass hands each one to an idle reviewer. This is the
+  default when the config has reviewers, which must cover at least two
+  families.
+- **subprocess**: no reviewer agents; the architect and dispatcher run
+  one-shot judge processes themselves. This is the default without
+  reviewers.
+
+Set `reviews = "subprocess"` to switch back while keeping the reviewer
+blocks. The mode is applied at `jax up`; `up` refuses to switch to
+`subprocess` while review rounds are still open.
+
+## 3. Prepare the repository
+
+jax works on a clone of the repository you want built:
+
+```sh
+git clone <your repository URL> myapp
+cd myapp
+```
+
+- The clone's `origin` must be a remote that agents can push branches to.
+  Workers push one branch per ticket claim (`jax/T-3-c1`); the architect
+  pushes `jax/idea-<slug>`.
+- jax never changes your clone's working tree. It creates its own
+  worktrees and agent homes under `~/.jax`.
+- jax creates one store per repository, the first time you run a `jax`
+  command inside it. Every worktree of the same repository uses the same
+  store.
+- Optional: an `AGENTS.md` or `CLAUDE.md` at the repository root with your
+  build and test commands. Agents read it like any other project file.
+
+## 4. GitHub setup
+
+Skip this section for `forge = "git"`.
+
+jax uses its own GitHub login, separate from the one in your shell, so
+everything it does on GitHub is attributable to that account and your own
+`gh` login stays untouched. Use a dedicated GitHub account for jax (a
+second personal account or a machine user), and give it write access to
+the repository.
+
+Log that account in once, into jax's own `gh` config directory:
+
+```sh
+GH_CONFIG_DIR=~/.jax/gh gh auth login
+```
+
+Check what jax can see:
+
+```sh
+jax forge check github --repo <owner>/<name>
+```
+
+The agents push and open PRs with the git and `gh` credentials of your own
+shell, so your account also needs write access to the repository.
+
+With the `github` forge:
+
+- a worker's finished ticket is a PR, and its ref is the PR number;
+- jax reads PR state, mergeability and CI checks through `gh`;
+- a ticket that passes the gate gets a `jax/ready` commit status and a line
+  in the PR description;
+- you merge with the GitHub merge button.
+
+With the `git` forge, the ref is the branch name, there are no checks, and
+you merge by merging the branch into `main` in a clone and pushing `main`.
+
+## 5. Start the factory
+
+Inside your clone:
+
+```sh
+jax runtime check rex      # one-time: confirms jax can drive Rex
+jax up
+```
+
+`jax up` marks every configured agent as running and starts a timer tab.
+The next pass (within `pass_every`) spawns the agents, each in its own Rex
+tab, and gives each one its role.
+
+On first launch in a new folder, Claude Code and Codex ask whether to trust
+it. jax answers that for each agent's home by adding entries to
+`~/.claude.json` and `~/.codex/config.toml`, records what it added in
+`~/.jax/trust.json`, and removes them again at `jax down`.
+
+## 6. Give it an idea
+
+```sh
+jax send architect "add rate limits to the API; see LIN-412"
+```
+
+What happens next:
+
+1. **Shaping.** The architect clones the repository's `origin` into its
+   home, works on the branch `jax/idea-<slug>` and writes a frame and a
+   spec under `docs/design/<slug>/`. It asks you questions in batches.
+2. **You answer.** Questions appear in `jax needs-you`; you reply with
+   `jax answer`. The dispatcher may answer a question itself only when it
+   can cite a rule you set earlier, and never one on your reserved list.
+3. **Review.** The spec goes through review rounds across model families
+   until no blocking findings remain.
+4. **Freeze.** The architect hands the spec over. You freeze it:
+   `jax spec freeze <file>`. The architect then cuts tickets.
+5. **Build.** The pass assigns each open ticket whose dependencies have
+   merged to an idle worker, with its own branch and worktree. The worker
+   builds, pushes, opens a PR (github forge) and reports done.
+6. **Code review.** The dispatcher runs review rounds on each finished
+   ticket; findings go back to the worker until a round has no blocking
+   findings.
+7. **Gate.** `jax ready <ticket>` checks that the ticket's current head is
+   reviewed, green and up to date. A ticket that passes appears under
+   "Ready to merge" in `jax needs-you`.
+8. **You merge.** The next pass sees the merge, marks the ticket merged,
+   unblocks its dependents and removes its worktree.
+
+To start a second idea while one is open, prefix it with `idea:`; it is
+queued until the current one is done:
+
+```sh
+jax send architect "idea: add an audit log"
+```
+
+## 7. Your commands
+
+`jax needs-you` is your main interface while the factory runs. It lists
+questions, spec proposals, stalls, agents that look dead, tickets ready to
+merge, and config changes waiting to take effect.
+
+| Command | Use |
+|---|---|
+| `jax needs-you` | Everything waiting on you. |
+| `jax answer N-7 "<text>" [--why "<reason>"]` | Answer a question. Your answer is remembered as a rule the dispatcher can cite later. |
+| `jax spec freeze <file>` | Freeze the spec the architect handed over. |
+| `jax spec accept N-9` / `jax spec reject N-9 "<why>"` | Rule on a proposed spec change. |
+| `jax send <agent> "<text>"` | Message an agent. |
+| `jax list [<ticket>]` | Agents, tickets and their states. |
+| `jax peek <agent> [--lines 40]` | The agent's last screen lines, with secrets redacted. |
+| `jax whoami` | Spec version, reserved decisions and your identity as jax sees it. |
+| `jax review show <RS-n>` | A review round and its verdicts. |
+| `jax stop <agent>` / `jax start <agent>` | Stop or restart one agent. |
+| `jax down` | Stop every agent and release the trust entries. |
+
+Run `jax` with no arguments for the full command list. Many of those
+commands are for agents; jax checks who is calling and records a violation
+when a human runs an agent-only command.
+
+## Where things live
+
+```
+~/.jax/
+  config.toml                  the factory config
+  bin/                         jax and its runtime and forge programs
+  gh/                          jax's own gh login (github forge)
+  trust.json, trust.lock       what jax added to your CLI configs
+  stores/<repo>-<hash>/
+    jax.db                     the store
+    spec/v1.md, v2.md …        every frozen spec version
+    roles/                     the role texts agents read first
+    export/                    a markdown export of the store, a git repo
+  homes/<repo>-<hash>/<agent>/ where each agent starts
+  worktrees/<repo>-<hash>/     one worktree per ticket claim
+```
+
+## Troubleshooting
+
+- **An agent's tab is stuck at a prompt.** `jax peek <agent>` shows its
+  screen. A trust or login prompt means the CLI is not logged in, or the
+  trust entry is missing; run `jax down` and `jax up`.
+- **Nothing spawns after `jax up`.** Check that `rex`, `claude` and `codex`
+  resolve in the shell that ran `jax up`, and run `jax runtime check rex`.
+- **GitHub calls fail.** Run `jax forge check github --repo <owner>/<name>`
+  and check that jax's GitHub account can access the repository.
+- **"unknown config keys"** means a misspelled key in `config.toml`.
+
+## Developing jax
+
+```sh
+make build    # binaries into bin/
+make test     # go vet and unit tests
+make drills   # end-to-end drills against a fake runtime
+```
+
+Design documents are under `docs/design/`, build plans under `docs/plans/`.
