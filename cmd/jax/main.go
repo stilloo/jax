@@ -33,7 +33,7 @@ var commands = []command{
 	{"req blocked", "<ticket> --claim n <why>", 2, 2, "", "claim", "", true},
 	{"up", "", 0, 0, "", "", "", true}, {"down", "", 0, 0, "", "", "", true},
 	{"stop", "<agent>", 1, 1, "", "", "", true}, {"start", "<agent>", 1, 1, "", "", "", true},
-	{"spec freeze", "<file>", 1, 1, "", "", "", true},
+	{"spec freeze", "<file> [--tickets <file>]", 1, 1, "tickets", "", "", true},
 	{"spec propose", "--patch F --tickets T-3,T-5 <why>", 1, 1, "patch,tickets,reopens", "", "clarify", true},
 	{"spec accept", "<item>", 1, 1, "", "", "", true},
 	{"spec reject", "<item> <why>", 2, 2, "", "", "", true},
@@ -212,7 +212,7 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
-		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec propose" && name == "reopens") && !(c.name == "review request" && name != "round") && !seen[name] {
+		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec freeze" && name == "tickets") && !(c.name == "spec propose" && name == "reopens") && !(c.name == "review request" && name != "round") && !seen[name] {
 			fmt.Fprintf(stderr, "missing required flag: --%s\n", name)
 			return usageError()
 		}

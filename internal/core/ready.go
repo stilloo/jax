@@ -158,7 +158,7 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 	if err := f.Store.Bookkeep(ctx, store.Request{Actor: actor.Name, Command: "ready", Ticket: t.ID, Claim: t.Claim}, func(tx *store.Tx) error { return tx.Log("gate", result, string(detail)) }); err != nil {
 		return 0, err
 	}
-	if t.ID != "" {
+	if t.ID != "" && f.Config.publishesReady() {
 		err := f.forge(ctx, "verdict", contract.ForgeVerdictReq{Repo: f.Store.RepoPath, Ref: ref, Head: head, Ticket: t.ID, SpecVersion: int(t.DoneSpec.Int64), Result: result, Text: description}, &struct{}{})
 		if err != nil {
 			fmt.Fprintln(stderr, "warning: forge verdict:", strings.Join(strings.Fields(err.Error()), " "))

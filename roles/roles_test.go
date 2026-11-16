@@ -104,14 +104,14 @@ func requireInstructions(t *testing.T, text string, rules ...string) {
 	}
 }
 
-func TestSubprocessInstructionsUnchanged(t *testing.T) {
+func TestSubprocessInstructions(t *testing.T) {
 	for path, want := range map[string][]string{
 		"architect.md": {
 			"ade131b57358dc1ce41b0d6471fe58296bd91f110a9887ad529b1c98610bdbec",
 			"fd92041f7148225923c75c4d4e90c936f297c706e2ce5cfffb776651cb2716cd",
 			"9bd926b6dce41de2472d1a8dcc9e33308024914a29c9b3a38bbe90983bfd6dbb",
 		},
-		"dispatcher.md": {"ec0f831c29e9bbca05eaf6429d2bb9d197d2acf8962cc3bdd675a8aca6317fc6"},
+		"dispatcher.md": {"9c8fae796398eedef559a85df487ffa479562ca5d911163e1805af7c5e0dda78"},
 	} {
 		t.Run(path, func(t *testing.T) {
 			data, err := Files.ReadFile(path)
@@ -412,4 +412,28 @@ func TestArchitectResidentFocusedPassLenses(t *testing.T) {
 		"Light design rounds use `--per-family 1` and no\n`--lens`",
 		"Focused passes always keep their named lens (`recheck`, `seam`,\n`simplify`, `stress`), including on light",
 	)
+}
+
+func TestPublicChangeInstructions(t *testing.T) {
+	for _, path := range []string{"worker.md", "dispatcher.md", "reviewer.md"} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(data)
+			requireInstructions(t, text, "Never mention jax, tickets, claims, doorbells or review rounds in commits,", "PR titles or bodies, code comments, test names or forge comments.", "`owns` lists spec items, not files.")
+			if path == "worker.md" {
+				requireInstructions(t, text, "branch `whoami` names", "`AGENTS.md`, `CLAUDE.md` and any PR", "human's configured git identity", "Commit only changes the task needs", "unless the ticket body requests them", "Only when the ticket body requests a report")
+				if strings.Contains(text, "jax/<T>-c<n>") {
+					t.Fatal("hard-coded worker branch")
+				}
+			} else {
+				requireInstructions(t, text, "any file the task does not need as review", "findings.", "when the ticket body requests them")
+			}
+			if path == "dispatcher.md" {
+				requireInstructions(t, text, "Include the public-change rules above in every\njudge prompt.")
+			}
+		})
+	}
 }

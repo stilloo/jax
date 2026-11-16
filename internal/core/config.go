@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,14 +18,17 @@ import (
 const defaultPassEvery = "2m"
 
 type Config struct {
-	Reviews      string            `toml:"reviews"`
-	Forge        string            `toml:"forge"`
-	ForgeEnv     map[string]string `toml:"forge_env"`
-	Runtime      string            `toml:"runtime"`
-	ExportRemote string            `toml:"export_remote"`
-	PassEvery    string            `toml:"pass_every"`
-	TestClock    bool              `toml:"test_clock"`
-	Agents       []AgentConfig     `toml:"agent"`
+	Branch        string            `toml:"branch"`
+	PublishReady  *bool             `toml:"publish_ready"`
+	WorktreeSetup []string          `toml:"worktree_setup"`
+	Reviews       string            `toml:"reviews"`
+	Forge         string            `toml:"forge"`
+	ForgeEnv      map[string]string `toml:"forge_env"`
+	Runtime       string            `toml:"runtime"`
+	ExportRemote  string            `toml:"export_remote"`
+	PassEvery     string            `toml:"pass_every"`
+	TestClock     bool              `toml:"test_clock"`
+	Agents        []AgentConfig     `toml:"agent"`
 }
 type AgentConfig struct {
 	Name       string            `toml:"name"`
@@ -85,6 +89,12 @@ func LoadConfig() (Config, error) {
 	}
 	if keys := meta.Undecoded(); len(keys) != 0 {
 		return config, fmt.Errorf("unknown config keys: %v", keys)
+	}
+	if err := config.validateBranch(); err != nil {
+		return config, err
+	}
+	if len(config.WorktreeSetup) > 0 && strings.TrimSpace(config.WorktreeSetup[0]) == "" {
+		return config, fmt.Errorf("worktree_setup requires a command")
 	}
 	if config.Forge == "" {
 		config.Forge = "git"
@@ -166,4 +176,29 @@ func (c Config) interval() (time.Duration, error) {
 		return 0, fmt.Errorf("pass_every must be at least one second: %s", value)
 	}
 	return d, nil
+}
+
+func (c Config) publishesReady() bool { return c.PublishReady == nil || *c.PublishReady }
+
+func (c Config) validateBranch() error {
+	pattern := c.Branch
+	if pattern == "" {
+		pattern = defaultBranchPattern
+	}
+	if !strings.Contains(pattern, "{ticket}") {
+		return fmt.Errorf("branch must contain {ticket}")
+	}
+	for _, claim := range []int{1, 2} {
+		name := resolveBranch(pattern, "T-1", claim)
+		if strings.ContainsAny(name, "{}") {
+			return fmt.Errorf("unknown branch placeholder: %s", pattern)
+		}
+		if err := exec.Command("git", "check-ref-format", "--branch", name).Run(); err != nil {
+			return fmt.Errorf("invalid branch pattern: %s", pattern)
+		}
+	}
+	if resolveBranch(pattern, "T-1", 1) == resolveBranch(pattern, "T-1", 2) {
+		return fmt.Errorf("branch claims must resolve to different names")
+	}
+	return nil
 }

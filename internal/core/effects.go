@@ -67,24 +67,6 @@ func (f Factory) AfterCommit(ctx context.Context, req store.Request, effects []s
 	}
 	return warnings
 }
-func (f Factory) createWorktree(ctx context.Context, effect store.Effect) error {
-	path := f.Worktree(effect.Ticket, effect.Claim)
-	if worktreeExists(path) {
-		return nil
-	}
-	var base string
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT base_sha FROM assignment WHERE ticket=? AND claim=?", effect.Ticket, effect.Claim).Scan(&base); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	if _, err := repoGit(ctx, f.Store.RepoPath, "fetch", "-q", "origin"); err != nil {
-		return err
-	}
-	_, err := repoGit(ctx, f.Store.RepoPath, "worktree", "add", "-q", "-B", fmt.Sprintf("jax/%s-c%d", effect.Ticket, effect.Claim), path, base)
-	return err
-}
 func (f Factory) deliverThrough(ctx context.Context, req store.Request, id int64) (bool, error) {
 	var agent string
 	var restarting bool
@@ -158,8 +140,14 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 	if !handle.Valid || handle.String == "" || state.String == contract.StateExited {
 		return false, nil
 	}
-	if gate.Valid && gate.String != "" && !worktreeExists(filepath.Join(f.Store.Home, "worktrees", f.Store.Key, strings.Replace(gate.String, "/c", "-c", 1))) {
-		return false, nil
+	if gate.Valid && gate.String != "" {
+		var pending bool
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", "setup_pending:"+gate.String).Scan(&pending); err != nil {
+			return false, err
+		}
+		if pending || !worktreeExists(filepath.Join(f.Store.Home, "worktrees", f.Store.Key, strings.Replace(gate.String, "/c", "-c", 1))) {
+			return false, nil
+		}
 	}
 	var marker int64
 	if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {

@@ -36,7 +36,11 @@ func (f Factory) passPushes(ctx context.Context) error {
 		return err
 	}
 	for _, c := range claims {
-		out, err := repoGit(ctx, f.Store.RepoPath, "ls-remote", "origin", fmt.Sprintf("refs/heads/jax/%s-c%d", c.id, c.n))
+		branch, err := f.TicketBranch(f.Store.DB, c.id, c.n)
+		if err != nil {
+			return err
+		}
+		out, err := repoGit(ctx, f.Store.RepoPath, "ls-remote", "origin", "refs/heads/"+branch)
 		if err != nil {
 			if err := f.passFailure(ctx, "push head "+c.id, err); err != nil {
 				return err

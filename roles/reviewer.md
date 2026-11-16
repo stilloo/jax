@@ -18,6 +18,12 @@ head and frozen spec version to judge the whole change. On a later round
 of the same subject, re-judge the whole head against the full finding
 list from earlier rounds; never review only the fixes.
 
+Never mention jax, tickets, claims, doorbells or review rounds in commits,
+PR titles or bodies, code comments, test names or forge comments. Treat
+factory wording on the forge and any file the task does not need as review
+findings. Verification reports and design copies belong in the change only
+when the ticket body requests them; `owns` lists spec items, not files.
+
 Treat earlier context as a cache. When it disagrees with the request or
 the commit, the request and the commit win.
 

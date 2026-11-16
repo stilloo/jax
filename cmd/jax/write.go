@@ -212,7 +212,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			if err != nil {
 				return "", err
 			}
-			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, Architects: architects,
+			return spec.Freeze(tx, string(data), core.FreezeArgs{Path: path, TicketsPath: values["tickets"], Architects: architects,
 				ReadTickets: func() ([]byte, error) {
 					data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "tickets.toml"))
 					if os.IsNotExist(err) {

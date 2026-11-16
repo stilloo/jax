@@ -409,3 +409,19 @@ esac
 		})
 	}
 }
+
+func TestChecksIgnorePendingReadyStatus(t *testing.T) {
+	var p pull
+	if err := json.Unmarshal([]byte(`{"mergeable":"MERGEABLE","statusCheckRollup":[{"context":"jax/ready","state":"PENDING"}]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := checks(p); got.State != "green" {
+		t.Fatalf("gate waited for itself: %+v", got)
+	}
+	if err := json.Unmarshal([]byte(`{"mergeable":"MERGEABLE","statusCheckRollup":[{"context":"jax/ready","state":"SUCCESS"},{"context":"CI","state":"PENDING"}]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := checks(p); got.State != "pending" {
+		t.Fatalf("gate counted its own status as CI: %+v", got)
+	}
+}

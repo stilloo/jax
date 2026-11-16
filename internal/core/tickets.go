@@ -205,7 +205,11 @@ func (f Factory) PrepareAssign(ctx context.Context, id string) (AssignmentBase, 
 		return AssignmentBase{}, err
 	}
 	base := AssignmentBase{Claim: t.Claim, Rev: t.Rev}
-	out, err := repoGit(ctx, f.Store.RepoPath, "ls-remote", "origin", fmt.Sprintf("refs/heads/jax/%s-c%d", id, t.Claim))
+	branch, err := f.TicketBranch(f.Store.DB, id, t.Claim)
+	if err != nil {
+		return base, err
+	}
+	out, err := repoGit(ctx, f.Store.RepoPath, "ls-remote", "origin", "refs/heads/"+branch)
 	if err != nil {
 		return base, err
 	}
@@ -290,6 +294,9 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 		return "", err
 	}
 	if _, err := tx.Exec("UPDATE agent SET nudged_at=? WHERE name=?", tx.At(), target); err != nil {
+		return "", err
+	}
+	if err := setKV(tx, branchKey(id, claim), resolveBranch(f.Config.Branch, id, claim)); err != nil {
 		return "", err
 	}
 	tx.AddEffect(store.Effect{Kind: "worktree", Ticket: id, Claim: claim})

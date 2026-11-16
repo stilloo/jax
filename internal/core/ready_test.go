@@ -375,3 +375,53 @@ func TestReadyProvenanceCRLF(t *testing.T) {
 		t.Fatalf("CRLF provenance was appended again: %q", saved.Body)
 	}
 }
+
+func TestReadyCanKeepVerdictLocal(t *testing.T) {
+	bin := readyBinary(t)
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			f, dir, pr := readyFixture(t, bin)
+			publish := false
+			f.Config.PublishReady = &publish
+			pr["body"] = "Human PR description\n"
+			want := 0
+			result := "pass"
+			if fail {
+				pr["checks"] = "FAILURE"
+				want = 3
+				result = "fail"
+			}
+			writeReadyPR(t, dir, pr)
+			_, stderr := runReady(t, f, want)
+			if stderr != "" {
+				t.Fatal(stderr)
+			}
+			wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='gate' AND result=?", result)
+			data, err := os.ReadFile(filepath.Join(dir, "prs.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]json.RawMessage
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := saved["statuses"]; ok {
+				t.Fatal("published local verdict", string(data))
+			}
+			var got map[string]any
+			if err := json.Unmarshal(saved["17"], &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["body"] != pr["body"] {
+				t.Fatal("changed PR body", got["body"])
+			}
+			calls, err := os.ReadFile(filepath.Join(dir, "calls.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(calls), `"edit"`) || strings.Contains(string(calls), `"POST"`) {
+				t.Fatal("called forge verdict", string(calls))
+			}
+		})
+	}
+}

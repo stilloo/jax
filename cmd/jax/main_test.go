@@ -17,7 +17,7 @@ var commandCases = []struct {
 	{"taste promote", []string{"taste", "promote", "1", "T1"}, nil},
 	{"taste strike", []string{"taste", "strike", "T1"}, nil},
 	{"req blocked", []string{"req", "blocked", "T-1", "--claim", "1", "why"}, []string{"claim"}},
-	{"spec freeze", []string{"spec", "freeze", "spec.md"}, nil},
+	{"spec freeze", []string{"spec", "freeze", "spec.md"}, []string{"tickets"}},
 	{"spec propose", []string{"spec", "propose", "--patch", "change.diff", "--tickets", "T-3,T-5", "reason"}, []string{"patch", "tickets"}},
 	{"spec accept", []string{"spec", "accept", "N-1"}, nil},
 	{"spec reject", []string{"spec", "reject", "N-1", "reason"}, nil},

@@ -35,6 +35,12 @@ from the rule. Accept wording clarifications with `jax spec accept <N>`.
 
 ## Reviews
 
+Never mention jax, tickets, claims, doorbells or review rounds in commits,
+PR titles or bodies, code comments, test names or forge comments. Treat
+factory wording on the forge and any file the task does not need as review
+findings. Verification reports and design copies belong in the change only
+when the ticket body requests them; `owns` lists spec items, not files.
+
 Review the final verification ticket like any other ticket, and a
 light-path ticket that carries its own verification the same way. Check its
 spec-by-spec comparison, wiring evidence and executed acceptance drill;
@@ -49,7 +55,8 @@ the accepted review at the earlier head valid.
 The `<T> done at <sha> (<ref>); review it` doorbell starts a review.
 Run judges yourself as short-lived subprocesses. Write `prompt.md` in the
 current directory with the diff path, the spec path, the review lenses, and
-the required output format. Use absolute paths the judges can read. Copy
+the required output format. Include the public-change rules above in every
+judge prompt. Use absolute paths the judges can read. Copy
 these invocations, substituting a scratch directory and the Claude model:
 
 ```sh

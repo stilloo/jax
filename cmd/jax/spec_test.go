@@ -208,3 +208,54 @@ func TestCommandFlagTerminator(t *testing.T) {
 		t.Fatalf("flag value and positional arguments=%q", got)
 	}
 }
+
+func TestFreezeExplicitTicketsAtomically(t *testing.T) {
+	f := newCLIFixture(t)
+	outside := t.TempDir()
+	spec := filepath.Join(outside, "approved.md")
+	tickets := filepath.Join(outside, "approved.toml")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(spec, "[S-1] Approved requirement\n")
+	write(tickets, "[[ticket]]\nid='T-1'\nowns=['S-2']\n")
+	f.run(t, "", 3, "spec", "freeze", spec, "--tickets", tickets)
+	db := f.database(t)
+	for _, table := range []string{"spec", "ticket"} {
+		if got := cliValue(t, db, "SELECT count(*) FROM "+table); got != "0" {
+			t.Fatalf("partial %s=%s", table, got)
+		}
+	}
+	paths, err := filepath.Glob(filepath.Join(f.home, "stores", "*", "spec", "v*.md"))
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("published invalid spec: %v %v", paths, err)
+	}
+	write(tickets, "[[ticket]]\nid='T-1'\nowns=['S-1']\n")
+	write(spec, "Not a valid spec\n")
+	f.run(t, "", 3, "spec", "freeze", spec, "--tickets", tickets)
+	if got := cliValue(t, db, "SELECT count(*) FROM ticket"); got != "0" {
+		t.Fatal(got)
+	}
+	write(spec, "[S-1] Approved requirement\n")
+	f.run(t, "", 1, "spec", "freeze", spec, "--tickets", filepath.Join(outside, "absent.toml"))
+	if got := cliValue(t, db, "SELECT count(*) FROM spec"); got != "0" {
+		t.Fatal(got)
+	}
+	f.run(t, "", 0, "spec", "freeze", spec, "--tickets", tickets)
+	if got := cliValue(t, db, "SELECT text FROM spec"); got != "[S-1] Approved requirement\n" {
+		t.Fatal(got)
+	}
+	if got := cliValue(t, db, "SELECT id FROM ticket"); got != "T-1" {
+		t.Fatal(got)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'"); got != "0" {
+		t.Fatal(got)
+	}
+	if got := f.run(t, "", 4, "send", "architect", "Hello"); !strings.Contains(got, "architect") {
+		t.Fatal(got)
+	}
+	f.run(t, "", 0, "whoami")
+}

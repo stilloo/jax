@@ -11,23 +11,7 @@ import (
 )
 
 func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.SpawnReq, error) {
-	env := map[string]string{}
-	for k, v := range a.Env {
-		env[k] = v
-	}
-	bin := filepath.Join(f.Store.Home, "bin")
-	path, configured := env["PATH"]
-	if !configured {
-		path = os.Getenv("PATH")
-	}
-	if !configured || !slices.Contains(filepath.SplitList(path), bin) {
-		env["PATH"] = bin
-		if path != "" {
-			env["PATH"] += string(os.PathListSeparator) + path
-		}
-	}
-	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
-	env["JAX_HOME"] = f.Store.Home
+	env := f.agentEnvironment(a)
 	argv := append([]string(nil), a.CLI...)
 	cli := ""
 	if len(argv) > 0 {
@@ -50,4 +34,25 @@ func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.Spa
 	}
 	req := contract.SpawnReq{Name: fmt.Sprintf("jax-%s-%s-g%d", f.Store.Key, a.Name, gen), Cwd: home, Argv: argv, Env: env}
 	return req, trust.Ensure(cli, []string{home, worktrees}, f.Store.Key, env)
+}
+
+func (f Factory) agentEnvironment(a AgentConfig) map[string]string {
+	env := map[string]string{}
+	for k, v := range a.Env {
+		env[k] = v
+	}
+	bin := filepath.Join(f.Store.Home, "bin")
+	path, configured := env["PATH"]
+	if !configured {
+		path = os.Getenv("PATH")
+	}
+	if !configured || !slices.Contains(filepath.SplitList(path), bin) {
+		env["PATH"] = bin
+		if path != "" {
+			env["PATH"] += string(os.PathListSeparator) + path
+		}
+	}
+	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
+	env["JAX_HOME"] = f.Store.Home
+	return env
 }

@@ -136,7 +136,7 @@ func run(args []string) error {
 				number = n + 1
 			}
 		}
-		state[strconv.Itoa(number)], err = json.Marshal(map[string]any{"branch": head, "state": "OPEN", "body": "", "headRefOid": sha, "checks": "SUCCESS", "mergeable": "MERGEABLE"})
+		state[strconv.Itoa(number)], err = json.Marshal(map[string]any{"branch": head, "state": "OPEN", "body": value("--body"), "title": value("--title"), "headRefOid": sha, "checks": "SUCCESS", "mergeable": "MERGEABLE"})
 		if err != nil {
 			return err
 		}

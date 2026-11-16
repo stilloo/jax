@@ -48,6 +48,7 @@ func Stale(q SpecReader, ticket string) (bool, int, error) {
 // file's path and the home of every configured architect, because a spec
 // written in an architect's home hands that architect the ticket cut.
 type FreezeArgs struct {
+	TicketsPath string
 	Path        string
 	Architects  map[string]string
 	ReadTickets func() ([]byte, error)
@@ -87,6 +88,15 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 	if err := s.insert(tx, version, text, []string{"*"}); err != nil {
 		return "", err
 	}
+	if args.TicketsPath != "" {
+		tickets, err := os.ReadFile(args.TicketsPath)
+		if err != nil {
+			return "", err
+		}
+		if _, err := args.Cut(tx, tickets); err != nil {
+			return "", err
+		}
+	}
 	slug := filepath.Base(filepath.Dir(args.Path))
 	if args.Path != "" {
 		parts := strings.Split(filepath.ToSlash(filepath.Clean(args.Path)), "/")
@@ -113,7 +123,7 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 			continue
 		}
 		var tickets []byte
-		if args.ReadTickets != nil {
+		if args.ReadTickets != nil && args.TicketsPath == "" {
 			var err error
 			tickets, err = args.ReadTickets()
 			if err != nil {
@@ -122,13 +132,15 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 		}
 		frozen := fmt.Sprintf("v%d", version)
 		doorbell := "spec " + frozen + " frozen; cut tickets"
-		if tickets != nil {
-			if _, err := args.Cut(tx, tickets); err != nil {
-				var rejected store.Rejected
-				if errors.As(err, &rejected) {
-					return "", store.Rejected{Reason: "tickets.toml: " + rejected.Reason}
+		if tickets != nil || args.TicketsPath != "" {
+			if args.TicketsPath == "" {
+				if _, err := args.Cut(tx, tickets); err != nil {
+					var rejected store.Rejected
+					if errors.As(err, &rejected) {
+						return "", store.Rejected{Reason: "tickets.toml: " + rejected.Reason}
+					}
+					return "", err
 				}
-				return "", err
 			}
 			var ids []string
 			rows, err := tx.Query("SELECT id FROM ticket WHERE epoch=? ORDER BY rowid", version)

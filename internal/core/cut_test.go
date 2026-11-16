@@ -436,3 +436,27 @@ func TestFreezeCutRestartsArchitect(t *testing.T) {
 		t.Fatalf("restart calls: stop=%d spawn=%d", runtimeCalls("stop"), runtimeCalls("spawn"))
 	}
 }
+
+func TestExplicitTicketsOverrideArchitectSibling(t *testing.T) {
+	f, spec := cutFactory(t)
+	homes, err := f.ArchitectHomes(f.Store.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := specFile(t, homes["architect"], "[S-1] Approved task\n")
+	tickets := filepath.Join(t.TempDir(), "approved.toml")
+	writeFile(t, tickets, []byte("[[ticket]]\nid='T-1'\nowns=['S-1']\n"))
+	result, err := f.Store.Write(context.Background(), store.Request{Actor: "human/terminal", Command: "spec freeze"}, func(tx *store.Tx) (string, error) {
+		return spec.Freeze(tx, "[S-1] Approved task\n", FreezeArgs{Path: path, Architects: homes, TicketsPath: tickets,
+			ReadTickets: func() ([]byte, error) { t.Fatal("read sibling despite explicit tickets"); return nil, nil },
+			Cut:         func(tx *store.Tx, data []byte) (string, error) { return f.AddTickets(tx, data) },
+		})
+	})
+	if err != nil || result.Code != 0 {
+		t.Fatalf("freeze=%+v %v", result, err)
+	}
+	wantState(t, f, "T-1", "SELECT id FROM ticket")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'")
+	wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:architect'")
+	wantState(t, f, "spec v1 frozen; tickets T-1 cut", "SELECT text FROM outbox WHERE agent='architect'")
+}
