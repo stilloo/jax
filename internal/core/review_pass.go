@@ -127,12 +127,18 @@ func (f Factory) pruneIdeaRestarts(tx *store.Tx) error {
 		}
 		needed := false
 		if err == nil {
+			var stopFailed bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM log s JOIN agent a ON a.name=s.actor AND a.handle=json_extract(s.detail,'$.handle')
+    WHERE s.actor=? AND s.kind='stop' AND json_extract(s.detail,'$.pending')=1 AND json_extract(s.detail,'$.failed')=1)`, restart.name).Scan(&stopFailed); err != nil {
+				return err
+			}
 			candidates, err := f.reviewCandidates(tx, r)
 			if err != nil {
 				return err
 			}
 			for _, c := range candidates {
-				if c.agent.Name == restart.name && c.agent.Desired == "running" && !c.same && !c.matches(r) {
+				// A failed stop still retries, but must not reserve the waiting request.
+				if c.agent.Name == restart.name && c.agent.Desired == "running" && !stopFailed && !c.same && !c.matches(r) {
 					needed = true
 				}
 			}

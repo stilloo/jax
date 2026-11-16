@@ -224,6 +224,12 @@ func (f Factory) stopSession(ctx context.Context, name, handle, value, reason st
 		}
 	}
 	if err := backend.Call(ctx, f.Config.Runtime, "stop", contract.StopReq{Handle: handle}, nil); err != nil {
+		if recordErr := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
+			_, err := tx.Exec("UPDATE log SET detail=json_set(detail,'$.failed',json('true')) WHERE id=?", marker)
+			return err
+		}); recordErr != nil {
+			return false, recordErr
+		}
 		return false, f.agentFailure(ctx, "runtime stop "+name, err)
 	}
 	err = f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {

@@ -3,7 +3,11 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -411,4 +415,90 @@ func TestReviewerIdeaStopRechecksDemand(t *testing.T) {
 	wantState(t, f, handle, "SELECT handle FROM agent WHERE name='claude-r1'")
 	wantState(t, f, "0", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind IN ('stop','restart')")
 	wantState(t, f, "first", "SELECT value FROM kv WHERE key='session_idea:claude-r1'")
+}
+
+func TestReviewerFailedIdeaStopReleasesRequest(t *testing.T) {
+	f, dir := pendingIdeaRestart(t)
+	old := specValue(t, f.Store.DB, "SELECT handle FROM agent WHERE name='claude-r1'")
+	realFake, err := exec.LookPath("jax-runtime-fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fail := filepath.Join(dir, "fail-stop")
+	wrapper := filepath.Join(filepath.Dir(realFake), "jax-runtime-idea-stop")
+	script := `#!/bin/sh
+if [ "$1" = stop ]; then
+ request=$(cat)
+ if [ "$request" = "{\"handle\":\"$JAX_IDEA_STOP_HANDLE\"}" ] && [ -f "$JAX_IDEA_STOP_FAIL" ]; then
+  printf '{"error":{"code":"fake","message":"stop failed"}}'
+  exit 1
+ fi
+ printf '%s' "$request" | "$JAX_IDEA_REAL_RUNTIME" "$@"
+else
+ exec "$JAX_IDEA_REAL_RUNTIME" "$@"
+fi
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fail, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAX_IDEA_REAL_RUNTIME", realFake)
+	t.Setenv("JAX_IDEA_STOP_HANDLE", old)
+	t.Setenv("JAX_IDEA_STOP_FAIL", fail)
+	f.Config.Runtime = "idea-stop"
+	failAgents := func() {
+		t.Helper()
+		warnings, err := f.passAgents(context.Background())
+		if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "runtime stop claude-r1") {
+			t.Fatalf("expected r1 stop failure: warnings=%v err=%v", warnings, err)
+		}
+	}
+	failAgents()
+	marker := specValue(t, f.Store.DB, "SELECT id FROM log WHERE actor='claude-r1' AND kind='stop' AND json_extract(detail,'$.pending')=1 AND json_extract(detail,'$.failed')=1")
+	reviewPass(t, f)
+	wantState(t, f, "claude-r2", "SELECT value FROM kv WHERE key='review_restart:RV-1'")
+	wantState(t, f, "idea", "SELECT value FROM kv WHERE key='restart_pending:claude-r1'")
+	wantState(t, f, "idea", "SELECT value FROM kv WHERE key='restart_pending:claude-r2'")
+	wantState(t, f, "queued/0", "SELECT state||'/'||review_claim FROM review_request WHERE id='RV-1'")
+	failAgents()
+	reviewPass(t, f)
+	wantState(t, f, "claude-r2/1", "SELECT reviewer||'/'||review_claim FROM review_request WHERE id='RV-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE actor='claude-r2' AND kind='restart' AND json_extract(detail,'$.reason')='idea'")
+	wantState(t, f, "v1", "SELECT value FROM kv WHERE key='session_idea:claude-r2'")
+	wantState(t, f, old, "SELECT handle FROM agent WHERE name='claude-r1'")
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE id=? AND json_extract(detail,'$.pending')=1", marker)
+	wantState(t, f, "2", "SELECT count(*) FROM log WHERE kind='side_effect' AND detail='runtime stop claude-r1' AND result LIKE 'failed:%'")
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	agentsPass(t, f)
+	reviewPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE id=? AND json_extract(detail,'$.pending')=0 AND json_extract(detail,'$.stopped')=1", marker)
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind='restart' AND json_extract(detail,'$.reason')='idea'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='restart_pending:claude-r1' OR key LIKE 'review_restart:%'")
+	wantState(t, f, "claude-r2/1", "SELECT reviewer||'/'||review_claim FROM review_request WHERE id='RV-1'")
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]struct{ State string }
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	if state[old].State != "exited" {
+		t.Fatal("old reviewer session was not stopped", state[old])
+	}
+}
+
+func TestReviewerStoppedReservationReleasesRequest(t *testing.T) {
+	f, _ := pendingIdeaRestart(t)
+	reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='claude-r1'")
+	reviewPass(t, f)
+	wantState(t, f, "claude-r2", "SELECT value FROM kv WHERE key='review_restart:RV-1'")
+	agentsPass(t, f)
+	reviewPass(t, f)
+	wantState(t, f, "claude-r2/1", "SELECT reviewer||'/'||review_claim FROM review_request WHERE id='RV-1'")
+	wantState(t, f, "stopped", "SELECT desired FROM agent WHERE name='claude-r1'")
 }
