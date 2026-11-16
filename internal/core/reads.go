@@ -44,7 +44,11 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			} else {
 				fmt.Fprintf(out, "assigned: %s claim %d %s head %s\n", id, claim, subject, head)
 			}
-			fmt.Fprintln(out, "session idea: none")
+			var idea string
+			if err := f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT value FROM kv WHERE key=?),'none')", "session_idea:"+actor.Name).Scan(&idea); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "session idea:", idea)
 		}
 		mail, err := unreadMessages(f.Store.DB, actor.Name)
 		if err != nil {

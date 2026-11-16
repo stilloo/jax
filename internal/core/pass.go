@@ -419,6 +419,9 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 			if _, err := tx.Exec("DELETE FROM kv WHERE key=?", "session_idea:"+a.Name); err != nil {
 				return "", err
 			}
+			if _, err := tx.Exec("DELETE FROM kv WHERE key LIKE 'review_restart:%' AND value=?", a.Name); err != nil {
+				return "", err
+			}
 		}
 		if a.Name != "timer" {
 			if err := applySpawnConfig(tx, a); err != nil {

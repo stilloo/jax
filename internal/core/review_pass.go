@@ -52,6 +52,110 @@ func requeueReviewer(tx *store.Tx, name string) error {
 	return nil
 }
 
+type queuedReview struct {
+	id, set, family, subject, idea string
+	round                          int
+}
+
+type reviewCandidate struct {
+	agent                                      agentRow
+	idea                                       sql.NullString
+	same, busy, pending, rolePending, previous bool
+}
+
+func (c reviewCandidate) available() bool {
+	return c.agent.Desired == "running" && c.agent.Handle != "" && c.agent.State != "exited" && c.agent.StopFor == "" && !c.same && !c.busy && !c.pending
+}
+
+func (c reviewCandidate) matches(r queuedReview) bool {
+	return !c.idea.Valid || c.idea.String == r.idea
+}
+
+func (f Factory) reviewCandidates(tx *store.Tx, r queuedReview) ([]reviewCandidate, error) {
+	var candidates []reviewCandidate
+	for _, config := range f.Config.Agents {
+		config, err := appliedConfig(tx, config)
+		if err != nil {
+			return nil, err
+		}
+		if config.Role != "reviewer" || config.Family != r.family {
+			continue
+		}
+		a, err := readAgent(tx, config.Name)
+		if err != nil {
+			return nil, err
+		}
+		var same, busy, pending, rolePending, previous bool
+		var idea sql.NullString
+		if err := tx.QueryRow(`SELECT
+     EXISTS(SELECT 1 FROM review_request WHERE set_id=? AND reviewer=? AND state IN ('assigned','posted')),
+     EXISTS(SELECT 1 FROM review_request WHERE reviewer=? AND state='assigned'),
+     EXISTS(SELECT 1 FROM kv WHERE key=?) OR EXISTS(SELECT 1 FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1),
+     EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND instr(text,'You are '||agent||' in jax.')=1),
+     EXISTS(SELECT 1 FROM review_request p JOIN review_set s ON s.id=p.set_id WHERE p.reviewer=? AND p.state='posted' AND s.subject=? AND s.round=? AND s.state<>'cancelled'),
+     (SELECT value FROM kv WHERE key=?)`, r.set, a.Name, a.Name, "restart_pending:"+a.Name, a.Name, a.Name, a.Name, r.subject, r.round-1, "session_idea:"+a.Name).Scan(&same, &busy, &pending, &rolePending, &previous, &idea); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, reviewCandidate{a, idea, same, busy, pending, rolePending, previous})
+	}
+	return candidates, nil
+}
+
+// A queued request owns its pending idea restart until it is served or no longer needs one.
+func (f Factory) pruneIdeaRestarts(tx *store.Tx) error {
+	type restart struct{ key, name string }
+	var restarts []restart
+	rows, err := tx.Query("SELECT key,value FROM kv WHERE key LIKE 'review_restart:%'")
+	if err := eachRow(rows, err, func() error {
+		var restart restart
+		if err := rows.Scan(&restart.key, &restart.name); err != nil {
+			return err
+		}
+		restarts = append(restarts, restart)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, restart := range restarts {
+		var r queuedReview
+		err := tx.QueryRow(`SELECT r.id,r.set_id,r.family,s.subject,s.idea,s.round
+   FROM review_request r JOIN review_set s ON s.id=r.set_id
+   WHERE 'review_restart:'||r.id=? AND r.state='queued' AND s.state='open'
+   AND EXISTS(SELECT 1 FROM kv WHERE key=? AND value='idea')`, restart.key, "restart_pending:"+restart.name).Scan(&r.id, &r.set, &r.family, &r.subject, &r.idea, &r.round)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		needed := false
+		if err == nil {
+			candidates, err := f.reviewCandidates(tx, r)
+			if err != nil {
+				return err
+			}
+			for _, c := range candidates {
+				if c.agent.Name == restart.name && c.agent.Desired == "running" && !c.same && !c.matches(r) {
+					needed = true
+				}
+			}
+			for _, c := range candidates {
+				if c.available() && !c.rolePending && c.matches(r) {
+					needed = false
+					break
+				}
+			}
+		}
+		if !needed {
+			if _, err := tx.Exec("DELETE FROM kv WHERE key=?", restart.key); err != nil {
+				return err
+			}
+		}
+	}
+	// A stop already sent to the runtime must finish through its durable retry path.
+	_, err = tx.Exec(`DELETE FROM kv AS pending WHERE pending.key LIKE 'restart_pending:%' AND pending.value='idea'
+  AND NOT EXISTS(SELECT 1 FROM kv r WHERE r.key LIKE 'review_restart:%' AND pending.key='restart_pending:'||r.value)
+  AND NOT EXISTS(SELECT 1 FROM log WHERE pending.key='restart_pending:'||actor AND kind='stop' AND json_extract(detail,'$.pending')=1)`)
+	return err
+}
+
 func (f Factory) passReviews(ctx context.Context) error {
 	resident, err := f.ResidentReviews(f.Store.DB)
 	if err != nil || !resident {
@@ -61,6 +165,9 @@ func (f Factory) passReviews(ctx context.Context) error {
 		// The lifecycle log preserves down after runtime handles are cleaned up.
 		var down bool
 		if err := tx.QueryRow("SELECT COALESCE((SELECT command='down' FROM log WHERE kind='request' AND command IN ('up','down') AND result='applied' ORDER BY id DESC LIMIT 1),0)").Scan(&down); err != nil {
+			return "", err
+		}
+		if err := f.pruneIdeaRestarts(tx); err != nil {
 			return "", err
 		}
 		for _, config := range f.Config.Agents {
@@ -84,14 +191,10 @@ func (f Factory) passReviews(ctx context.Context) error {
 				return "", err
 			}
 		}
-		type request struct {
-			id, set, family, subject, idea string
-			round                          int
-		}
-		var requests []request
+		var requests []queuedReview
 		rows, err := tx.Query(`SELECT r.id,r.set_id,r.family,s.subject,s.idea,s.round FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.state='queued' AND s.state='open' ORDER BY s.requested_at,s.rowid,r.rowid`)
 		if err := eachRow(rows, err, func() error {
-			var r request
+			var r queuedReview
 			if err := rows.Scan(&r.id, &r.set, &r.family, &r.subject, &r.idea, &r.round); err != nil {
 				return err
 			}
@@ -104,38 +207,28 @@ func (f Factory) passReviews(ctx context.Context) error {
 			best := ""
 			bestRank, fewestOpen := -1, 0
 			restart, allDifferent, restartable := "", true, false
-			for _, config := range f.Config.Agents {
-				config, err := appliedConfig(tx, config)
-				if err != nil {
-					return "", err
-				}
-				if config.Role != "reviewer" || config.Family != r.family {
-					continue
-				}
-				a, err := readAgent(tx, config.Name)
-				if err != nil {
-					return "", err
-				}
-				var same, busy, pending, rolePending, previous bool
-				var idea sql.NullString
-				if err := tx.QueryRow(`SELECT
-     EXISTS(SELECT 1 FROM review_request WHERE set_id=? AND reviewer=? AND state IN ('assigned','posted')),
-     EXISTS(SELECT 1 FROM review_request WHERE reviewer=? AND state='assigned'),
-     EXISTS(SELECT 1 FROM kv WHERE key=?) OR EXISTS(SELECT 1 FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1),
-     EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND instr(text,'You are '||agent||' in jax.')=1),
-     EXISTS(SELECT 1 FROM review_request p JOIN review_set s ON s.id=p.set_id WHERE p.reviewer=? AND p.state='posted' AND s.subject=? AND s.round=? AND s.state<>'cancelled'),
-     (SELECT value FROM kv WHERE key=?)`, r.set, a.Name, a.Name, "restart_pending:"+a.Name, a.Name, a.Name, a.Name, r.subject, r.round-1, "session_idea:"+a.Name).Scan(&same, &busy, &pending, &rolePending, &previous, &idea); err != nil {
-					return "", err
-				}
-				if a.Desired != "running" || same {
+			candidates, err := f.reviewCandidates(tx, r)
+			if err != nil {
+				return "", err
+			}
+			var restarting bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", "review_restart:"+r.id).Scan(&restarting); err != nil {
+				return "", err
+			}
+			for _, c := range candidates {
+				a, idea := c.agent, c.idea
+				if a.Desired != "running" || c.same {
 					continue
 				}
 				// Busy and temporarily unavailable sessions can serve the set later.
 				restartable = true
-				if a.Handle == "" || a.State == "exited" || a.StopFor != "" || busy || pending {
+				if !c.available() {
 					continue
 				}
 				if idea.Valid && idea.String != r.idea {
+					if !a.idle() {
+						continue
+					}
 					var open int
 					if err := tx.QueryRow("SELECT count(*) FROM review_set WHERE idea=? AND state='open'", idea.String).Scan(&open); err != nil {
 						return "", err
@@ -147,14 +240,14 @@ func (f Factory) passReviews(ctx context.Context) error {
 				}
 				// A fresh session awaiting its role doorbell needs no further restart.
 				allDifferent = false
-				if rolePending {
+				if c.rolePending {
 					continue
 				}
 				rank := 0
 				if idea.Valid {
 					rank = 1
 				}
-				if previous {
+				if c.previous {
 					rank = 2
 				}
 				if rank > bestRank {
@@ -176,8 +269,11 @@ func (f Factory) passReviews(ctx context.Context) error {
 				if err := tx.Outbox(best, reviewAssignment(r.id, claim), "", ""); err != nil {
 					return "", err
 				}
-			} else if restart != "" && allDifferent && !down {
+			} else if restart != "" && allDifferent && !restarting && !down {
 				if err := setKV(tx, "restart_pending:"+restart, "idea"); err != nil {
+					return "", err
+				}
+				if err := setKV(tx, "review_restart:"+r.id, restart); err != nil {
 					return "", err
 				}
 			} else if !restartable && !down {
@@ -193,6 +289,6 @@ func (f Factory) passReviews(ctx context.Context) error {
 				}
 			}
 		}
-		return "applied", nil
+		return "applied", f.pruneIdeaRestarts(tx)
 	})
 }

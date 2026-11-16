@@ -185,7 +185,20 @@ func stopError(err error) error {
 func (f Factory) stopSession(ctx context.Context, name, handle, value, reason string, marker int64, delivery ...int64) (ready bool, err error) {
 	req := store.Request{Actor: "pass", Command: "pass stop"}
 	if marker == 0 {
+		withdrawn := false
 		if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
+			// Agents run before Reviews; recheck demand atomically with starting the stop.
+			if reason == "idea" {
+				if err := f.pruneIdeaRestarts(tx); err != nil {
+					return err
+				}
+				if err := tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM kv WHERE key=? AND value='idea')", "restart_pending:"+name).Scan(&withdrawn); err != nil {
+					return err
+				}
+				if withdrawn {
+					return nil
+				}
+			}
 			var err error
 			detail := map[string]any{"for": value, "reason": reason, "handle": handle, "pending": true, "stopped": false}
 			if len(delivery) > 0 && delivery[0] != 0 {
@@ -205,6 +218,9 @@ func (f Factory) stopSession(ctx context.Context, name, handle, value, reason st
 			return err
 		}); err != nil {
 			return false, err
+		}
+		if withdrawn {
+			return false, nil
 		}
 	}
 	if err := backend.Call(ctx, f.Config.Runtime, "stop", contract.StopReq{Handle: handle}, nil); err != nil {

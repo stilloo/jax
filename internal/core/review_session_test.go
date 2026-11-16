@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -70,6 +71,7 @@ func TestReviewerIdeaRestartChoosesFewestOpenSets(t *testing.T) {
 			f, _ := reviewerRuntime(t)
 			sessionIdea(t, f, "claude-r1", "first")
 			sessionIdea(t, f, "claude-r2", "second")
+			agentsPass(t, f)
 			// All-waived rounds stay open; finished rounds do not reserve context.
 			for i, idea := range []string{"first", "first", "second", "second", "second"} {
 				round := i + 1
@@ -210,6 +212,12 @@ func TestReviewerPlannedRestartDoesNotInterruptRequest(t *testing.T) {
 			f, dir := reviewerRuntime(t)
 			requestSet(t, f, 1, 1, "head", 0)
 			reviewPass(t, f)
+			if reason == "idea" {
+				reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='claude-r2'")
+				requestSet(t, f, 2, 1, "head", 0)
+				reviewExec(t, f, "UPDATE review_set SET idea='next' WHERE id='RS-2'")
+				runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "review_restart:RV-3", "claude-r1") })
+			}
 			runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "restart_pending:claude-r1", reason) })
 			agentsPass(t, f)
 			wantState(t, f, "0", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind='restart'")
@@ -231,14 +239,26 @@ func TestReviewerPlannedRestartsAreExempt(t *testing.T) {
 			f, dir := reviewerRuntime(t)
 			fakeReviewerState(t, f, dir, "claude-r1", "exited")
 			agentsPass(t, f)
-			for i := 0; i < 3; i++ {
+			if reason == "idea" {
+				requestSet(t, f, 1, 1, "head", 0)
+				reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='claude-r2'")
+			}
+			markRestart := func() {
+				t.Helper()
+				if reason == "idea" {
+					sessionIdea(t, f, "claude-r1", "other")
+					runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "review_restart:RV-1", "claude-r1") })
+				}
 				runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "restart_pending:claude-r1", reason) })
+			}
+			for i := 0; i < 3; i++ {
+				markRestart()
 				agentsPass(t, f)
 			}
 			fakeReviewerState(t, f, dir, "claude-r1", "exited")
 			agentsPass(t, f)
 			// Planned restarts neither consume the crash budget nor obey an exhausted one.
-			runBookkeep(t, f, func(tx *store.Tx) error { return setKV(tx, "restart_pending:claude-r1", reason) })
+			markRestart()
 			agentsPass(t, f)
 			wantState(t, f, "4", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind='restart' AND json_extract(detail,'$.reason')=?", reason)
 			wantState(t, f, "2", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind='restart' AND json_extract(detail,'$.reason')='exit'")
@@ -262,4 +282,133 @@ func TestReviewerSessionRulesSkipSubprocessMode(t *testing.T) {
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'restart_pending:%'")
 	wantState(t, f, "other", "SELECT value FROM kv WHERE key='session_idea:claude-r1'")
 	wantState(t, f, "2", "SELECT count(*) FROM review_request WHERE set_id='RS-7' AND state='queued'")
+}
+
+func TestReviewerIdeaRestartRequiresIdleCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		state, hook, want string
+	}{
+		{"working", "stop", "claude-r2"},
+		{"unknown", "stop", "claude-r2"},
+		{"unsupported", "pre_tool", "claude-r2"},
+		{"unsupported", "stop", "claude-r1"},
+		{"idle", "pre_tool", "claude-r1"},
+	} {
+		t.Run(tc.state+"/"+tc.hook, func(t *testing.T) {
+			f, dir := reviewerRuntime(t)
+			sessionIdea(t, f, "claude-r1", "first")
+			sessionIdea(t, f, "claude-r2", "second")
+			fakeReviewerState(t, f, dir, "claude-r1", tc.state)
+			reviewExec(t, f, "UPDATE agent SET last_hook=? WHERE name='claude-r1'", tc.hook)
+			agentsPass(t, f)
+			requestSet(t, f, 1, 1, "head", 0)
+			reviewPass(t, f)
+			wantState(t, f, "restart_pending:"+tc.want, "SELECT key FROM kv WHERE key LIKE 'restart_pending:%' AND value='idea'")
+		})
+	}
+}
+
+func pendingIdeaRestart(t *testing.T) (Factory, string) {
+	t.Helper()
+	f, dir := reviewerRuntime(t)
+	sessionIdea(t, f, "claude-r1", "first")
+	sessionIdea(t, f, "claude-r2", "second")
+	agentsPass(t, f)
+	requestSet(t, f, 1, 1, "head", 0)
+	reviewPass(t, f)
+	wantState(t, f, "idea", "SELECT value FROM kv WHERE key='restart_pending:claude-r1'")
+	return f, dir
+}
+
+func TestReviewerIdeaRestartStaysWithRequestAcrossPasses(t *testing.T) {
+	f, dir := pendingIdeaRestart(t)
+	// The runtime becomes busy after selection, so liveness must defer the stop.
+	fakeReviewerState(t, f, dir, "claude-r1", "working")
+	for i := 0; i < 4; i++ {
+		agentsPass(t, f)
+		reviewPass(t, f)
+		wantState(t, f, "1", "SELECT count(*) FROM kv WHERE key LIKE 'restart_pending:%' AND value='idea'")
+		wantState(t, f, "claude-r1", "SELECT value FROM kv WHERE key='review_restart:RV-1'")
+		wantState(t, f, "queued/0", "SELECT state||'/'||review_claim FROM review_request WHERE id='RV-1'")
+		wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='restart'")
+	}
+	fakeReviewerState(t, f, dir, "claude-r1", "idle")
+	agentsPass(t, f)
+	reviewPass(t, f)
+	wantState(t, f, "claude-r1/1", "SELECT reviewer||'/'||review_claim FROM review_request WHERE id='RV-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='restart' AND json_extract(detail,'$.reason')='idea'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'review_restart:%' OR key LIKE 'restart_pending:%'")
+}
+
+func TestReviewerIdeaRestartWithdrawsWhenUnneeded(t *testing.T) {
+	for _, outcome := range []string{"warm assignment", "cancelled", "waived"} {
+		for _, agentsFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/agentsFirst=%v", outcome, agentsFirst), func(t *testing.T) {
+				f, _ := pendingIdeaRestart(t)
+				switch outcome {
+				case "warm assignment":
+					sessionIdea(t, f, "claude-r2", "v1")
+				case "cancelled":
+					ticketWrite(t, f, "human", "review cancel", func(tx *store.Tx) (string, error) {
+						return f.CancelReview(tx, Actor{"human", "human"}, "RS-1")
+					}, 0)
+				case "waived":
+					waiveReview(t, f, "RS-1", "claude", 0)
+				}
+				// Other planned reasons have independent causes and must survive pruning.
+				runBookkeep(t, f, func(tx *store.Tx) error {
+					if err := setKV(tx, "restart_pending:openai-r1", "cut"); err != nil {
+						return err
+					}
+					return setKV(tx, "restart_pending:openai-r2", "review_cap")
+				})
+				if agentsFirst {
+					agentsPass(t, f)
+				}
+				reviewPass(t, f)
+				wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='restart_pending:claude-r1' OR key LIKE 'review_restart:%'")
+				if !agentsFirst {
+					wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:openai-r1'")
+					wantState(t, f, "review_cap", "SELECT value FROM kv WHERE key='restart_pending:openai-r2'")
+				}
+				agentsPass(t, f)
+				wantState(t, f, "0", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind='restart'")
+				wantState(t, f, "first", "SELECT value FROM kv WHERE key='session_idea:claude-r1'")
+				if outcome == "warm assignment" {
+					wantState(t, f, "claude-r2/1", "SELECT reviewer||'/'||review_claim FROM review_request WHERE id='RV-1'")
+				}
+			})
+		}
+	}
+}
+
+func TestReviewerWhoamiPrintsSessionIdea(t *testing.T) {
+	f, _ := reviewerRuntime(t)
+	for _, idea := range []string{"none", "project-idea"} {
+		if idea != "none" {
+			sessionIdea(t, f, "claude-r1", idea)
+		}
+		var out bytes.Buffer
+		if err := f.Read(context.Background(), Actor{"claude-r1", "reviewer"}, "whoami", "", false, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "session idea: "+idea+"\n") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestReviewerIdeaStopRechecksDemand(t *testing.T) {
+	f, _ := pendingIdeaRestart(t)
+	ticketWrite(t, f, "human", "review cancel", func(tx *store.Tx) (string, error) {
+		return f.CancelReview(tx, Actor{"human", "human"}, "RS-1")
+	}, 0)
+	handle := specValue(t, f.Store.DB, "SELECT handle FROM agent WHERE name='claude-r1'")
+	ready, err := f.stopSession(context.Background(), "claude-r1", handle, "", "idea", 0)
+	if err != nil || ready {
+		t.Fatal(ready, err)
+	}
+	wantState(t, f, handle, "SELECT handle FROM agent WHERE name='claude-r1'")
+	wantState(t, f, "0", "SELECT count(*) FROM log WHERE actor='claude-r1' AND kind IN ('stop','restart')")
+	wantState(t, f, "first", "SELECT value FROM kv WHERE key='session_idea:claude-r1'")
 }
