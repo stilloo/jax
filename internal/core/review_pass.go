@@ -63,15 +63,36 @@ func (f Factory) passReviews(ctx context.Context) error {
 		if err := tx.QueryRow("SELECT COALESCE((SELECT command='down' FROM log WHERE kind='request' AND command IN ('up','down') AND result='applied' ORDER BY id DESC LIMIT 1),0)").Scan(&down); err != nil {
 			return "", err
 		}
+		for _, config := range f.Config.Agents {
+			config, err := appliedConfig(tx, config)
+			if err != nil {
+				return "", err
+			}
+			if config.Role != "reviewer" || down {
+				continue
+			}
+			// Log order separates sessions that spawn and post in the same second,
+			// and keeps cancelled verdicts in the context budget.
+			if _, err := tx.Exec(`INSERT INTO kv(key,value)
+     SELECT 'restart_pending:'||name,'review_cap' FROM agent
+     WHERE name=? AND desired='running' AND handle IS NOT NULL AND last_state<>'exited' AND stop_for IS NULL
+     AND NOT EXISTS(SELECT 1 FROM review_request WHERE reviewer=agent.name AND state='assigned')
+     AND NOT EXISTS(SELECT 1 FROM log WHERE actor=agent.name AND kind='stop' AND json_extract(detail,'$.pending')=1)
+     AND (SELECT count(*) FROM log p WHERE p.actor=agent.name AND p.kind='request' AND p.command='review post' AND p.result='applied'
+          AND p.at>=agent.spawned_at AND p.id>COALESCE((SELECT MAX(id) FROM log WHERE actor=agent.name AND kind='spawn'),0))>=6
+     ON CONFLICT(key) DO NOTHING`, config.Name); err != nil {
+				return "", err
+			}
+		}
 		type request struct {
-			id, set, family, subject string
-			round                    int
+			id, set, family, subject, idea string
+			round                          int
 		}
 		var requests []request
-		rows, err := tx.Query(`SELECT r.id,r.set_id,r.family,s.subject,s.round FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.state='queued' AND s.state='open' ORDER BY s.requested_at,s.rowid,r.rowid`)
+		rows, err := tx.Query(`SELECT r.id,r.set_id,r.family,s.subject,s.idea,s.round FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.state='queued' AND s.state='open' ORDER BY s.requested_at,s.rowid,r.rowid`)
 		if err := eachRow(rows, err, func() error {
 			var r request
-			if err := rows.Scan(&r.id, &r.set, &r.family, &r.subject, &r.round); err != nil {
+			if err := rows.Scan(&r.id, &r.set, &r.family, &r.subject, &r.idea, &r.round); err != nil {
 				return err
 			}
 			requests = append(requests, r)
@@ -81,7 +102,8 @@ func (f Factory) passReviews(ctx context.Context) error {
 		}
 		for _, r := range requests {
 			best := ""
-			preferred, restartable := false, false
+			bestRank, fewestOpen := -1, 0
+			restart, allDifferent, restartable := "", true, false
 			for _, config := range f.Config.Agents {
 				config, err := appliedConfig(tx, config)
 				if err != nil {
@@ -94,12 +116,15 @@ func (f Factory) passReviews(ctx context.Context) error {
 				if err != nil {
 					return "", err
 				}
-				var same, busy, pending, previous bool
+				var same, busy, pending, rolePending, previous bool
+				var idea sql.NullString
 				if err := tx.QueryRow(`SELECT
      EXISTS(SELECT 1 FROM review_request WHERE set_id=? AND reviewer=? AND state IN ('assigned','posted')),
      EXISTS(SELECT 1 FROM review_request WHERE reviewer=? AND state='assigned'),
-     EXISTS(SELECT 1 FROM kv WHERE key=?) OR EXISTS(SELECT 1 FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1) OR EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND instr(text,'You are '||agent||' in jax.')=1),
-     EXISTS(SELECT 1 FROM review_request p JOIN review_set s ON s.id=p.set_id WHERE p.reviewer=? AND p.state='posted' AND s.subject=? AND s.round=? AND s.state<>'cancelled')`, r.set, a.Name, a.Name, "restart_pending:"+a.Name, a.Name, a.Name, a.Name, r.subject, r.round-1).Scan(&same, &busy, &pending, &previous); err != nil {
+     EXISTS(SELECT 1 FROM kv WHERE key=?) OR EXISTS(SELECT 1 FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1),
+     EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND instr(text,'You are '||agent||' in jax.')=1),
+     EXISTS(SELECT 1 FROM review_request p JOIN review_set s ON s.id=p.set_id WHERE p.reviewer=? AND p.state='posted' AND s.subject=? AND s.round=? AND s.state<>'cancelled'),
+     (SELECT value FROM kv WHERE key=?)`, r.set, a.Name, a.Name, "restart_pending:"+a.Name, a.Name, a.Name, a.Name, r.subject, r.round-1, "session_idea:"+a.Name).Scan(&same, &busy, &pending, &rolePending, &previous, &idea); err != nil {
 					return "", err
 				}
 				if a.Desired != "running" || same {
@@ -110,8 +135,30 @@ func (f Factory) passReviews(ctx context.Context) error {
 				if a.Handle == "" || a.State == "exited" || a.StopFor != "" || busy || pending {
 					continue
 				}
-				if best == "" || previous && !preferred {
-					best, preferred = a.Name, previous
+				if idea.Valid && idea.String != r.idea {
+					var open int
+					if err := tx.QueryRow("SELECT count(*) FROM review_set WHERE idea=? AND state='open'", idea.String).Scan(&open); err != nil {
+						return "", err
+					}
+					if restart == "" || open < fewestOpen {
+						restart, fewestOpen = a.Name, open
+					}
+					continue
+				}
+				// A fresh session awaiting its role doorbell needs no further restart.
+				allDifferent = false
+				if rolePending {
+					continue
+				}
+				rank := 0
+				if idea.Valid {
+					rank = 1
+				}
+				if previous {
+					rank = 2
+				}
+				if rank > bestRank {
+					best, bestRank = a.Name, rank
 				}
 			}
 			if best != "" {
@@ -123,7 +170,14 @@ func (f Factory) passReviews(ctx context.Context) error {
 				if err != nil {
 					return "", err
 				}
+				if _, err := tx.Exec("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", "session_idea:"+best, r.idea); err != nil {
+					return "", err
+				}
 				if err := tx.Outbox(best, reviewAssignment(r.id, claim), "", ""); err != nil {
+					return "", err
+				}
+			} else if restart != "" && allDifferent && !down {
+				if err := setKV(tx, "restart_pending:"+restart, "idea"); err != nil {
 					return "", err
 				}
 			} else if !restartable && !down {

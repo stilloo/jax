@@ -109,11 +109,13 @@ func TestReviewersSpawnAssignPostAndComplete(t *testing.T) {
 	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='review round 1 of T-1 complete: RS-1'")
 }
 func TestReviewAssignmentEligibility(t *testing.T) {
-	for _, condition := range []string{"stopped", "no handle", "exited", "stop pending", "restart pending", "stop flag", "busy", "posted in set", "role pending"} {
+	for _, condition := range []string{"stopped", "no handle", "exited", "stop pending", "restart pending", "stop flag", "busy", "posted in set", "role pending", "different idea"} {
 		t.Run(condition, func(t *testing.T) {
 			f, _ := reviewerRuntime(t)
 			requestSet(t, f, 1, 2, "head", 0)
 			switch condition {
+			case "different idea":
+				reviewExec(t, f, "INSERT INTO kv VALUES('session_idea:claude-r1','other')")
 			case "stopped":
 				reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='claude-r1'")
 			case "no handle":

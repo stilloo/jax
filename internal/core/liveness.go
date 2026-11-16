@@ -84,8 +84,8 @@ func reserveRestart(tx *store.Tx, name string, gen int, reason string, commit bo
 	if n > 0 {
 		return true, nil
 	}
-	if reason != "cut" {
-		if err := tx.QueryRow("SELECT count(*) FROM log WHERE actor=? AND kind='restart' AND at>? AND COALESCE(json_extract(detail,'$.reason'),'')<>'cut'", name, parsed(tx.At()).Add(-time.Hour).Format(time.RFC3339)).Scan(&n); err != nil {
+	if reason != "cut" && reason != "idea" && reason != "review_cap" {
+		if err := tx.QueryRow("SELECT count(*) FROM log WHERE actor=? AND kind='restart' AND at>? AND COALESCE(json_extract(detail,'$.reason'),'') NOT IN ('cut','idea','review_cap')", name, parsed(tx.At()).Add(-time.Hour).Format(time.RFC3339)).Scan(&n); err != nil {
 			return false, err
 		}
 		if n >= 2 {
@@ -467,13 +467,14 @@ func (f Factory) pollAgent(ctx context.Context, a agentRow) (ready bool, err err
 	if err != nil {
 		return false, err
 	}
-	var cut bool
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", "restart_pending:"+a.Name).Scan(&cut); err != nil {
+	var planned string
+	var holding bool
+	if err := f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT value FROM kv WHERE key=?),''),EXISTS(SELECT 1 FROM review_request WHERE reviewer=? AND state='assigned')", "restart_pending:"+a.Name, a.Name).Scan(&planned, &holding); err != nil {
 		return false, err
 	}
 	var unconsumed int64
-	if cut && a.idle() {
-		reason = "cut"
+	if planned != "" && a.idle() && (!(planned == "idea" || planned == "review_cap") || !holding) {
+		reason = planned
 	} else {
 		unconsumed, err = f.unconsumed(ctx, a, w)
 		if err != nil {
