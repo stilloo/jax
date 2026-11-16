@@ -73,7 +73,6 @@ func TestReviewSetFanoutReplayAndConflict(t *testing.T) {
 	if !strings.Contains(requestSet(t, f, 1, 1, "head", 3).Result, "already requested as RS-1") {
 		t.Fatal("missing conflict")
 	}
-	requestSet(t, f, 2, 3, "head", 3)
 	requestSet(t, f, 2, 1, "other-head", 3)
 	ticketWrite(t, f, "human/terminal", "cancel", func(tx *store.Tx) (string, error) {
 		return f.CancelReview(tx, Actor{"human/terminal", "human"}, "RS-1")
@@ -455,7 +454,7 @@ func TestReviewCancellationKeepsDeliveredAssignment(t *testing.T) {
 	}
 }
 
-func TestReviewReplayAfterPoolShrinks(t *testing.T) {
+func TestReviewReplayAndReRequestAfterPoolShrinks(t *testing.T) {
 	f := residentFactory(t)
 	original := requestSet(t, f, 1, 2, "head", 0)
 	var agents []AgentConfig
@@ -471,9 +470,11 @@ func TestReviewReplayAfterPoolShrinks(t *testing.T) {
 	ticketWrite(t, f, "human/terminal", "cancel", func(tx *store.Tx) (string, error) {
 		return f.CancelReview(tx, Actor{"human/terminal", "human"}, "RS-1")
 	}, 0)
-	if got := requestSet(t, f, 1, 2, "head", 3); got.Result != "rejected:claude has 1 reviewers" {
+	if got := requestSet(t, f, 1, 2, "head", 0); got.Result != "RS-2 RV-5 RV-6 RV-7 RV-8" {
 		t.Fatal(got)
 	}
+	wantState(t, f, "2", "SELECT per_family FROM review_set WHERE id='RS-2'")
+	wantState(t, f, "4", "SELECT count(*) FROM review_request WHERE set_id='RS-2' AND state='queued'")
 }
 
 func TestFreezeRecordsCompletedSpecReviews(t *testing.T) {
@@ -550,4 +551,44 @@ func TestFreezeRecordsCompletedSpecReviews(t *testing.T) {
 			wantState(t, f, "1", "SELECT count(*) FROM spec")
 		})
 	}
+}
+
+func TestReviewSizeExceedingPoolWaitsAndCompletesAfterWaiver(t *testing.T) {
+	f, _ := fakeFreezeRuntime(t, residentFactory(t))
+	var agents []AgentConfig
+	for _, a := range f.Config.Agents {
+		if a.Role == "reviewer" && a.Name != "claude-r2" {
+			a.CLI = []string{"agent"}
+			agents = append(agents, a)
+		}
+	}
+	f.Config.Agents = agents
+	agentsPass(t, f)
+
+	if got := requestSet(t, f, 1, 2, "head", 0); got.Result != "RS-1 RV-1 RV-2 RV-3 RV-4" {
+		t.Fatal(got)
+	}
+	wantState(t, f, "2", "SELECT per_family FROM review_set WHERE id='RS-1'")
+	wantState(t, f, "2", "SELECT count(*) FROM review_request WHERE set_id='RS-1' AND family='claude' AND state='queued'")
+	reviewPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM review_request WHERE family='claude' AND state='assigned' AND reviewer='claude-r1'")
+	wantState(t, f, "1", "SELECT count(*) FROM review_request WHERE family='claude' AND state='queued' AND reviewer IS NULL")
+	wantState(t, f, "2", "SELECT count(*) FROM review_request WHERE family='openai' AND state='assigned'")
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='blocked' AND state='open' AND body='no live claude reviewer for RS-1'")
+	reviewPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='blocked' AND state='open' AND ticket IS NULL AND body='no live claude reviewer for RS-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='blocked'")
+	postReview(t, f, "RV-1", "claude-r1", 1, 0, "none=true")
+	postReview(t, f, "RV-3", "openai-r1", 1, 0, "none=true")
+	postReview(t, f, "RV-4", "openai-r2", 1, 0, "none=true")
+	reviewPass(t, f)
+	wantState(t, f, "open", "SELECT state FROM review_set WHERE id='RS-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM review_request WHERE family='claude' AND state='queued'")
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='blocked'")
+
+	waiveReview(t, f, "RS-1", "claude", 0)
+	wantState(t, f, "complete", "SELECT state FROM review_set WHERE id='RS-1'")
+	wantState(t, f, "3", "SELECT count(*) FROM review_request WHERE state='posted'")
+	wantState(t, f, "waived", "SELECT state FROM review_request WHERE id='RV-2'")
+	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='dispatcher' AND text='review round 1 of T-1 complete: RS-1'")
 }

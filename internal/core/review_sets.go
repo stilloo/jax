@@ -135,11 +135,6 @@ func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs
 		families = append(families, family)
 	}
 	sort.Strings(families)
-	for _, family := range families {
-		if args.PerFamily > pool[family] {
-			return "", store.Rejected{Reason: fmt.Sprintf("%s has %d reviewers", family, pool[family])}
-		}
-	}
 	err = tx.QueryRow(`INSERT INTO review_set(id,subject,idea,round,ticket,claim,head_sha,path,per_family,spec_version,base_sha,requested_by,requested_at) SELECT 'RS-'||(COALESCE(MAX(CAST(substr(id,4) AS INTEGER)),0)+1),?,?,?,?,?,?,?,?,?,?,?,? FROM review_set RETURNING id`, subject, idea, args.Round, ticket, claim, args.Head, specPath, args.PerFamily, version, base, actor.Name, tx.At()).Scan(&id)
 	if err != nil {
 		return "", err

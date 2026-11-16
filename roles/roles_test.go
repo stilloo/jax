@@ -136,7 +136,7 @@ func TestArchitectResidentQuestionPanel(t *testing.T) {
 	requireInstructions(t, panel,
 		"Read `reviews: resident` from `jax whoami`", "Never start judge subprocesses\nor subagents",
 		"Save the draft at\n`docs/design/<slug>/spec.md`", "push\n`jax/idea-<slug>` before requesting",
-		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family <k> --lens questions",
+		"jax review request --spec docs/design/<slug>/spec.md --commit <sha> --round <n> --per-family 1 --lens questions",
 		"all seven challenges", "questions with\nevidence and architectural consequences",
 		"Requirements", "Gaps", "Ambiguity", "Feasibility", "Scope", "Stakeholders", "Collides-with-decisions",
 		"review round <n> of spec:<slug> complete: RS-m", "jax review show RS-m", "Archive each posted verdict",
@@ -290,25 +290,29 @@ func TestArchitectResidentReviewerPool(t *testing.T) {
 	panel := residentSections(t, "architect.md", 3)[0]
 	requireInstructions(t, panel,
 		"Read `jax list` and count agents with role\n`reviewer` per family",
-		"The allowed `k` is 1 through the smallest family's\ncount",
-		"human's approval of the\nspec-review size before any request, including the question panel",
-		"For a\nfull idea, ask that question before the panel",
-		"For a small idea, include it in the first interview batch",
-		"Use only the approved size; never change it on your own",
-		"If it cannot be\nmet, ask the human with `jax ask` and wait rather than shrink the review",
+		"Propose `k` from 1 through the smallest family's\ncount for the design reviews",
+		"question panel always runs at\n`--per-family 1 --lens questions`",
+		"For a full idea, run it before the first\ninterview batch",
+		"Include the §3 process question in that batch",
+		"spec-review size for design rounds and later passes",
+		"light process skips the panel",
 	)
+	if strings.Contains(panel, "`jax ask`") {
+		t.Error("question panel must not require a size approval item")
+	}
 }
 
 func TestArchitectResidentProcessApprovesSpecReviewSize(t *testing.T) {
 	interview := residentInstructionsAtHeading(t, "architect.md", "## 3. Interview through items")
 	requireInstructions(t, interview,
-		"process question states the spec-review size for each offered process",
-		"Light means one reviewer per family, one design round, and no lens",
+		"first interview batch includes the process question, stating the\nspec-review size for each offered process",
+		"Light means one reviewer per\nfamily, one design round, and no lens on design rounds",
 		"Full proposes `k` within the §2 pool bound, with one lens per reviewer\nwithin each family",
 		"a one-line reason for that size and those lenses",
 		"Name the proposed `k` and lenses in the question and record them with the\nanswer in the frame",
-		"Only the human's answer approves the spec-review\nsize, including for a full idea; wait for it before requesting the panel\nor any other review",
-		"even when the full\nprocess is the default",
+		"Only the human's answer approves the spec-review\nsize for design rounds and later passes; wait for it before requesting\nthose reviews",
+		"question panel's fixed size is independent of this\nanswer",
+		"Include the process question even when the full process is the\ndefault",
 		"After a restart, recover the approved size and\nlenses from that question and answer",
 		"If the answer leaves them unclear,\nask the human and wait",
 		"Do not change them without a new human answer",
@@ -325,21 +329,22 @@ func TestArchitectResidentRequestsPreserveApprovedSize(t *testing.T) {
 				t.Fatalf("request examples=%d want %d", len(requests), want)
 			}
 			for _, request := range requests {
-				requireInstructions(t, request, "--per-family <k>")
+				size := "--per-family <k>"
+				if i == 0 {
+					size = "--per-family 1 --lens questions"
+				}
+				requireInstructions(t, request, size)
 			}
 		})
 	}
-	requireInstructions(t, sections[0],
-		"Pass the approved `--per-family <k>`", "full-process panel keeps\n`--lens questions`",
-		"light process skips the panel",
-	)
 	requireInstructions(t, sections[1],
-		"Every request, including later rounds,\nreplays, re-requests after cancellation, rechecks, seam, simplification and\nstress passes, carries the approved `--per-family <k>` from the process\nanswer",
-		"On light, use `--per-family 1` and no `--lens`, including on a\nfocused recheck",
+		"Every design or later request,\nincluding replays, re-requests after cancellation, rechecks, seam,\nsimplification and stress passes, carries the approved `--per-family <k>`\nfrom the process answer",
 		"Full design rounds append one `--lens <name>` for each\napproved lens, in order",
 		"lenses are assigned round-robin within each\nfamily",
-		"full question panel and focused passes keep their named lenses\n(`questions`, `recheck`, `seam`, `simplify`, `stress`)",
-		"Never let a\nlater round or recheck fall back to a smaller default size",
+		"question panel always uses\n`--per-family 1 --lens questions`",
+		"Never let a later round or recheck fall\nback to a smaller default size",
+		"extra requests stay queued and a `blocked` item tells the\nhuman to add a reviewer or waive that family for the set",
+		"Never shrink the\napproved size",
 	)
 	requireInstructions(t, sections[2],
 		"approved `--per-family <k>` from\nthe process answer, retaining the named lens on each pass",
@@ -364,8 +369,9 @@ func TestArchitectResidentHandoverApprovesCodeReviewSize(t *testing.T) {
 	requireInstructions(t, handover,
 		"State the spec's exact `Review:` line in the §8 handover alongside its\n`Process:` line, including any lenses",
 		"human's freeze\napproves this code-review size",
-		"If a later request cannot meet it, the\nsize goes back to the human as a spec proposal",
-		"no agent reduces it on\nits own",
+		"If a later request exceeds a family's\nreviewers, it waits for the human through a `blocked` item",
+		"human adds\na reviewer or waives that family for the set",
+		"no agent reduces the size\non its own",
 	)
 }
 
@@ -374,6 +380,8 @@ func TestDispatcherResidentFrozenReviewSize(t *testing.T) {
 	requireInstructions(t, reviews,
 		"Read the single column-0 `Review:` line\nfrom the frozen spec version the ticket was built against",
 		"`done_spec_version`, not the latest spec or an unfrozen draft",
+		"Run `jax list <T>` to find the ticket's `done_spec_version` n",
+		"file is `spec/v<n>.md`, beside the latest spec path that `jax list` prints",
 		"`Review: <k> per family`, pass `--per-family <k>`",
 		"`; lenses <a>, <b>`, append one `--lens <name>` per named lens, in order",
 		"`Review: 2 per family; lenses correctness, security` gives\n`--per-family 2 --lens correctness --lens security`",
@@ -385,16 +393,23 @@ func TestDispatcherResidentFrozenReviewSize(t *testing.T) {
 	)
 }
 
-func TestDispatcherResidentReviewPoolRejection(t *testing.T) {
+func TestDispatcherResidentReviewWaitsForPool(t *testing.T) {
 	reviews := residentSections(t, "dispatcher.md", 1)[0]
 	requireInstructions(t, reviews,
-		"If a request is rejected with \"<family> has <n> reviewers\", do not retry\nwith a smaller `k`",
-		"frozen size is the human's approval",
-		"`jax spec propose` to propose a patch to that version's `Review:` line",
-		"explaining the pool limit and the proposed size and lenses",
-		"wait for the\nhuman to accept or reject it",
-		"Do not change the requested size on your\nown or use the proposal before acceptance",
-		"After acceptance, check the\nticket's state and built-against spec version again before requesting\nreview",
-		"if it is no longer `done`, wait for its new completion",
+		"A review whose size exceeds a family's reviewers waits for the human",
+		"extra requests stay queued, and a `blocked` item names the set and\nfamily",
+		"human adds a reviewer or waives that family for the set",
+		"frozen size is the human's approval; never shrink it",
+	)
+	if strings.Contains(reviews, "jax spec propose") {
+		t.Error("an unmet review size waits for the pool instead of a spec proposal")
+	}
+}
+
+func TestArchitectResidentFocusedPassLenses(t *testing.T) {
+	design := residentSections(t, "architect.md", 3)[1]
+	requireInstructions(t, design,
+		"Light design rounds use `--per-family 1` and no\n`--lens`",
+		"Focused passes always keep their named lens (`recheck`, `seam`,\n`simplify`, `stress`), including on light",
 	)
 }
