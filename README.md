@@ -108,6 +108,7 @@ family = "openai"
 | `pass_every` | Interval of the background pass. Default `2m`. |
 | `reviews` | `resident` or `subprocess`. Optional; see [Review modes](#review-modes). |
 | `export_remote` | Optional git remote that receives the store's markdown export. |
+| `isolate_user_config` | `true` runs agents under jax's own Claude and Codex profiles instead of your user config; see [Keep your personal setup away from agents](#keep-your-personal-setup-away-from-agents-optional). Default `false`. |
 | `branch`, `publish_ready`, `worktree_setup` | Branch naming, forge verdicts and worktree preparation; see [section 8](#8-ship-work-approved-elsewhere-as-plain-prs). |
 
 Each `[[agent]]` has:
@@ -166,8 +167,14 @@ cd myapp
 - jax creates one store per repository, the first time you run a `jax`
   command inside it. Every worktree of the same repository uses the same
   store.
-- Optional: an `AGENTS.md` or `CLAUDE.md` at the repository root with your
-  build and test commands. Agents read it like any other project file.
+- Each agent starts inside its own clone of the repository
+  (`~/.jax/homes/<repo>-<hash>/<agent>/repo`), so the repository's
+  `CLAUDE.md`, `AGENTS.md` and skills (`.claude/skills/`, `.agents/skills/`)
+  load when it starts. jax creates the clone before the agent's first start,
+  borrowing objects from your clone so it is cheap, and brings it up to date
+  with the default branch before every start while it is on that branch
+  with no local changes. Put your build, test and contribution rules in
+  those files; agents follow them.
 
 ## 4. GitHub setup
 
@@ -223,6 +230,38 @@ it. jax answers that for each agent's home by adding entries to
 `~/.claude.json` and `~/.codex/config.toml`, records what it added in
 `~/.jax/trust.json`, and removes them again at `jax down`.
 
+### Keep your personal setup away from agents (optional)
+
+By default agents run with your own Claude Code and Codex configuration,
+including your personal `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and
+personal skills. If those carry a workflow of your own (starting other
+agents, a separate review process), it can conflict with the agents' roles.
+To run agents under a separate jax profile instead:
+
+```toml
+isolate_user_config = true
+```
+
+Then log the profiles in, once per machine:
+
+```sh
+jax auth claude    # starts claude in the jax profile; run /login, then exit
+jax auth codex     # runs codex login in the jax profile
+```
+
+- There is one profile per CLI, `~/.jax/profiles/claude` and
+  `~/.jax/profiles/codex`, shared by every agent and every repository, so
+  this is one login each, not one per agent.
+- Every agent gets both profiles, so review judges an agent starts with the
+  other CLI use them too.
+- Your personal skills under `~/.agents/skills` are switched off in the
+  Codex profile, and jax writes its trust entries and hooks into the
+  profiles instead of your own files.
+- You can put instructions for all agents in the profile's own `CLAUDE.md`
+  or `AGENTS.md`.
+- `jax up` refuses to start while a profile the agents need is not logged
+  in, and names the `jax auth` command to run.
+
 ## 6. Give it an idea
 
 ```sh
@@ -277,6 +316,7 @@ merge, and config changes waiting to take effect.
 | `jax peek <agent> [--lines 40]` | The agent's last screen lines, with secrets redacted. |
 | `jax whoami` | Spec version, reserved decisions and your identity as jax sees it. |
 | `jax review show <RS-n>` | A review round and its verdicts. |
+| `jax auth claude` / `jax auth codex` | Log in jax's own CLI profile (with `isolate_user_config`). |
 | `jax stop <agent>` / `jax start <agent>` | Stop or restart one agent. |
 | `jax down` | Stop every agent and release the trust entries. |
 
@@ -348,7 +388,9 @@ treats any extra file or factory wording as a finding.
     spec/v1.md, v2.md …        every frozen spec version
     roles/                     the role texts agents read first
     export/                    a markdown export of the store, a git repo
-  homes/<repo>-<hash>/<agent>/ where each agent starts
+  profiles/claude, profiles/codex   jax's own CLI profiles (isolate_user_config)
+  homes/<repo>-<hash>/<agent>/ each agent's home
+    repo/                      the agent's clone; the agent starts here
   worktrees/<repo>-<hash>/     one worktree per ticket claim
 ```
 

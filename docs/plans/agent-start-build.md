@@ -105,3 +105,7 @@ CLI; copying or linking the human's login into the profile.
 
 | Step | Result |
 |---|---|
+| Build | `38a7626`, `56322f4` (checkout failures as a deduplicated needs-you item, answered during the build): §3 and §4; tests and drills green; 13 mutations killed. |
+| Review | Codex ×2 (correctness; isolation, safety and case exhaustiveness) + Claude (tests, simplicity). Fixed in `f4010f1`: both profile variables for every agent so cross-CLI judges are isolated, `jax up` requires each needed profile; skills block appended last, survives down/up, rejects an inline `skills.config` visibly; tracked repo `.codex/hooks.json` kept (profile hooks when isolated, merged + skip-worktree otherwise); architect home files by absolute path; auth test on a fake CLI; ahead-only checkout case. |
+| Delta | Codex over the whole change: one P2 noted, not fixed: an existing clone's uncommitted edits to a tracked `.codex/hooks.json` are replaced at respawn (isolation off). Rare: once jax marks the file skip-worktree, agent edits to it cannot be committed anyway. |
+| Pending | Manual check with real CLIs after Sachin runs `jax auth claude`. |
