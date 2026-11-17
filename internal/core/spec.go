@@ -61,6 +61,9 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 		return "", err
 	}
 	if version > 0 && text == current {
+		if args.TicketsPath != "" {
+			return "", store.Rejected{Reason: "spec is already frozen; add its tickets with jax ticket add"}
+		}
 		return "no-op", nil
 	}
 	if !requirementLine.MatchString(text) {

@@ -259,3 +259,35 @@ func TestFreezeExplicitTicketsAtomically(t *testing.T) {
 	}
 	f.run(t, "", 0, "whoami")
 }
+
+func TestFreezeSameSpecWithTicketsRejected(t *testing.T) {
+	f := newCLIFixture(t)
+	dir := t.TempDir()
+	spec := filepath.Join(dir, "approved.md")
+	tickets := filepath.Join(dir, "tickets.toml")
+	if err := os.WriteFile(spec, []byte("[S-1] Approved requirement\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tickets, []byte("[[ticket]]\nid='T-1'\nowns=['S-1']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, "", 0, "spec", "freeze", spec)
+	out := f.run(t, "", 3, "spec", "freeze", spec, "--tickets", tickets)
+	if !strings.Contains(out, "spec is already frozen") || !strings.Contains(out, "jax ticket add") {
+		t.Fatal(out)
+	}
+	db := f.database(t)
+	if got := cliValue(t, db, "SELECT count(*) FROM spec"); got != "1" {
+		t.Fatal(got)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM ticket"); got != "0" {
+		t.Fatal(got)
+	}
+	if got := f.run(t, "", 0, "spec", "freeze", spec); got != "no-op" {
+		t.Fatal(got)
+	}
+	f.run(t, "dispatcher", 0, "ticket", "add", tickets)
+	if got := cliValue(t, db, "SELECT id FROM ticket"); got != "T-1" {
+		t.Fatal(got)
+	}
+}

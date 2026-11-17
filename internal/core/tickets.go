@@ -273,9 +273,9 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	}
 	branch := resolveBranch(f.Config.Branch, id, t.Claim+1)
 	var collision string
-	err = tx.QueryRow(`SELECT a.ticket||'/c'||a.claim FROM assignment a JOIN ticket t ON t.id=a.ticket AND t.claim=a.claim JOIN kv k ON k.key='branch:'||a.ticket||'/c'||a.claim WHERE k.value=? AND t.status NOT IN ('merged','cancelled') LIMIT 1`, branch).Scan(&collision)
+	err = tx.QueryRow(`SELECT substr(key,length('branch:')+1) FROM kv WHERE key LIKE 'branch:%' AND value=? AND key<>? ORDER BY key LIMIT 1`, branch, branchKey(id, t.Claim+1)).Scan(&collision)
 	if err == nil {
-		return "", store.Rejected{Reason: fmt.Sprintf("branch %s is already used by live claim %s", branch, collision)}
+		return "", store.Rejected{Reason: fmt.Sprintf("branch %s is already recorded for claim %s", branch, collision)}
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err

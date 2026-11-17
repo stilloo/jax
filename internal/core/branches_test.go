@@ -131,17 +131,22 @@ func TestBranchCollisionRejectsAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := ticketWrite(t, f, "dispatcher", "assign", func(tx *store.Tx) (string, error) { return f.Assign(tx, "T-1-c2", "worker-3", base) }, 3)
-	if !strings.Contains(result.Result, "branch task/T-1-c2 is already used by live claim T-1/c2") {
+	if !strings.Contains(result.Result, "branch task/T-1-c2 is already recorded for claim T-1/c2") {
 		t.Fatal(result)
 	}
 	wantState(t, f, "0", "SELECT count(*) FROM assignment WHERE ticket='T-1-c2'")
 	wantState(t, f, "0", "SELECT claim FROM ticket WHERE id='T-1-c2' AND owner IS NULL AND status='open'")
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='branch:T-1-c2/c1'")
 	wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE needs_worktree='T-1-c2/c1'")
-	if _, err := f.Store.DB.Exec("UPDATE ticket SET status='merged' WHERE id='T-1'"); err != nil {
-		t.Fatal(err)
+	for _, status := range []string{"merged", "cancelled"} {
+		if _, err := f.Store.DB.Exec("UPDATE ticket SET status=? WHERE id='T-1'", status); err != nil {
+			t.Fatal(err)
+		}
+		result := ticketWrite(t, f, "dispatcher", "assign", func(tx *store.Tx) (string, error) { return f.Assign(tx, "T-1-c2", "worker-3", base) }, 3)
+		if !strings.Contains(result.Result, "branch task/T-1-c2 is already recorded for claim T-1/c2") {
+			t.Fatal(result)
+		}
 	}
-	assignTicket(t, f, "T-1-c2", "worker-3")
 }
 
 func TestBranchConfigDoesNotNeedGit(t *testing.T) {
@@ -159,5 +164,40 @@ func TestBranchConfigDoesNotNeedGit(t *testing.T) {
 		if _, err := LoadConfig(); err == nil {
 			t.Errorf("accepted %q", pattern)
 		}
+	}
+}
+
+func TestSupersededBranchCollisionRejectsAssignment(t *testing.T) {
+	f := remoteFactory(t)
+	f.Config.Branch = "task/{ticket}"
+	f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "worker-3", Role: "worker"}, AgentConfig{Name: "worker-4", Role: "worker"})
+	if _, err := f.Store.DB.Exec("UPDATE ticket SET id='T-1-c2' WHERE id='T-2'"); err != nil {
+		t.Fatal(err)
+	}
+	assignTicket(t, f, "T-1", "worker-1")
+	assignTicket(t, f, "T-1", "worker-2")
+	if err := f.createWorktree(context.Background(), store.Effect{Ticket: "T-1", Claim: 2}); err != nil {
+		t.Fatal(err)
+	}
+	oldTree := f.Worktree("T-1", 2)
+	writeFile(t, filepath.Join(oldTree, "unfinished"), []byte("preserve this work\n"))
+	assignTicket(t, f, "T-1", "worker-3")
+	base, err := f.PrepareAssign(context.Background(), "T-1-c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := ticketWrite(t, f, "dispatcher", "assign", func(tx *store.Tx) (string, error) { return f.Assign(tx, "T-1-c2", "worker-4", base) }, 3)
+	if !strings.Contains(result.Result, "branch task/T-1-c2") || !strings.Contains(result.Result, "claim T-1/c2") {
+		t.Fatal(result)
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM assignment WHERE ticket='T-1-c2'")
+	wantState(t, f, "0", "SELECT claim FROM ticket WHERE id='T-1-c2' AND owner IS NULL AND status='open'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='branch:T-1-c2/c1'")
+	wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE needs_worktree='T-1-c2/c1'")
+	if branch := gitSpec(t, oldTree, "branch", "--show-current"); branch != "task/T-1-c2" {
+		t.Fatal(branch)
+	}
+	if text, err := os.ReadFile(filepath.Join(oldTree, "unfinished")); err != nil || string(text) != "preserve this work\n" {
+		t.Fatalf("old claim work=%s %v", text, err)
 	}
 }
