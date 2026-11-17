@@ -118,3 +118,7 @@ per-repository config.
 
 | Step | Result |
 |---|---|
+| Build | `d603b4c`: all of §2 and §3; `make test` and `make drills` green; 18 mutations killed. |
+| Review | Codex ×2 (correctness; defaults and case exhaustiveness) + Claude (tests, simplicity). Fixed in `eca6d5d`: setup race and `req start` during setup (P1), branch collisions, setup process-group kill, superseded gated outbox, unset keys fully unchanged (no git spawn at load, no lock files, no extra writes), role wording that works in a repo about jax. |
+| Delta | Codex over the fixed change: recorded branches reserved for any claim, `spec freeze --tickets` on an already-frozen spec rejected (`e52adaa`). Green. |
+| Deferred | Agents starting inside a repository checkout with an isolated user config: separate change, starts with a real-CLI probe (it revisits v0 decision 29). |

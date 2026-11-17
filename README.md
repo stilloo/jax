@@ -108,6 +108,7 @@ family = "openai"
 | `pass_every` | Interval of the background pass. Default `2m`. |
 | `reviews` | `resident` or `subprocess`. Optional; see [Review modes](#review-modes). |
 | `export_remote` | Optional git remote that receives the store's markdown export. |
+| `branch`, `publish_ready`, `worktree_setup` | Branch naming, forge verdicts and worktree preparation; see [section 8](#8-ship-work-approved-elsewhere-as-plain-prs). |
 
 Each `[[agent]]` has:
 
@@ -157,7 +158,8 @@ cd myapp
 ```
 
 - The clone's `origin` must be a remote that agents can push branches to.
-  Workers push one branch per ticket claim (`jax/T-3-c1`); the architect
+  Workers push one branch per ticket claim (`jax/T-3-c1` by default, or
+  your `branch` pattern); the architect
   pushes `jax/idea-<slug>`.
 - jax never changes your clone's working tree. It creates its own
   worktrees and agent homes under `~/.jax`.
@@ -268,7 +270,7 @@ merge, and config changes waiting to take effect.
 |---|---|
 | `jax needs-you` | Everything waiting on you. |
 | `jax answer N-7 "<text>" [--why "<reason>"]` | Answer a question. Your answer is remembered as a rule the dispatcher can cite later. |
-| `jax spec freeze <file>` | Freeze the spec the architect handed over. |
+| `jax spec freeze <file> [--tickets <file>]` | Freeze the spec the architect handed over, or import an approved spec with its tickets. |
 | `jax spec accept N-9` / `jax spec reject N-9 "<why>"` | Rule on a proposed spec change. |
 | `jax send <agent> "<text>"` | Message an agent. |
 | `jax list [<ticket>]` | Agents, tickets and their states. |
@@ -281,6 +283,57 @@ merge, and config changes waiting to take effect.
 Run `jax` with no arguments for the full command list. Many of those
 commands are for agents; jax checks who is calling and records a violation
 when a human runs an agent-only command.
+
+## 8. Ship work approved elsewhere as plain PRs
+
+When the spec for a task is written and approved outside jax, jax can build
+it so the result looks like a PR you opened by hand: one branch with your
+naming, only the task's changes, commits under your git identity, and
+nothing on the forge that mentions jax. Workers, review rounds and the
+ready gate still run; their state stays local, in `jax needs-you` and
+`jax list`.
+
+Add these keys to `~/.jax/config.toml`:
+
+```toml
+branch = "yourname/{ticket}"            # ticket branch naming
+publish_ready = false                   # no jax/ready status, no PR body edit
+worktree_setup = ["sh", "-c", "make deps"]   # optional: prepare each worktree
+```
+
+| Key | Meaning |
+|---|---|
+| `branch` | Branch name for a ticket claim, with `{ticket}` and optional `{claim}`. Without `{claim}`, the first claim gets the clean name and later claims get a `-c<n>` suffix. Default `jax/{ticket}-c{claim}`. A claim keeps the name it started with if you change the pattern later. |
+| `publish_ready` | `false` keeps the gate result local: jax posts no `jax/ready` commit status and never edits the PR description. Default `true`. |
+| `worktree_setup` | A command run in each new ticket worktree before the worker is told about it, for example to install dependencies. It runs with the agents' `PATH` and a 10-minute limit. If it fails, jax removes the half-built worktree, lists the failure with its last output lines in `jax needs-you`, and retries on a later pass. |
+
+A factory for this work needs no architect: configure only a dispatcher,
+workers and reviewers. Then import the approved spec and its tickets in one
+step (if either file is invalid, neither is recorded):
+
+```sh
+jax spec freeze path/to/approved-spec.md --tickets path/to/tickets.toml
+```
+
+The spec file can live outside the repository; jax keeps its own copy. The
+spec needs numbered requirement lines (`[S-1]`, `[S-2]`, …), and each
+requirement must be owned by exactly one ticket. A tickets file looks like:
+
+```toml
+[[ticket]]
+id = "T-1"
+title = "Add rate limiting to the API"
+body = "What to build, the files involved, and how it will be tested."
+owns = ["S-1", "S-2"]
+deps = []
+size = "m"
+```
+
+The built-in role texts already keep the forge clean: agents follow the
+repository's own contributor docs (`AGENTS.md`, `CLAUDE.md`, a PR template)
+for PR titles and bodies, never mention tickets, claims or review rounds in
+commits, PRs or code, and commit only what the task needs. Code review
+treats any extra file or factory wording as a finding.
 
 ## Where things live
 
@@ -309,6 +362,9 @@ when a human runs an agent-only command.
 - **GitHub calls fail.** Run `jax forge check github --repo <owner>/<name>`
   and check that jax's GitHub account can access the repository.
 - **"unknown config keys"** means a misspelled key in `config.toml`.
+- **A claim shows `setup=setting up` in `jax whoami`.** Its `worktree_setup`
+  command is still running, or failed; a failure is listed in
+  `jax needs-you` with its output.
 
 ## Developing jax
 
