@@ -35,9 +35,10 @@ from the rule. Accept wording clarifications with `jax spec accept <N>`.
 
 ## Reviews
 
-Never mention jax, tickets, claims, doorbells or review rounds in commits,
-PR titles or bodies, code comments, test names or forge comments. Treat
-factory wording on the forge and any file the task does not need as review
+Do not describe how the change was produced: no ticket ids, claims,
+doorbells, review rounds or factory references in commits, PR titles or
+bodies, code comments, test names or forge comments. Treat
+descriptions of the factory process on the forge and any file the task does not need as review
 findings. Verification reports and design copies belong in the change only
 when the ticket body requests them; `owns` lists spec items, not files.
 

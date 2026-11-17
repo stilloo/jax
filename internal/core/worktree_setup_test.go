@@ -43,6 +43,9 @@ func TestWorktreeSetupRetriesBeforeDelivery(t *testing.T) {
 		if worktreeExists(f.Worktree("T-1", 1)) {
 			t.Fatal("failed setup retained tree")
 		}
+		if _, err := os.Stat(f.Worktree("T-1", 1) + ".lock"); !os.IsNotExist(err) {
+			t.Fatal("failed setup left lock", err)
+		}
 		if refs := gitSpec(t, filepath.Dir(f.Store.RepoPath), "branch", "--list", "task/T-1"); refs != "" {
 			t.Fatal("failed setup retained branch", refs)
 		}
@@ -73,6 +76,9 @@ func TestWorktreeSetupRetriesBeforeDelivery(t *testing.T) {
 	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE delivered_at IS NOT NULL")
 	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='worktree_setup' AND state='answered'")
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'setup_pending:%'")
+	if _, err := os.Stat(f.Worktree("T-1", 1) + ".lock"); !os.IsNotExist(err) {
+		t.Fatal("successful setup left lock", err)
+	}
 	// A successful tree must not run setup again on each pass.
 	if err := os.Remove(setup); err != nil {
 		t.Fatal(err)
@@ -160,4 +166,30 @@ func TestWorktreeSetupUsesAgentEnvironment(t *testing.T) {
 	if err := f.runWorktreeSetup(context.Background(), dir, "worker-1"); err == nil {
 		t.Fatal("used caller PATH instead of agent PATH")
 	}
+}
+
+func TestSupersededSetupDoesNotBlockMessages(t *testing.T) {
+	f := remoteFactory(t)
+	calls := runtimeProbe(t)
+	f.Config.WorktreeSetup = []string{"sh", "-c", "exit 1"}
+	assignTicket(t, f, "T-1", "worker-1")
+	if err := f.createWorktree(context.Background(), store.Effect{Ticket: "T-1", Claim: 1}); err == nil {
+		t.Fatal("expected setup failure")
+	}
+	if _, err := f.Store.DB.Exec("UPDATE agent SET handle='h1' WHERE name='worker-1'"); err != nil {
+		t.Fatal(err)
+	}
+	assignTicket(t, f, "T-1", "worker-2")
+	result := ticketWrite(t, f, "dispatcher", "send", func(tx *store.Tx) (string, error) {
+		return f.Send(tx, Actor{"dispatcher", "dispatcher"}, "worker-1", "Please check the next task", SendArgs{})
+	}, 0)
+	if warnings := f.AfterCommit(context.Background(), store.Request{Actor: "dispatcher", Command: "send"}, result.Effects); len(warnings) > 0 {
+		t.Fatal(warnings)
+	}
+	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='worker-1' AND text LIKE '%run jax inbox' AND delivered_at IS NOT NULL")
+	data, err := os.ReadFile(calls)
+	if err != nil || !strings.Contains(string(data), "run jax inbox") || strings.Contains(string(data), "T-1 assigned") {
+		t.Fatalf("calls=%s %v", data, err)
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE needs_worktree='T-1/c1'")
 }

@@ -116,3 +116,48 @@ func TestUnrecordedBranchKeepsOriginalName(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBranchCollisionRejectsAssignment(t *testing.T) {
+	f := remoteFactory(t)
+	f.Config.Branch = "task/{ticket}"
+	f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "worker-3", Role: "worker", Family: "openai"})
+	if _, err := f.Store.DB.Exec("UPDATE ticket SET id='T-1-c2' WHERE id='T-2'"); err != nil {
+		t.Fatal(err)
+	}
+	assignTicket(t, f, "T-1", "worker-1")
+	assignTicket(t, f, "T-1", "worker-2")
+	base, err := f.PrepareAssign(context.Background(), "T-1-c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := ticketWrite(t, f, "dispatcher", "assign", func(tx *store.Tx) (string, error) { return f.Assign(tx, "T-1-c2", "worker-3", base) }, 3)
+	if !strings.Contains(result.Result, "branch task/T-1-c2 is already used by live claim T-1/c2") {
+		t.Fatal(result)
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM assignment WHERE ticket='T-1-c2'")
+	wantState(t, f, "0", "SELECT claim FROM ticket WHERE id='T-1-c2' AND owner IS NULL AND status='open'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='branch:T-1-c2/c1'")
+	wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE needs_worktree='T-1-c2/c1'")
+	if _, err := f.Store.DB.Exec("UPDATE ticket SET status='merged' WHERE id='T-1'"); err != nil {
+		t.Fatal(err)
+	}
+	assignTicket(t, f, "T-1-c2", "worker-3")
+}
+
+func TestBranchConfigDoesNotNeedGit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("JAX_HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	for _, text := range []string{"", "branch='task/{ticket}'\n", "branch='task/{ticket}/{claim}'\n"} {
+		writeFile(t, filepath.Join(home, "config.toml"), []byte(text))
+		if _, err := LoadConfig(); err != nil {
+			t.Fatalf("load without git: %v", err)
+		}
+	}
+	for _, pattern := range []string{"{ticket}.", "{ticket}//part", "{ticket}/part.lock/child", "{ticket}~bad", "{ticket}^bad", "{ticket}:bad", "{ticket}?bad", "{ticket}*bad", "{ticket}[bad", `{ticket}\bad`, "{ticket}@{bad}"} {
+		writeFile(t, filepath.Join(home, "config.toml"), []byte("branch='"+pattern+"'\n"))
+		if _, err := LoadConfig(); err == nil {
+			t.Errorf("accepted %q", pattern)
+		}
+	}
+}

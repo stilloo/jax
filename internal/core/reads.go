@@ -107,7 +107,15 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "%s claim=%d status=%s branch=%s worktree=%s stale=%t by=v%d\n", id, claim, status, branch, f.Worktree(id, claim), stale, by)
+			pending, err := setupPending(f.Store.DB, id, claim)
+			if err != nil {
+				return err
+			}
+			if pending {
+				fmt.Fprintf(out, "%s claim=%d status=%s branch=%s setup=setting up stale=%t by=v%d\n", id, claim, status, branch, stale, by)
+			} else {
+				fmt.Fprintf(out, "%s claim=%d status=%s branch=%s worktree=%s stale=%t by=v%d\n", id, claim, status, branch, f.Worktree(id, claim), stale, by)
+			}
 		} else {
 			fmt.Fprintf(out, "%s status=%s owner=%s claim=%d stale=%t by=v%d\n", id, status, assigned, claim, stale, by)
 		}

@@ -19,10 +19,12 @@ import (
 func (f Factory) Worktree(ticket string, claim int) string {
 	return filepath.Join(f.Store.Home, "worktrees", f.Store.Key, fmt.Sprintf("%s-c%d", ticket, claim))
 }
-func worktreeExists(path string) bool {
+
+var worktreeExists = func(path string) bool {
 	_, err := os.Stat(filepath.Join(path, ".git"))
 	return err == nil
 }
+
 func (f Factory) AfterCommit(ctx context.Context, req store.Request, effects []store.Effect) []error {
 	var warnings []error
 	blocked := map[string]bool{}
@@ -131,6 +133,18 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 	if err != nil {
 		return false, fmt.Errorf("outbox %d: %w", id, err)
 	}
+	if gate.Valid && gate.String != "" {
+		var superseded bool
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM assignment a JOIN ticket t ON t.id=a.ticket WHERE a.ticket||'/c'||a.claim=? AND (t.claim<>a.claim OR COALESCE(t.owner,'')<>? OR t.status IN ('merged','cancelled')))", gate.String, agent).Scan(&superseded); err != nil {
+			return false, err
+		}
+		if superseded {
+			if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error { _, err := tx.Exec("DELETE FROM outbox WHERE id=?", id); return err }); err != nil {
+				return false, err
+			}
+			return true, os.Remove(file.Name())
+		}
+	}
 	if restarting || rolePending {
 		return false, nil
 	}
@@ -141,14 +155,20 @@ func (f Factory) deliverOne(ctx context.Context, req store.Request, id int64) (b
 		return false, nil
 	}
 	if gate.Valid && gate.String != "" {
-		var pending bool
-		if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", "setup_pending:"+gate.String).Scan(&pending); err != nil {
+		separator := strings.LastIndex(gate.String, "/c")
+		if separator < 0 {
+			return false, fmt.Errorf("invalid worktree gate: %s", gate.String)
+		}
+		claim, err := strconv.Atoi(gate.String[separator+2:])
+		if err != nil {
 			return false, err
 		}
-		if pending || !worktreeExists(filepath.Join(f.Store.Home, "worktrees", f.Store.Key, strings.Replace(gate.String, "/c", "-c", 1))) {
-			return false, nil
+		ready, err := f.worktreeReady(gate.String[:separator], claim)
+		if err != nil || !ready {
+			return false, err
 		}
 	}
+
 	var marker int64
 	if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
 		return tx.QueryRow("INSERT INTO log(at,actor,command,ticket,kind,result,detail) VALUES(?,?,'deliver',?,'delivering','applied',?) RETURNING id", tx.At(), agent, ticket, fmt.Sprintf(`{"outbox":%d}`, id)).Scan(&marker)

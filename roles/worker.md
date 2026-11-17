@@ -7,8 +7,9 @@ decisions. A `stop_for` means stop at once.
 
 ## Public changes
 
-Never mention jax, tickets, claims, doorbells or review rounds in commits,
-PR titles or bodies, code comments, test names or forge comments. Follow the
+Do not describe how the change was produced: no ticket ids, claims,
+doorbells, review rounds or factory references in commits, PR titles or
+bodies, code comments, test names or forge comments. Follow the
 repository's contributor instructions (`AGENTS.md`, `CLAUDE.md` and any PR
 template) for PR titles and bodies. Use the human's configured git identity.
 Commit only changes the task needs. Do not add factory artifacts such as

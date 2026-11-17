@@ -271,6 +271,15 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	} else if !ok {
 		return "", store.Rejected{Reason: "worker is not available: " + target}
 	}
+	branch := resolveBranch(f.Config.Branch, id, t.Claim+1)
+	var collision string
+	err = tx.QueryRow(`SELECT a.ticket||'/c'||a.claim FROM assignment a JOIN ticket t ON t.id=a.ticket AND t.claim=a.claim JOIN kv k ON k.key='branch:'||a.ticket||'/c'||a.claim WHERE k.value=? AND t.status NOT IN ('merged','cancelled') LIMIT 1`, branch).Scan(&collision)
+	if err == nil {
+		return "", store.Rejected{Reason: fmt.Sprintf("branch %s is already used by live claim %s", branch, collision)}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
 	version, _, err := currentSpec(tx)
 	if err != nil {
 		return "", err
@@ -296,8 +305,13 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	if _, err := tx.Exec("UPDATE agent SET nudged_at=? WHERE name=?", tx.At(), target); err != nil {
 		return "", err
 	}
-	if err := setKV(tx, branchKey(id, claim), resolveBranch(f.Config.Branch, id, claim)); err != nil {
+	if err := setKV(tx, branchKey(id, claim), branch); err != nil {
 		return "", err
+	}
+	if len(f.Config.WorktreeSetup) > 0 {
+		if err := setKV(tx, setupPendingKey(id, claim), "pending"); err != nil {
+			return "", err
+		}
 	}
 	tx.AddEffect(store.Effect{Kind: "worktree", Ticket: id, Claim: claim})
 	if err := tx.Outbox(target, fmt.Sprintf("%s assigned, claim %d; run jax whoami", id, claim), fmt.Sprintf("%s/c%d", id, claim), id); err != nil {

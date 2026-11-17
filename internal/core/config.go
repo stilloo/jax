@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -193,7 +192,7 @@ func (c Config) validateBranch() error {
 		if strings.ContainsAny(name, "{}") {
 			return fmt.Errorf("unknown branch placeholder: %s", pattern)
 		}
-		if err := exec.Command("git", "check-ref-format", "--branch", name).Run(); err != nil {
+		if !validBranchName(name) {
 			return fmt.Errorf("invalid branch pattern: %s", pattern)
 		}
 	}
@@ -201,4 +200,23 @@ func (c Config) validateBranch() error {
 		return fmt.Errorf("branch claims must resolve to different names")
 	}
 	return nil
+}
+
+// Branch names follow Git's ref rules, with the additional branch-name
+// restriction against a leading dash.
+func validBranchName(name string) bool {
+	if name == "" || name == "@" || strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") {
+		return false
+	}
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f || strings.ContainsRune("~^:?*[\\", r) {
+			return false
+		}
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }

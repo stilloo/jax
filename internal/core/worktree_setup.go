@@ -16,12 +16,64 @@ import (
 
 var worktreeSetupTimeout = 10 * time.Minute
 
-func (f Factory) createWorktree(ctx context.Context, e store.Effect) error {
+func setupPendingKey(ticket string, claim int) string {
+	return fmt.Sprintf("setup_pending:%s/c%d", ticket, claim)
+}
+
+func setupPending(q SpecReader, ticket string, claim int) (bool, error) {
+	var pending bool
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", setupPendingKey(ticket, claim)).Scan(&pending)
+	return pending, err
+}
+
+// Check the tree before the marker: creation writes pending first and clears
+// it only after setup. Reading these in the opposite order can admit a new tree.
+func (f Factory) worktreeReady(ticket string, claim int) (bool, error) {
+	if !worktreeExists(f.Worktree(ticket, claim)) {
+		return false, nil
+	}
+	pending, err := setupPending(f.Store.DB, ticket, claim)
+	return !pending, err
+}
+
+func (f Factory) addWorktree(ctx context.Context, e store.Effect) error {
 	path := f.Worktree(e.Ticket, e.Claim)
+	var base string
+	if err := f.Store.DB.QueryRowContext(ctx, "SELECT base_sha FROM assignment WHERE ticket=? AND claim=?", e.Ticket, e.Claim).Scan(&base); err != nil {
+		return err
+	}
+	branch, err := f.TicketBranch(f.Store.DB, e.Ticket, e.Claim)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if _, err := repoGit(ctx, f.Store.RepoPath, "fetch", "-q", "origin"); err != nil {
+		return err
+	}
+	_, err = repoGit(ctx, f.Store.RepoPath, "worktree", "add", "-q", "-B", branch, path, base)
+	return err
+}
+
+func (f Factory) createWorktree(ctx context.Context, e store.Effect) error {
+	path := f.Worktree(e.Ticket, e.Claim)
+	pending, err := setupPending(f.Store.DB, e.Ticket, e.Claim)
+	if err != nil {
+		return err
+	}
+	if worktreeExists(path) && !pending {
+		return nil
+	}
+	if len(f.Config.WorktreeSetup) == 0 && !pending {
+		return f.addWorktree(ctx, e)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	// Lock the existing directory so setup leaves no per-claim lock files.
+	// Keeping its inode stable also prevents unlink/reopen races between retries.
+	lock, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -33,30 +85,19 @@ func (f Factory) createWorktree(ctx context.Context, e store.Effect) error {
 		return err
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	key := fmt.Sprintf("setup_pending:%s/c%d", e.Ticket, e.Claim)
-	var pending bool
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", key).Scan(&pending); err != nil {
+	pending, err = setupPending(f.Store.DB, e.Ticket, e.Claim)
+	if err != nil {
 		return err
 	}
 	if worktreeExists(path) && !pending {
 		return nil
 	}
-	branch, err := f.TicketBranch(f.Store.DB, e.Ticket, e.Claim)
-	if err != nil {
-		return err
-	}
-	var base, owner string
-	if err := f.Store.DB.QueryRowContext(ctx, "SELECT base_sha,owner FROM assignment WHERE ticket=? AND claim=?", e.Ticket, e.Claim).Scan(&base, &owner); err != nil {
-		return err
-	}
+	key := setupPendingKey(e.Ticket, e.Claim)
 	req := store.Request{Actor: "pass", Command: "worktree", Ticket: e.Ticket, Claim: e.Claim}
-	if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error {
-		if err := setKV(tx, branchKey(e.Ticket, e.Claim), branch); err != nil {
+	if !pending {
+		if err := f.Store.Bookkeep(ctx, req, func(tx *store.Tx) error { return setKV(tx, key, "pending") }); err != nil {
 			return err
 		}
-		return setKV(tx, key, "pending")
-	}); err != nil {
-		return err
 	}
 	// A process may have stopped during setup. Start again from the saved base.
 	if worktreeExists(path) {
@@ -64,13 +105,14 @@ func (f Factory) createWorktree(ctx context.Context, e store.Effect) error {
 			return err
 		}
 	}
-	if _, err := repoGit(ctx, f.Store.RepoPath, "fetch", "-q", "origin"); err != nil {
-		return err
-	}
-	if _, err := repoGit(ctx, f.Store.RepoPath, "worktree", "add", "-q", "-B", branch, path, base); err != nil {
+	if err := f.addWorktree(ctx, e); err != nil {
 		return err
 	}
 	if len(f.Config.WorktreeSetup) > 0 {
+		var owner string
+		if err := f.Store.DB.QueryRowContext(ctx, "SELECT owner FROM assignment WHERE ticket=? AND claim=?", e.Ticket, e.Claim).Scan(&owner); err != nil {
+			return err
+		}
 		err = f.runWorktreeSetup(ctx, path, owner)
 		if err != nil {
 			// Cleanup must still run after a setup timeout or caller cancellation.
@@ -79,7 +121,12 @@ func (f Factory) createWorktree(ctx context.Context, e store.Effect) error {
 			_, removeErr := repoGit(cleanCtx, f.Store.RepoPath, "worktree", "remove", "--force", path)
 			var branchErr error
 			if removeErr == nil {
-				_, branchErr = repoGit(cleanCtx, f.Store.RepoPath, "branch", "-D", "--", branch)
+				branch, err := f.TicketBranch(f.Store.DB, e.Ticket, e.Claim)
+				if err != nil {
+					branchErr = err
+				} else {
+					_, branchErr = repoGit(cleanCtx, f.Store.RepoPath, "branch", "-D", "--", branch)
+				}
 			}
 			cause := errors.Join(err, removeErr, branchErr)
 			itemErr := f.Store.Bookkeep(cleanCtx, req, func(tx *store.Tx) error {
@@ -131,6 +178,14 @@ func (f Factory) runWorktreeSetup(ctx context.Context, path, owner string) error
 	}
 	env := f.agentEnvironment(a)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	// LookPath uses the parent's PATH; resolve the command with the agent PATH.
 	if !strings.ContainsRune(argv[0], os.PathSeparator) {
 		cmd.Err = exec.ErrNotFound
@@ -153,6 +208,9 @@ func (f Factory) runWorktreeSetup(ctx context.Context, path, owner string) error
 	var tail setupTail
 	cmd.Stdout, cmd.Stderr = &tail, &tail
 	err = cmd.Run()
+	if (err != nil || ctx.Err() != nil) && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

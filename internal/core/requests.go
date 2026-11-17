@@ -24,6 +24,15 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 	if ok, _ := Allowed(actor, "req "+op, PermissionArgs{Owner: t.Owner, Claim: args.Claim, CurrentClaim: t.Claim}); !ok {
 		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
 	}
+	if op == "start" || op == "done" {
+		pending, err := setupPending(tx, id, args.Claim)
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			return "", store.Rejected{Reason: "claim is setting up"}
+		}
+	}
 	if op == "start" && t.Status == "in_progress" || op == "done" && t.Status == "done" && t.DoneRef.Valid && t.DoneRef.String == args.Ref && t.DoneSHA.Valid && t.DoneSHA.String == args.SHA || op == "reread" && t.SpecRead == args.Version {
 		return "no-op", nil
 	}

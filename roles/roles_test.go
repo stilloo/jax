@@ -422,7 +422,10 @@ func TestPublicChangeInstructions(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(data)
-			requireInstructions(t, text, "Never mention jax, tickets, claims, doorbells or review rounds in commits,", "PR titles or bodies, code comments, test names or forge comments.", "`owns` lists spec items, not files.")
+			if strings.Contains(text, "Never mention jax") {
+				t.Fatal("role forbids product terminology")
+			}
+			requireInstructions(t, text, "Do not describe how the change was produced: no ticket ids, claims,", "doorbells, review rounds or factory references in commits, PR titles or", "bodies, code comments, test names or forge comments.", "`owns` lists spec items, not files.")
 			if path == "worker.md" {
 				requireInstructions(t, text, "branch `whoami` names", "`AGENTS.md`, `CLAUDE.md` and any PR", "human's configured git identity", "Commit only changes the task needs", "unless the ticket body requests them", "Only when the ticket body requests a report")
 				if strings.Contains(text, "jax/<T>-c<n>") {
