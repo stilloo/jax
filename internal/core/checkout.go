@@ -118,6 +118,9 @@ func (f Factory) prepareCheckout(ctx context.Context, home string) (string, erro
 	if _, err := git("merge-base", "--is-ancestor", "HEAD", ref); err != nil {
 		return checkout, nil
 	}
+	if err := restoreManagedHooks(ctx, checkout); err != nil {
+		return "", err
+	}
 	if _, err := git("merge", "--ff-only", ref); err != nil {
 		return "", err
 	}

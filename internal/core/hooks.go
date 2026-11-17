@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -24,10 +25,48 @@ func WriteHookConfigs(key, agent string) error {
 	if err != nil {
 		return err
 	}
+	return writeHookConfigs(home, key, filepath.Join(home, "homes", key, agent, "repo", ".codex", "hooks.json"), nil)
+}
+
+func (f Factory) writeAgentHookConfigs(ctx context.Context, name string) error {
+	checkout := filepath.Join(f.Store.Home, "homes", f.Store.Key, name, "repo")
+	file := filepath.Join(checkout, ".codex", "hooks.json")
+	var base []byte
+	tracked := false
+	var err error
+	if f.Config.IsolateUserConfig {
+		file = filepath.Join(f.Store.Home, "profiles", "codex", "hooks.json")
+		base, err = os.ReadFile(file)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else if name != "timer" {
+		tracked, err = trackedHookFile(ctx, checkout)
+		if err != nil {
+			return err
+		}
+		if tracked {
+			base, err = gitOutput(ctx, checkout, "", nil, "show", ":.codex/hooks.json")
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if err := writeHookConfigs(f.Store.Home, f.Store.Key, file, base); err != nil {
+		return err
+	}
+	if tracked {
+		_, err := gitOutput(ctx, checkout, "", nil, "update-index", "--skip-worktree", "--", ".codex/hooks.json")
+		return err
+	}
+	return nil
+}
+
+func writeHookConfigs(home, key, codexFile string, base []byte) error {
 	command := "'" + strings.ReplaceAll(filepath.Join(home, "bin", "jax"), "'", "'\"'\"'") + "' __hook "
 	hooks := map[string]any{}
 	for event, op := range hookEvents {
-		group := map[string]any{"hooks": []any{map[string]string{"type": "command", "command": command + op}}}
+		group := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command + op}}}
 		if event == "PreToolUse" || event == "PostToolUse" {
 			group["matcher"] = "*"
 		}
@@ -41,8 +80,45 @@ func WriteHookConfigs(key, agent string) error {
 	if err := writeIfChanged(filepath.Join(home, "stores", key, "hooks", "claude.json"), append(claude, '\n')); err != nil {
 		return err
 	}
-	codex, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
-	return writeIfChanged(filepath.Join(home, "homes", key, agent, "repo", ".codex", "hooks.json"), append(codex, '\n'))
+	config := map[string]any{}
+	if len(base) > 0 {
+		if err := json.Unmarshal(base, &config); err != nil {
+			return fmt.Errorf("%s: %w", codexFile, err)
+		}
+		if config == nil {
+			return fmt.Errorf("%s: hooks config must be an object", codexFile)
+		}
+	}
+	combined := map[string]any{}
+	if existing, ok := config["hooks"]; ok {
+		var valid bool
+		combined, valid = existing.(map[string]any)
+		if !valid {
+			return fmt.Errorf("%s: hooks must be an object", codexFile)
+		}
+	}
+	for event, groups := range hooks {
+		entries := []any{}
+		if existing, ok := combined[event]; ok {
+			var valid bool
+			entries, valid = existing.([]any)
+			if !valid {
+				return fmt.Errorf("%s: hooks.%s must be an array", codexFile, event)
+			}
+		}
+		for _, group := range groups.([]any) {
+			if !slices.ContainsFunc(entries, func(existing any) bool { return reflect.DeepEqual(existing, group) }) {
+				entries = append(entries, group)
+			}
+		}
+		combined[event] = entries
+	}
+	config["hooks"] = combined
+	codex, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeIfChanged(codexFile, append(codex, '\n'))
 }
 func writeIfChanged(path string, data []byte) error {
 	old, err := os.ReadFile(path)

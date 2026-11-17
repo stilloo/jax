@@ -3,13 +3,16 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/stilloo/jax/internal/store"
+	"github.com/stilloo/jax/internal/trust"
 )
 
 func profileEnvKey(cli string) string {
@@ -50,16 +53,22 @@ func (f Factory) checkProfiles() error {
 	if !f.Config.IsolateUserConfig {
 		return nil
 	}
-	seen := map[string]bool{}
+	required := map[string]bool{}
 	for _, a := range f.Config.Agents {
-		if len(a.CLI) == 0 {
+		if len(a.CLI) > 0 {
+			cli := filepath.Base(a.CLI[0])
+			if profileEnvKey(cli) != "" {
+				required[cli] = true
+			}
+		}
+		if !f.Config.ResidentReviews() && (a.Role == "architect" || a.Role == "dispatcher") {
+			required["claude"], required["codex"] = true, true
+		}
+	}
+	for _, cli := range []string{"claude", "codex"} {
+		if !required[cli] {
 			continue
 		}
-		cli := filepath.Base(a.CLI[0])
-		if profileEnvKey(cli) == "" || seen[cli] {
-			continue
-		}
-		seen[cli] = true
 		ok, err := profileLoggedIn(f.Store.Home, cli)
 		if err != nil {
 			return err
@@ -69,6 +78,32 @@ func (f Factory) checkProfiles() error {
 		}
 	}
 	return nil
+}
+
+func (f Factory) prepareProfile(ctx context.Context, a AgentConfig) error {
+	if !f.Config.IsolateUserConfig {
+		return nil
+	}
+	cause := trust.DisablePersonalSkills(f.agentEnvironment(a))
+	itemCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	itemErr := f.Store.Bookkeep(itemCtx, store.Request{Actor: "pass", Command: "profile config"}, func(tx *store.Tx) error {
+		prefix := a.Name + ":"
+		if cause == nil {
+			_, err := tx.Exec("UPDATE item SET state='answered',answer='profile config succeeded',answered_by=?,answered_at=? WHERE kind='profile_config' AND state='open' AND substr(body,1,instr(body,':'))=?", tx.Actor(), tx.At(), prefix)
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE kind='profile_config' AND state='open' AND substr(body,1,instr(body,':'))=?)", prefix).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		_, err := addItem(tx, "profile_config", "", prefix+" "+cause.Error(), false)
+		return err
+	})
+	return errors.Join(cause, itemErr)
 }
 
 func (f Factory) Auth(ctx context.Context, actor Actor, cli string, in io.Reader, out, stderr io.Writer) error {

@@ -26,13 +26,17 @@ func DisablePersonalSkills(env map[string]string) error {
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		text := string(data)
-		start, end := strings.Index(text, skillsStart), strings.Index(text, skillsEnd)
-		if start >= 0 || end >= 0 {
-			if start < 0 || end < start || strings.Count(text, skillsStart) != 1 || strings.Count(text, skillsEnd) != 1 {
-				return fmt.Errorf("invalid jax skills block")
-			}
-			text = text[:start] + text[end+len(skillsEnd):]
+		base, _, err := splitSkillsBlock(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		var config map[string]any
+		meta, err := toml.Decode(string(base), &config)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if meta.IsDefined("skills", "config") && meta.Type("skills", "config") != "ArrayHash" {
+			return fmt.Errorf("%s: inline skills.config conflicts with jax skill overrides; use [[skills.config]] tables", file)
 		}
 		root := filepath.Join(setting(env, "HOME"), ".agents", "skills")
 		if setting(env, "HOME") == "" {
@@ -83,26 +87,37 @@ func DisablePersonalSkills(env map[string]string) error {
 			fmt.Fprintf(&block, "[[skills.config]]\npath = %s\nenabled = false\n", strconv.Quote(path))
 		}
 		block.WriteString(skillsEnd)
-		// Keep root settings before the array tables and existing tables after them.
-		// Parsing each prefix avoids mistaking a header inside a multiline value.
-		at, offset := len(text), 0
-		for _, line := range strings.SplitAfter(text, "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "[") {
-				var header, prefix map[string]any
-				_, headerErr := toml.Decode(line, &header)
-				_, prefixErr := toml.Decode(text[:offset+len(line)], &prefix)
-				if headerErr == nil && prefixErr == nil {
-					at = offset
-					break
-				}
-			}
-			offset += len(line)
-		}
-		result := text[:at] + block.String() + text[at:]
+		result := string(base) + block.String()
 		var valid map[string]any
 		if _, err := toml.Decode(result, &valid); err != nil {
 			return err
 		}
 		return atomicWrite(file, []byte(result))
 	})
+}
+
+// Keep the owned block outside trust edits so neither edit can consume the
+// other's separators. Accept a missing final newline from older trust releases.
+func splitSkillsBlock(data []byte) ([]byte, []byte, error) {
+	text := string(data)
+	begin, finish := strings.TrimPrefix(skillsStart, "\n"), strings.TrimSuffix(skillsEnd, "\n")
+	start, end := strings.Index(text, begin), strings.Index(text, finish)
+	if start < 0 && end < 0 {
+		return data, nil, nil
+	}
+	if start < 0 || end < start || strings.Count(text, begin) != 1 || strings.Count(text, finish) != 1 {
+		return nil, nil, fmt.Errorf("invalid jax skills block")
+	}
+	stop := end + len(finish)
+	if stop < len(text) {
+		if text[stop] != '\n' {
+			return nil, nil, fmt.Errorf("invalid jax skills block")
+		}
+		stop++
+	}
+	block := "\n" + text[start:end] + skillsEnd
+	if start > 0 && text[start-1] == '\n' {
+		start--
+	}
+	return []byte(text[:start] + text[stop:]), []byte(block), nil
 }

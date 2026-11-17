@@ -402,3 +402,16 @@ func TestArchitectIdentityFromHome(t *testing.T) {
 		t.Fatalf("actor=%+v, %v", actor, err)
 	}
 }
+
+func TestArchitectQueueUsesAbsoluteHomePath(t *testing.T) {
+	text := string(shipped(t, "architect.md"))
+	absolute := "`$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md`"
+	if strings.Contains(text, "`queue.md`") || strings.Count(text, absolute) < 5 || !strings.Contains(text, "parent is your absolute agent home") {
+		t.Fatal("architect queue does not consistently use its absolute home path")
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "/queue.md") && len(line) > 80 {
+			t.Fatal("queue instructions exceed line width", line)
+		}
+	}
+}

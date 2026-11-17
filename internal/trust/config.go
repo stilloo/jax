@@ -28,6 +28,7 @@ func decodeJSON(data []byte, value any) error {
 
 type document struct {
 	data                  []byte
+	skillsBlock           []byte
 	object                map[string]any
 	toml, indent, newline bool
 }
@@ -51,11 +52,17 @@ func readDocument(file string) (*document, error) {
 	if d.object == nil {
 		return nil, fmt.Errorf("config must be an object: %s", file)
 	}
+	if d.toml {
+		d.data, d.skillsBlock, err = splitSkillsBlock(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+	}
 	return d, nil
 }
 func (d *document) bytes() ([]byte, error) {
 	if d.toml {
-		return d.data, nil
+		return append(append([]byte(nil), d.data...), d.skillsBlock...), nil
 	}
 	var data []byte
 	var err error

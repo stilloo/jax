@@ -42,7 +42,7 @@ func spawnRequests(t *testing.T) []contract.SpawnReq {
 }
 
 func TestAgentCheckoutSpawnAndRespawn(t *testing.T) {
-	for _, state := range []string{"clean", "idea branch", "branch without commits", "dirty", "untracked", "local commits", "diverged", "detached", "existing clone"} {
+	for _, state := range []string{"clean", "idea branch", "branch without commits", "dirty", "untracked", "local commits", "ahead only", "diverged", "detached", "existing clone"} {
 		t.Run(state, func(t *testing.T) {
 			f := liveRuntime(t, remoteFactory(t))
 			home := filepath.Join(f.Store.Home, "homes", f.Store.Key, "worker-1")
@@ -100,7 +100,7 @@ func TestAgentCheckoutSpawnAndRespawn(t *testing.T) {
 				writeFile(t, filepath.Join(checkout, "tracked"), []byte("dirty"))
 			case "untracked":
 				writeFile(t, filepath.Join(checkout, "notes"), []byte("keep"))
-			case "local commits", "diverged":
+			case "local commits", "ahead only", "diverged":
 				gitSpec(t, checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "agent work")
 			case "detached":
 				gitSpec(t, checkout, "checkout", "--detach")
@@ -110,8 +110,10 @@ func TestAgentCheckoutSpawnAndRespawn(t *testing.T) {
 				writeFile(t, filepath.Join(repo, "new"), []byte("new"))
 				gitSpec(t, repo, "add", "new")
 			}
-			commitSpec(t, repo)
-			gitSpec(t, repo, "push", "origin", "HEAD")
+			if state != "ahead only" {
+				commitSpec(t, repo)
+				gitSpec(t, repo, "push", "origin", "HEAD")
+			}
 			tip := gitSpec(t, repo, "rev-parse", "HEAD")
 			t.Setenv("JAX_LIVE_STATE", "exited")
 			agentsPass(t, f)

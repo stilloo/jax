@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,16 @@ func TestIsolatedProfileSpawnEnvironmentTrustAndSkills(t *testing.T) {
 					t.Fatalf("requests=%v", requests)
 				}
 				req := requests[0]
+				if isolate {
+					for _, target := range []string{"claude", "codex"} {
+						if req.Env[profileEnvKey(target)] != filepath.Join(f.Store.Home, "profiles", target) {
+							t.Fatalf("environment=%v", req.Env)
+						}
+					}
+					if text := readFile(t, filepath.Join(f.Store.Home, "profiles", "codex", "config.toml")); !strings.Contains(text, skill) {
+						t.Fatal("subprocess skills not isolated", text)
+					}
+				}
 				key := profileEnvKey(cli)
 				if key == "" {
 					return
@@ -74,15 +85,20 @@ func TestIsolatedProfileSpawnEnvironmentTrustAndSkills(t *testing.T) {
 
 func TestProfileEnvironmentOnlyAddedWhenEnabled(t *testing.T) {
 	f := remoteFactory(t)
-	for _, cli := range []string{"claude", "codex", "agent"} {
-		a := AgentConfig{Name: "worker-1", CLI: []string{cli}}
+	for _, cli := range []string{"claude", "codex", "agent", ""} {
+		a := AgentConfig{Name: "worker-1"}
+		if cli != "" {
+			a.CLI = []string{cli}
+		}
 		if env := f.agentEnvironment(a); env["CODEX_HOME"] != "" || env["CLAUDE_CONFIG_DIR"] != "" {
 			t.Fatal(env)
 		}
 		f.Config.IsolateUserConfig = true
 		env := f.agentEnvironment(a)
-		if key := profileEnvKey(cli); key != "" && env[key] != filepath.Join(f.Store.Home, "profiles", cli) {
-			t.Fatal(env)
+		for _, target := range []string{"claude", "codex"} {
+			if env[profileEnvKey(target)] != filepath.Join(f.Store.Home, "profiles", target) {
+				t.Fatal(env)
+			}
 		}
 		f.Config.IsolateUserConfig = false
 	}
@@ -143,11 +159,109 @@ func TestIsolationConfigLoadsAndDefaultsOff(t *testing.T) {
 }
 
 func TestAuthRejectsAgentsBeforeRunningCLI(t *testing.T) {
+	isolatedCLIConfig(t)
 	f := remoteFactory(t)
+	fake := filepath.Join(t.TempDir(), "codex")
+	marker := filepath.Join(t.TempDir(), "auth-called")
+	t.Setenv("JAX_AUTH_MARKER", marker)
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntouch \"$JAX_AUTH_MARKER\"\nexit 93\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.Config.Agents[0].CLI = []string{fake}
 	for _, role := range []string{"worker", "architect", "dispatcher", "reviewer", "timer"} {
-		err := f.Auth(context.Background(), Actor{"agent", role}, "codex", nil, os.Stdout, os.Stderr)
+		err := f.Auth(context.Background(), Actor{"agent", role}, "codex", nil, io.Discard, io.Discard)
 		if store.ExitCode(err) != 3 {
 			t.Fatalf("role=%s err=%v", role, err)
 		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("agent ran authentication", err)
+		}
 	}
+}
+
+func TestSubprocessJudgesRequireBothProfiles(t *testing.T) {
+	for _, role := range []string{"architect", "dispatcher", "worker"} {
+		for _, mode := range []string{"subprocess", "resident"} {
+			t.Run(role+"/"+mode, func(t *testing.T) {
+				isolatedCLIConfig(t)
+				f := liveRuntime(t, remoteFactory(t))
+				f.Config.IsolateUserConfig = true
+				f.Config.Reviews = mode
+				f.Config.Agents = []AgentConfig{{Name: "worker-1", Role: role, CLI: []string{filepath.Join(t.TempDir(), "claude")}}}
+				writeFile(t, filepath.Join(f.Store.Home, "profiles", "claude", ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"fake"}}`))
+				result := control(t, f, Actor{"human", "human"}, "up", "", "")
+				needsCodex := mode == "subprocess" && role != "worker"
+				if needsCodex {
+					if result.Code != 3 || !strings.Contains(result.Result, "jax auth codex") || calls(t, "spawn") != 0 {
+						t.Fatalf("up=%+v", result)
+					}
+					writeFile(t, filepath.Join(f.Store.Home, "profiles", "codex", "auth.json"), []byte("{}"))
+					if result := control(t, f, Actor{"human", "human"}, "up", "", ""); result.Code != 0 {
+						t.Fatal(result)
+					}
+				} else if result.Code != 0 {
+					t.Fatal(result)
+				}
+			})
+		}
+	}
+}
+
+func TestIsolatedProfilesSurviveDownUpWithTwoAgents(t *testing.T) {
+	isolatedCLIConfig(t)
+	f := liveRuntime(t, remoteFactory(t))
+	f.Config.IsolateUserConfig = true
+	f.Config.Agents = []AgentConfig{{Name: "worker-1", Role: "worker", CLI: []string{filepath.Join(t.TempDir(), "claude")}}, {Name: "worker-2", Role: "worker", CLI: []string{filepath.Join(t.TempDir(), "codex")}}}
+	skill := filepath.Join(os.Getenv("HOME"), ".agents", "skills", "personal", "SKILL.md")
+	writeFile(t, skill, []byte("personal"))
+	writeFile(t, filepath.Join(f.Store.Home, "profiles", "claude", ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"fake"}}`))
+	writeFile(t, filepath.Join(f.Store.Home, "profiles", "codex", "auth.json"), []byte("{}"))
+	for cycle := 0; cycle < 3; cycle++ {
+		if result := control(t, f, Actor{"human", "human"}, "up", "", ""); result.Code != 0 {
+			t.Fatal(result)
+		}
+		agentsPass(t, f)
+		wantState(t, f, "2", "SELECT count(*) FROM agent WHERE name<>'timer' AND handle IS NOT NULL")
+		if result := control(t, f, Actor{"human", "human"}, "down", "", ""); result.Code != 0 {
+			t.Fatal(result)
+		}
+		config := readFile(t, filepath.Join(f.Store.Home, "profiles", "codex", "config.toml"))
+		if !strings.Contains(config, skill) || strings.Contains(config, "trust_level") {
+			t.Fatalf("profile=%s", config)
+		}
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='side_effect'")
+}
+
+func TestInlineSkillsFailureBlocksSpawnUntilRepaired(t *testing.T) {
+	isolatedCLIConfig(t)
+	f := liveRuntime(t, remoteFactory(t))
+	f.Config.IsolateUserConfig = true
+	f.Config.Agents[0].CLI = []string{filepath.Join(t.TempDir(), "codex")}
+	file := filepath.Join(f.Store.Home, "profiles", "codex", "config.toml")
+	original := "[skills]\nconfig = []\n"
+	writeFile(t, file, []byte(original))
+	for attempt := 0; attempt < 2; attempt++ {
+		warnings, err := f.passAgents(context.Background())
+		if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), file) {
+			t.Fatalf("warnings=%v error=%v", warnings, err)
+		}
+		if calls(t, "spawn") != 0 {
+			t.Fatal("spawned with conflicting skills config")
+		}
+		needs, err := f.NeedsYou(context.Background())
+		if err != nil || len(needs.Items) != 1 || needs.Items[0].Kind != "profile_config" || !strings.Contains(needs.Items[0].Body, "inline skills.config") || !strings.Contains(needs.Items[0].Body, file) {
+			t.Fatalf("needs-you=%+v error=%v", needs, err)
+		}
+		if readFile(t, file) != original {
+			t.Fatal("invalid profile changed")
+		}
+	}
+	wantState(t, f, "0:0", "SELECT spawn_gen||':'||restarts FROM agent WHERE name='worker-1'")
+	writeFile(t, file, []byte("model='chosen'\n"))
+	agentsPass(t, f)
+	if calls(t, "spawn") != 1 {
+		t.Fatal("profile repair not retried")
+	}
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='profile_config' AND state='answered' AND answer='profile config succeeded'")
 }

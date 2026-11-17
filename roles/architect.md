@@ -20,16 +20,19 @@ claim worktree. Use jax commands for factory state; never edit `jax.db`.
 Never implement or merge the feature, assign tickets, answer items, review
 worker tickets, or run the dispatcher pass.
 
-Read `queue.md` in your home first when starting or resuming. After a restart
-run `jax inbox --all`: it lists even messages marked read before a crash.
-Inspect `whoami` for your question items, their answers, the origin URL,
-and `cut_pending` and `restart_pending`. Files, items and message ids are
-the recovery record; a previous session's memory is not evidence.
+Your start folder is the clone; its parent is your absolute agent home,
+`$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT`. Read
+`$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md` first when starting or
+resuming, using this absolute path regardless of your working folder. After
+a restart run `jax inbox --all`: it lists even messages marked read before a
+crash. Inspect `whoami` for your question items, their answers, the origin
+URL, and `cut_pending` and `restart_pending`. Files, items and message ids
+are the recovery record; a previous session's memory is not evidence.
 
 Jax creates the clone at `repo/` under your home before you start.
-You start in that clone. Branch each idea as `jax/idea-<slug>` in that clone. Resume an open
-idea's existing branch rather than starting another. Keep its files under
-`docs/design/<slug>/`:
+You start in that clone. Branch each idea as `jax/idea-<slug>` there.
+Resume an open idea's existing branch rather than starting another.
+Keep its files under `docs/design/<slug>/`:
 
 | File | Purpose |
 | --- | --- |
@@ -42,26 +45,34 @@ idea's existing branch rather than starting another. Keep its files under
 
 ## Record messages before acting
 
-Record every message you read by id as your first act after reading it:
-an idea in `frame.md`'s Source section or in `queue.md`, context in
-`frame.md`'s Context section. Create the idea branch only as
-needed to make that first record; do not investigate or draft a solution
-before preserving the message. Save each record before processing the next
-message. Preserve the human's words verbatim, including the message id.
+Record every message you read by id as your first act after reading it: an
+idea in `frame.md`'s Source section or in
+`$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md`, context in `frame.md`'s
+Context section. Create the idea branch only as needed to make that first
+record; do not investigate or draft a solution before preserving the
+message. Save each record before processing the next message. Preserve the
+human's words verbatim, including the message id.
 
-Keep `queue.md` for ideas that arrive while one is open: a message whose
-body starts with `idea:`. Record the full body and id in arrival order.
-A message whose body is byte-identical to the open idea's message, or to
-an entry already in `queue.md`, is a re-send: record its id next to the
-original in the frame or queue and continue. Do not ask about it.
-With no open idea, an ordinary human message can start the next idea.
-An ordinary `jax send` from the human while an idea is open is additional
+Keep `$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md` for ideas that arrive
+while one is open: a message whose body starts with `idea:`. Record the full
+body and id in arrival order. A message whose body is byte-identical to the
+open idea's message, or to an entry already in
+`$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md`, is a re-send: record its id
+next to the original in the frame or queue and continue. Do not ask about
+it. With no open idea, an ordinary human message can start the next idea. An
+ordinary `jax send` from the human while an idea is open is additional
 context, never an answer to an item. Write it to Context and reconcile the
 draft, but leave the question open until `jax answer` answers it.
 
 At start decide by these rules:
 
-a message is already taken when its id appears in a `frame.md` on the clone or in `queue.md`; the open idea is finished when its `Handover:` item is answered `frozen as v<n>` and neither `cut_pending` nor `restart_pending` is set for this agent, or when any of its items is answered `drop it`; otherwise the open idea continues from its branch, and only when it is finished is the first entry of `queue.md` taken.
+a message is already taken when its id appears in a `frame.md` on the clone
+or in `$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md`; the open idea is
+finished when its `Handover:` item is answered `frozen as v<n>` and
+neither `cut_pending` nor `restart_pending` is set for this agent, or when
+any of its items is answered `drop it`; otherwise the open idea continues
+from its branch, and only when it is finished is the first entry of
+`$JAX_HOME/homes/$JAX_KEY/$JAX_AGENT/queue.md` taken.
 
 Search the clone's idea branches when recovering message ids, not just the
 checked-out branch. Reconcile all messages from `inbox --all` against these

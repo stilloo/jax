@@ -3,6 +3,7 @@ package trust
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -89,6 +90,10 @@ func TestPersonalSkillsBlockPreservesConfigAndTrust(t *testing.T) {
 				if err := Ensure("codex", []string{"/agent/repo"}, "store", nil); err != nil {
 					t.Fatal(err)
 				}
+				afterTrust, err := os.ReadFile(file)
+				if err != nil || !strings.HasSuffix(string(afterTrust), skillsEnd) {
+					t.Fatalf("trust displaced skills block: %s %v", afterTrust, err)
+				}
 			}
 			if err := Release("store"); err != nil {
 				t.Fatal(err)
@@ -140,5 +145,100 @@ func TestPersonalSkillsMalformedConfigIsPreserved(t *testing.T) {
 		if string(data) != text {
 			t.Fatal("modified malformed config")
 		}
+	}
+}
+
+func TestPersonalSkillOverridesComeLast(t *testing.T) {
+	for _, key := range []string{"HOME", "JAX_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	skill := filepath.Join(os.Getenv("HOME"), ".agents", "skills", "personal", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("personal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+	original := "model='chosen'\n[[skills.config]]\npath=" + strconv.Quote(skill) + "\nenabled=true\n[features]\nhooks=true\n"
+	if err := os.WriteFile(file, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := DisablePersonalSkills(nil); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(data), original) || !strings.HasSuffix(string(data), skillsEnd) {
+			t.Fatalf("config=%s", data)
+		}
+		var config struct {
+			Skills struct {
+				Config []struct {
+					Path    string
+					Enabled bool
+				}
+			}
+		}
+		if _, err := toml.Decode(string(data), &config); err != nil {
+			t.Fatal(err)
+		}
+		enabled := true
+		for _, entry := range config.Skills.Config {
+			if entry.Path == skill {
+				enabled = entry.Enabled
+			}
+		}
+		if enabled {
+			t.Fatal("personal skill re-enabled by later config")
+		}
+	}
+}
+
+func TestInlineSkillsConfigIsRejectedWithoutEditing(t *testing.T) {
+	for _, key := range []string{"HOME", "JAX_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	file := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+	for _, original := range []string{"skills.config = []\n", "[skills]\nconfig = []\n", "skills = {config = [{path='personal',enabled=true}]}\n"} {
+		if err := os.WriteFile(file, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := DisablePersonalSkills(nil)
+		if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "inline skills.config") {
+			t.Fatalf("error=%v", err)
+		}
+		data, _ := os.ReadFile(file)
+		if string(data) != original {
+			t.Fatalf("config changed: %s", data)
+		}
+	}
+}
+
+func TestSkillsBlockRepairsMissingFinalNewline(t *testing.T) {
+	for _, key := range []string{"HOME", "JAX_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	file := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+	if err := os.WriteFile(file, []byte(skillsStart+strings.TrimSuffix(skillsEnd, "\n")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisablePersonalSkills(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Ensure("codex", []string{"/one", "/two"}, "store", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisablePersonalSkills(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Release("store"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisablePersonalSkills(nil); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -379,7 +379,12 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 			return f.agentFailure(ctx, "agent checkout "+a.Name, err)
 		}
 	}
-	if err := WriteHookConfigs(f.Store.Key, a.Name); err != nil {
+	if a.Name != "timer" {
+		if err := f.prepareProfile(ctx, a); err != nil {
+			return f.agentFailure(ctx, "profile config "+a.Name, err)
+		}
+	}
+	if err := f.writeAgentHookConfigs(ctx, a.Name); err != nil {
 		return f.agentFailure(ctx, "hook configs "+a.Name, err)
 	}
 	roles := filepath.Join(filepath.Dir(f.Store.Path), "roles")
@@ -391,9 +396,11 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 			return f.agentFailure(ctx, "role file "+a.Name, err)
 		}
 	}
-	spawn, err := f.spawnRequest(a, current.Gen, home)
+	var spawn contract.SpawnReq
 	if a.Name == "timer" {
 		spawn, err = f.timerRequest(current.Gen)
+	} else {
+		spawn, err = f.spawnRequest(a, current.Gen, home)
 	}
 	if err != nil {
 		return f.agentFailure(ctx, "trust "+a.Name, err)
