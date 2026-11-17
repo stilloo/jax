@@ -153,19 +153,46 @@ func TestCheckoutFailureBlocksSpawnAndRetries(t *testing.T) {
 			}
 			gitSpec(t, target, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
 			before := calls(t, "spawn")
-			warnings, err := f.passAgents(context.Background())
-			if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "agent checkout worker-1") {
-				t.Fatalf("warnings=%v error=%v", warnings, err)
+			var itemID string
+			for attempt := 0; attempt < 2; attempt++ {
+				warnings, err := f.passAgents(context.Background())
+				if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "agent checkout worker-1") {
+					t.Fatalf("warnings=%v error=%v", warnings, err)
+				}
+				if calls(t, "spawn") != before {
+					t.Fatal("spawned without checkout")
+				}
+				wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='agent_checkout' AND state='open'")
+				needs, err := f.NeedsYou(context.Background())
+				if err != nil || len(needs.Items) != 1 {
+					t.Fatalf("needs-you=%+v error=%v", needs, err)
+				}
+				item := needs.Items[0]
+				if !strings.HasPrefix(item.Body, "worker-1: "+operation) || !strings.Contains(item.Body, "missing.git") {
+					t.Fatalf("item=%+v", item)
+				}
+				if attempt == 0 {
+					itemID = item.ID
+				} else if item.ID != itemID {
+					t.Fatal("failure not deduplicated")
+				}
 			}
-			if calls(t, "spawn") != before {
-				t.Fatal("spawned without checkout")
-			}
-			wantState(t, f, "1", "SELECT count(*) FROM log WHERE kind='side_effect' AND detail='agent checkout worker-1' AND result LIKE 'failed:%'")
+			wantState(t, f, "2", "SELECT count(*) FROM log WHERE kind='side_effect' AND detail='agent checkout worker-1' AND result LIKE 'failed:%'")
 			gitSpec(t, target, "remote", "set-url", "origin", origin)
+			// Checkout recovery closes the item even if runtime spawning still fails.
+			t.Setenv("JAX_LIVE_SPAWN_FAIL", "1")
 			agentsPass(t, f)
-			if calls(t, "spawn") != before+1 {
+			wantState(t, f, "answered:checkout succeeded:pass", "SELECT state||':'||answer||':'||answered_by FROM item WHERE id=? AND answered_at IS NOT NULL", itemID)
+			needs, err := f.NeedsYou(context.Background())
+			if err != nil || len(needs.Items) != 0 {
+				t.Fatalf("needs-you=%+v error=%v", needs, err)
+			}
+			t.Setenv("JAX_LIVE_SPAWN_FAIL", "")
+			agentsPass(t, f)
+			if calls(t, "spawn") != before+2 {
 				t.Fatal("checkout not retried")
 			}
+
 		})
 	}
 }
@@ -187,4 +214,48 @@ func TestCheckoutResolvesRelativeOrigin(t *testing.T) {
 	if got := gitSpec(t, requests[0].Cwd, "rev-parse", "HEAD"); got != gitSpec(t, repo, "rev-parse", "HEAD") {
 		t.Fatal(got)
 	}
+}
+
+func TestCheckoutFailureItemsFollowEachAgent(t *testing.T) {
+	f := liveRuntime(t, remoteFactory(t))
+	f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "worker-2", Role: "worker", CLI: []string{"agent"}})
+	repo := filepath.Dir(f.Store.RepoPath)
+	origin := gitSpec(t, repo, "remote", "get-url", "origin")
+	missing := filepath.Join(t.TempDir(), "missing-one.git")
+	gitSpec(t, repo, "remote", "set-url", "origin", missing)
+	agentsPass(t, f)
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='agent_checkout' AND state='open'")
+	first := specValue(t, f.Store.DB, "SELECT id FROM item WHERE body LIKE 'worker-1:%'")
+	missing = filepath.Join(t.TempDir(), "missing-two.git")
+	gitSpec(t, repo, "remote", "set-url", "origin", missing)
+	agentsPass(t, f)
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='agent_checkout'")
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE instr(body,?)>0", missing)
+	wantState(t, f, "4", "SELECT count(*) FROM log WHERE kind='side_effect' AND detail LIKE 'agent checkout %'")
+	if calls(t, "spawn") != 0 {
+		t.Fatal("spawned without a checkout")
+	}
+	execState(t, f, "UPDATE agent SET desired='stopped' WHERE name='worker-2'")
+	gitSpec(t, repo, "remote", "set-url", "origin", origin)
+	agentsPass(t, f)
+	needs, err := f.NeedsYou(context.Background())
+	if err != nil || len(needs.Items) != 1 || !strings.HasPrefix(needs.Items[0].Body, "worker-2:") {
+		t.Fatalf("needs-you=%+v error=%v", needs, err)
+	}
+	wantState(t, f, "answered", "SELECT state FROM item WHERE id=?", first)
+	execState(t, f, "UPDATE agent SET desired='running' WHERE name='worker-2'")
+	agentsPass(t, f)
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='agent_checkout' AND state='answered'")
+	// A later failure gets a new open item; recovered items remain in history.
+	checkout := filepath.Join(f.Store.Home, "homes", f.Store.Key, "worker-1", "repo")
+	gitSpec(t, checkout, "remote", "set-url", "origin", missing)
+	execState(t, f, "UPDATE agent SET desired='stopped' WHERE name='worker-2'")
+	t.Setenv("JAX_LIVE_STATE", "exited")
+	agentsPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='agent_checkout' AND state='open'")
+	wantState(t, f, "3", "SELECT count(*) FROM item WHERE kind='agent_checkout'")
+	wantState(t, f, "answered", "SELECT state FROM item WHERE id=?", first)
+	gitSpec(t, checkout, "remote", "set-url", "origin", origin)
+	agentsPass(t, f)
+	wantState(t, f, "3", "SELECT count(*) FROM item WHERE kind='agent_checkout' AND state='answered'")
 }

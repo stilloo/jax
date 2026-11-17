@@ -2,18 +2,48 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/stilloo/jax/internal/store"
 )
+
+func (f Factory) ensureAgentCheckout(ctx context.Context, name, home string) error {
+	_, cause := f.prepareCheckout(ctx, home)
+	// Keep failures visible even when Git stopped because the caller cancelled.
+	itemCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	itemErr := f.Store.Bookkeep(itemCtx, store.Request{Actor: "pass", Command: "agent checkout"}, func(tx *store.Tx) error {
+		prefix := name + ":"
+		if cause == nil {
+			_, err := tx.Exec("UPDATE item SET state='answered',answer='checkout succeeded',answered_by=?,answered_at=? WHERE kind='agent_checkout' AND state='open' AND substr(body,1,instr(body,':'))=?", tx.Actor(), tx.At(), prefix)
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE kind='agent_checkout' AND state='open' AND substr(body,1,instr(body,':'))=?)", prefix).Scan(&exists); err != nil {
+			return err
+		}
+		body := prefix + " " + cause.Error()
+		if exists {
+			_, err := tx.Exec("UPDATE item SET body=? WHERE kind='agent_checkout' AND state='open' AND substr(body,1,instr(body,':'))=?", body, prefix)
+			return err
+		}
+		_, err := addItem(tx, "agent_checkout", "", body, false)
+		return err
+	})
+	return errors.Join(cause, itemErr)
+}
 
 func (f Factory) prepareCheckout(ctx context.Context, home string) (string, error) {
 	checkout := filepath.Join(home, "repo")
 	if _, err := os.Stat(checkout); os.IsNotExist(err) {
 		origin, err := repoGit(ctx, f.Store.RepoPath, "remote", "get-url", "origin")
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("clone origin: %w", err)
 		}
 		staging, err := os.MkdirTemp(home, ".repo-*")
 		if err != nil {
@@ -25,7 +55,7 @@ func (f Factory) prepareCheckout(ctx context.Context, home string) (string, erro
 			source = filepath.Dir(source)
 		}
 		if _, err = gitOutput(ctx, source, "", nil, "clone", "--reference-if-able", f.Store.RepoPath, "--", strings.TrimSpace(string(origin)), staging); err != nil {
-			return "", err
+			return "", fmt.Errorf("clone: %w", err)
 		}
 		if err = os.Rename(staging, checkout); err != nil {
 			return "", err
@@ -60,7 +90,7 @@ func (f Factory) prepareCheckout(ctx context.Context, home string) (string, erro
 		}
 	}
 	if _, err := git("fetch", "origin"); err != nil {
-		return "", err
+		return "", fmt.Errorf("fetch origin: %w", err)
 	}
 	if _, err := git("remote", "set-head", "origin", "--auto"); err != nil {
 		return "", err

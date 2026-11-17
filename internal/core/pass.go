@@ -375,7 +375,7 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 		return f.agentFailure(ctx, "agent home "+a.Name, err)
 	}
 	if a.Name != "timer" {
-		if _, err := f.prepareCheckout(ctx, home); err != nil {
+		if err := f.ensureAgentCheckout(ctx, a.Name, home); err != nil {
 			return f.agentFailure(ctx, "agent checkout "+a.Name, err)
 		}
 	}

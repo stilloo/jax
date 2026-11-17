@@ -110,3 +110,36 @@ cli=[%q]
 		}
 	}
 }
+
+func TestCheckoutFailureNeedsYouRecovery(t *testing.T) {
+	h := newHarness(t)
+	h.write(filepath.Join(h.home, "config.toml"), `runtime='fake'
+forge='github'
+test_clock=true
+[[agent]]
+name='worker-1'
+role='worker'
+cli=['scripted-worker']
+`)
+	origin := h.git(h.repo, "remote", "get-url", "origin")
+	missing := filepath.Join(h.root, "missing.git")
+	h.git(h.repo, "remote", "set-url", "origin", missing)
+	for attempt := 0; attempt < 2; attempt++ {
+		h.pass()
+		needs := h.digest()
+		if len(needs.Items) != 1 || needs.Items[0].Kind != "agent_checkout" || !strings.HasPrefix(needs.Items[0].Body, "worker-1: clone:") || !strings.Contains(needs.Items[0].Body, missing) {
+			t.Fatalf("needs-you=%+v", needs)
+		}
+		h.want("1", "SELECT count(*) FROM item WHERE kind='agent_checkout'")
+		h.want("0", "SELECT count(*) FROM agent WHERE handle IS NOT NULL")
+	}
+	h.expectedSideEffects = "2"
+	h.want("2", "SELECT count(*) FROM log WHERE kind='side_effect' AND result LIKE 'failed:%' AND detail='agent checkout worker-1'")
+	h.git(h.repo, "remote", "set-url", "origin", origin)
+	h.pass()
+	if needs := h.digest(); len(needs.Items) != 0 {
+		t.Fatalf("needs-you=%+v", needs)
+	}
+	h.want("1", "SELECT count(*) FROM item WHERE kind='agent_checkout' AND state='answered' AND answer='checkout succeeded' AND answered_by='pass' AND answered_at IS NOT NULL")
+	h.want("1", "SELECT count(*) FROM agent WHERE name='worker-1' AND handle IS NOT NULL")
+}
