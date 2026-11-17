@@ -17,7 +17,7 @@ func TestHookConfigs(t *testing.T) {
 	if err := WriteHookConfigs("key", "worker-1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(home, "stores", "key", "hooks", "claude.json"), filepath.Join(home, "homes", "key", "worker-1", ".codex", "hooks.json")} {
+	for _, path := range []string{filepath.Join(home, "stores", "key", "hooks", "claude.json"), filepath.Join(home, "homes", "key", "worker-1", "repo", ".codex", "hooks.json")} {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

@@ -2,6 +2,7 @@ package drills
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ on='T-1 done at %s (17); review it'
 run=[['jax','list']]
 `, head, head))
 	h.assign("T-1", "worker-1")
-	h.ran("dispatcher", h.agentHome("dispatcher"), "jax", "list")
+	h.ran("dispatcher", filepath.Join(h.agentHome("dispatcher"), "repo"), "jax", "list")
 	for _, e := range h.events() {
 		if e.Op == "run" && strings.Join(e.Argv, " ") == "jax list" && !strings.Contains(e.Output, "T-1 status=done owner=worker-1") {
 			t.Fatal("dispatcher read uncommitted completion", e)

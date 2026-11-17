@@ -12,6 +12,7 @@ import (
 
 func liveRuntime(t *testing.T, f Factory) Factory {
 	t.Helper()
+	ensureTestOrigin(t, f)
 	f.Config.Runtime = "live"
 	f.Config.Agents = []AgentConfig{{Name: "worker-1", Role: "worker", CLI: []string{"agent"}}}
 	dir := t.TempDir()

@@ -275,6 +275,19 @@ func fakeFreezeRuntime(t *testing.T, f Factory) (Factory, string) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("JAX_FAKE_DIR", runtimeDir)
+	forge := `#!/bin/sh
+cat >/dev/null
+case "$1" in
+landed) printf '{"state":"open","head":"head"}';;
+checks) printf '{"state":"green"}';;
+capabilities) printf '{"contract":1,"ops":[]}';;
+*) printf '{}';;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "jax-forge-review-test"), []byte(forge), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.Config.Forge = "review-test"
 	f.Config.Runtime = "fake"
 	f.Config.TestClock = true
 	return f, runtimeDir
@@ -372,6 +385,7 @@ func TestFreezeRejectsInvalidTicketsWithoutWriting(t *testing.T) {
 func TestFreezeCutRestartsArchitect(t *testing.T) {
 	f, spec := cutFactory(t)
 	f, runtimeDir := fakeFreezeRuntime(t, f)
+	ensureTestOrigin(t, f)
 	f.Config.Agents = []AgentConfig{{Name: "architect", Role: "architect", CLI: []string{"agent"}}}
 	agentsPass(t, f)
 	setRuntimeState := func(value string) {

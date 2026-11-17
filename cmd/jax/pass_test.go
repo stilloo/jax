@@ -320,6 +320,7 @@ func TestPassCrashRecovery(t *testing.T) {
 	for _, hook := range []string{"after-spawn", "after-repairs"} {
 		t.Run(hook, func(t *testing.T) {
 			f := newCLIFixture(t)
+			attachCLIOrigin(t, f)
 			bin := filepath.Dir(f.binary)
 			if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "jax-runtime-fake"), "../jax-runtime-fake").CombinedOutput(); err != nil {
 				t.Fatalf("fake: %v %s", err, out)
@@ -394,6 +395,7 @@ func TestPassStaleNudge(t *testing.T) {
 }
 func TestPassAgentLifecycle(t *testing.T) {
 	f := newCLIFixture(t)
+	attachCLIOrigin(t, f)
 	bin := filepath.Dir(f.binary)
 	real := filepath.Join(bin, "real-fake")
 	if out, err := exec.Command("go", "build", "-o", real, "../jax-runtime-fake").CombinedOutput(); err != nil {
@@ -445,7 +447,7 @@ printf '%s' "$request" | "$JAX_TEST_FAKE_REAL" "$@"
 	paths, _ := filepath.Glob(filepath.Join(f.home, "stores", "*", "jax.db"))
 	key := filepath.Base(filepath.Dir(paths[0]))
 	home := filepath.Join(f.home, "homes", key, "worker-1")
-	if request.Name != "jax-"+key+"-worker-1-g0" || request.Cwd != home || strings.Join(request.Argv, " ") != "worker --flag" || request.Env["JAX_AGENT"] != "worker-1" || request.Env["KEY"] != "value" || len(request.TrustPaths) != 0 || request.Env["JAX_KEY"] != key || request.Env["JAX_HOME"] != f.home {
+	if request.Name != "jax-"+key+"-worker-1-g0" || request.Cwd != filepath.Join(home, "repo") || strings.Join(request.Argv, " ") != "worker --flag" || request.Env["JAX_AGENT"] != "worker-1" || request.Env["KEY"] != "value" || len(request.TrustPaths) != 0 || request.Env["JAX_KEY"] != key || request.Env["JAX_HOME"] != f.home {
 		t.Fatalf("spawn request=%+v", request)
 	}
 	if got := cliValue(t, db, "SELECT family FROM agent WHERE name='worker-1'"); got != "openai" {

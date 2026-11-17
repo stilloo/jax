@@ -21,6 +21,16 @@ func gitCLI(t *testing.T, dir string, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+func attachCLIOrigin(t *testing.T, f cliFixture) string {
+	t.Helper()
+	origin := t.TempDir()
+	gitCLI(t, origin, "init", "--bare", "-q")
+	gitCLI(t, f.repo, "remote", "add", "origin", origin)
+	gitCLI(t, f.repo, "push", "-qu", "origin", "HEAD")
+	gitCLI(t, origin, "symbolic-ref", "HEAD", "refs/heads/"+gitCLI(t, f.repo, "symbolic-ref", "--short", "HEAD"))
+	return origin
+}
+
 func liveCLIFixture(t *testing.T) (cliFixture, string) {
 	t.Helper()
 	f := newCLIFixture(t)
@@ -28,12 +38,7 @@ func liveCLIFixture(t *testing.T) (cliFixture, string) {
 	if out, err := exec.Command("go", "build", "-o", fake, "../jax-runtime-fake").CombinedOutput(); err != nil {
 		t.Fatalf("fake build: %v: %s", err, out)
 	}
-	origin := t.TempDir()
-	gitCLI(t, origin, "init", "--bare", "-q")
-	gitCLI(t, f.repo, "remote", "add", "origin", origin)
-	gitCLI(t, f.repo, "push", "-qu", "origin", "HEAD")
-	branch := gitCLI(t, f.repo, "symbolic-ref", "--short", "HEAD")
-	gitCLI(t, origin, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	attachCLIOrigin(t, f)
 	config := filepath.Join(f.home, "config.toml")
 	file, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {

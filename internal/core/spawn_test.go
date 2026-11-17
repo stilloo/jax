@@ -52,7 +52,7 @@ func TestSpawnRequestArgvEnvAndTrust(t *testing.T) {
 				if !reflect.DeepEqual(req.Argv, want) || !reflect.DeepEqual(a.CLI, original) || a.Env["JAX_AGENT"] != "wrong" {
 					t.Fatalf("argv=%v want=%v", req.Argv, want)
 				}
-				if req.Name != "jax-"+f.Store.Key+"-worker-1-g2" || req.Cwd != home || req.Headless || req.Env["JAX_AGENT"] != a.Name || req.Env["JAX_KEY"] != f.Store.Key || req.Env["JAX_HOME"] != f.Store.Home || req.Env["KEEP"] != "value" {
+				if req.Name != "jax-"+f.Store.Key+"-worker-1-g2" || req.Cwd != filepath.Join(home, "repo") || req.Headless || req.Env["JAX_AGENT"] != a.Name || req.Env["JAX_KEY"] != f.Store.Key || req.Env["JAX_HOME"] != f.Store.Home || req.Env["KEEP"] != "value" {
 					t.Fatalf("request=%+v", req)
 				}
 				if cli != "echo" {

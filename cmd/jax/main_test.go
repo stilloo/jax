@@ -11,6 +11,7 @@ var commandCases = []struct {
 	args  []string
 	flags []string
 }{
+	{"auth", []string{"auth", "codex"}, nil},
 	{"peek", []string{"peek", "worker-1"}, []string{"lines"}},
 	{"send", []string{"send", "worker-1", "hi"}, []string{"expect", "reply-to", "ticket"}},
 	{"inbox", []string{"inbox"}, nil},

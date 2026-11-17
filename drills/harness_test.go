@@ -74,6 +74,9 @@ func newHarness(t *testing.T) *harness {
 	for name, pkg := range map[string]string{"jax": "./cmd/jax", "jax-runtime-fake": "./cmd/jax-runtime-fake", "gh": "./drills/fakegh", "jax-forge-git": "./cmd/jax-forge-git", "jax-forge-github": "./cmd/jax-forge-github"} {
 		h.exec(tree, false, 0, "go", "build", "-o", filepath.Join(h.bin, name), pkg)
 	}
+	for _, key := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		h.env[key] = t.TempDir()
+	}
 	h.env["PATH"] = h.bin + string(os.PathListSeparator) + h.env["PATH"]
 	h.env["JAX_HOME"], h.env["JAX_FAKE_DIR"] = h.home, h.fake
 	h.env["JAX_FAKE_GH"], h.env["JAX_FAKE_GH_REMOTE"] = h.github, h.origin

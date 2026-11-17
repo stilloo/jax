@@ -26,8 +26,8 @@ Inspect `whoami` for your question items, their answers, the origin URL,
 and `cut_pending` and `restart_pending`. Files, items and message ids are
 the recovery record; a previous session's memory is not evidence.
 
-Clone the origin printed by `whoami` into `repo/` under your home on first
-use. Branch each idea as `jax/idea-<slug>` in that clone. Resume an open
+Jax creates the clone at `repo/` under your home before you start.
+You start in that clone. Branch each idea as `jax/idea-<slug>` in that clone. Resume an open
 idea's existing branch rather than starting another. Keep its files under
 `docs/design/<slug>/`:
 
@@ -44,7 +44,7 @@ idea's existing branch rather than starting another. Keep its files under
 
 Record every message you read by id as your first act after reading it:
 an idea in `frame.md`'s Source section or in `queue.md`, context in
-`frame.md`'s Context section. Bootstrap the clone and idea branch only as
+`frame.md`'s Context section. Create the idea branch only as
 needed to make that first record; do not investigate or draft a solution
 before preserving the message. Save each record before processing the next
 message. Preserve the human's words verbatim, including the message id.

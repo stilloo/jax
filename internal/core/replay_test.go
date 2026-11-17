@@ -16,6 +16,7 @@ import (
 
 func sessionRuntime(t *testing.T, f Factory) Factory {
 	t.Helper()
+	ensureTestOrigin(t, f)
 	f.Config.Runtime = "session"
 	f.Config.Agents = []AgentConfig{{Name: "worker-1", Role: "worker", Family: "openai", CLI: []string{"agent"}}}
 	dir := t.TempDir()
@@ -27,7 +28,7 @@ case "$1" in
 status) printf '{"state":"%s"}' "$JAX_TEST_SESSION_STATE";;
 spawn)
 test -f "$JAX_HOME/stores/$JAX_TEST_KEY/hooks/claude.json" || exit 1
-test -f "$JAX_HOME/homes/$JAX_TEST_KEY/worker-1/.codex/hooks.json" || exit 1
+test -f "$JAX_HOME/homes/$JAX_TEST_KEY/worker-1/repo/.codex/hooks.json" || exit 1
 test -f "$JAX_HOME/stores/$JAX_TEST_KEY/roles/worker.md" || exit 1
 test -f "$JAX_HOME/stores/$JAX_TEST_KEY/roles/dispatcher.md" || exit 1
 name=$(printf '%s' "$request" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')

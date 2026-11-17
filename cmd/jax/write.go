@@ -66,6 +66,13 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	if err != nil {
 		return fail(err)
 	}
+	if name == "auth" {
+		err := factory.Auth(ctx, actor, flags.Arg(0), os.Stdin, out, stderr)
+		if err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	if name == "pass" {
 		allowed, violation := core.Allowed(actor, "pass", core.PermissionArgs{})
 		request := store.Request{Actor: actor.Name, Command: "pass", Detail: detail}

@@ -27,13 +27,18 @@ func (f Factory) spawnRequest(a AgentConfig, gen int, home string) (contract.Spa
 		}
 		argv = append(argv, "--settings", filepath.Join(f.Store.Home, "stores", f.Store.Key, "hooks", "claude.json"), "--add-dir", worktrees)
 	case "codex":
+		if f.Config.IsolateUserConfig {
+			if err := trust.DisablePersonalSkills(env); err != nil {
+				return contract.SpawnReq{}, err
+			}
+		}
 		if a.Model != "" {
 			argv = append(argv, "-m", a.Model)
 		}
 		argv = append(argv, "--dangerously-bypass-hook-trust", "-c", "check_for_update_on_startup=false")
 	}
-	req := contract.SpawnReq{Name: fmt.Sprintf("jax-%s-%s-g%d", f.Store.Key, a.Name, gen), Cwd: home, Argv: argv, Env: env}
-	return req, trust.Ensure(cli, []string{home, worktrees}, f.Store.Key, env)
+	req := contract.SpawnReq{Name: fmt.Sprintf("jax-%s-%s-g%d", f.Store.Key, a.Name, gen), Cwd: filepath.Join(home, "repo"), Argv: argv, Env: env}
+	return req, trust.Ensure(cli, []string{home, filepath.Join(home, "repo"), worktrees}, f.Store.Key, env)
 }
 
 func (f Factory) agentEnvironment(a AgentConfig) map[string]string {
@@ -54,5 +59,10 @@ func (f Factory) agentEnvironment(a AgentConfig) map[string]string {
 	}
 	env["JAX_AGENT"], env["JAX_KEY"] = a.Name, f.Store.Key
 	env["JAX_HOME"] = f.Store.Home
+	if f.Config.IsolateUserConfig && len(a.CLI) > 0 {
+		if key := profileEnvKey(filepath.Base(a.CLI[0])); key != "" {
+			env[key] = filepath.Join(f.Store.Home, "profiles", filepath.Base(a.CLI[0]))
+		}
+	}
 	return env
 }

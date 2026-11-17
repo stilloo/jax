@@ -26,6 +26,9 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		}
 	}
 	if command == "up" {
+		if err := f.checkProfiles(); err != nil {
+			return "", err
+		}
 		if !f.Config.ResidentReviews() {
 			rows, err := tx.Query("SELECT id FROM review_set WHERE state IN ('open','complete') ORDER BY rowid")
 			var sets []string

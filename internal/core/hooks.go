@@ -42,7 +42,7 @@ func WriteHookConfigs(key, agent string) error {
 		return err
 	}
 	codex, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
-	return writeIfChanged(filepath.Join(home, "homes", key, agent, ".codex", "hooks.json"), append(codex, '\n'))
+	return writeIfChanged(filepath.Join(home, "homes", key, agent, "repo", ".codex", "hooks.json"), append(codex, '\n'))
 }
 func writeIfChanged(path string, data []byte) error {
 	old, err := os.ReadFile(path)

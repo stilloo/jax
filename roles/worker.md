@@ -18,7 +18,8 @@ A ticket's `owns` lists spec items, not files.
 
 ## Work and completion
 
-Change directory into the worktree `whoami` names and work only there. Read
+You start in a repository clone under your agent home. Change directory
+into the claim worktree `whoami` names and work only there. Read
 the spec at the printed path. Run `jax req start <T> --claim n` before the
 first commit. Commit and push to the branch `whoami` names. The `forge` line of
 `whoami` names the store's forge. With `forge github`, open a PR for that

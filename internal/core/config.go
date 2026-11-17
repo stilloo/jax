@@ -17,17 +17,18 @@ import (
 const defaultPassEvery = "2m"
 
 type Config struct {
-	Branch        string            `toml:"branch"`
-	PublishReady  *bool             `toml:"publish_ready"`
-	WorktreeSetup []string          `toml:"worktree_setup"`
-	Reviews       string            `toml:"reviews"`
-	Forge         string            `toml:"forge"`
-	ForgeEnv      map[string]string `toml:"forge_env"`
-	Runtime       string            `toml:"runtime"`
-	ExportRemote  string            `toml:"export_remote"`
-	PassEvery     string            `toml:"pass_every"`
-	TestClock     bool              `toml:"test_clock"`
-	Agents        []AgentConfig     `toml:"agent"`
+	IsolateUserConfig bool              `toml:"isolate_user_config"`
+	Branch            string            `toml:"branch"`
+	PublishReady      *bool             `toml:"publish_ready"`
+	WorktreeSetup     []string          `toml:"worktree_setup"`
+	Reviews           string            `toml:"reviews"`
+	Forge             string            `toml:"forge"`
+	ForgeEnv          map[string]string `toml:"forge_env"`
+	Runtime           string            `toml:"runtime"`
+	ExportRemote      string            `toml:"export_remote"`
+	PassEvery         string            `toml:"pass_every"`
+	TestClock         bool              `toml:"test_clock"`
+	Agents            []AgentConfig     `toml:"agent"`
 }
 type AgentConfig struct {
 	Name       string            `toml:"name"`

@@ -2,6 +2,7 @@ package drills
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -62,7 +63,7 @@ run=[['jax','req','start','T-1','--claim','1']]
 			}
 			h.want("1", "SELECT count(*) FROM review_round WHERE verdict='stalled'")
 			h.want("2", "SELECT count(*) FROM log WHERE kind='hook' AND actor='worker-1' AND result='prompt'")
-			h.want(h.agentHome("worker-1"), "SELECT last_hook_cwd FROM agent WHERE name='worker-1'")
+			h.want(filepath.Join(h.agentHome("worker-1"), "repo"), "SELECT last_hook_cwd FROM agent WHERE name='worker-1'")
 			h.want("T-1/c1:stall", "SELECT stop_for FROM agent WHERE name='worker-1'")
 			h.want("1", "SELECT count(*) FROM outbox WHERE text='review of T-1 stalled; stop work on T-1' AND ticket IS NULL")
 

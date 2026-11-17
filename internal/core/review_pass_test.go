@@ -17,6 +17,7 @@ import (
 func reviewerRuntime(t *testing.T) (Factory, string) {
 	t.Helper()
 	f, dir := fakeFreezeRuntime(t, residentFactory(t))
+	ensureTestOrigin(t, f)
 	var agents []AgentConfig
 	for _, a := range f.Config.Agents {
 		if a.Role == "reviewer" {
@@ -66,6 +67,9 @@ func fakeReviewerState(t *testing.T, f Factory, dir, name, value string) {
 }
 func TestReviewersSpawnAssignPostAndComplete(t *testing.T) {
 	f, dir := reviewerRuntime(t)
+	if err := f.createWorktree(context.Background(), store.Effect{Ticket: "T-1", Claim: 1}); err != nil {
+		t.Fatal(err)
+	}
 	worktrees := gitSpec(t, filepath.Dir(f.Store.RepoPath), "worktree", "list", "--porcelain")
 	requestSet(t, f, 1, 2, "head", 0)
 	// The full pass must include review assignment after spawning agents.
@@ -88,13 +92,13 @@ func TestReviewersSpawnAssignPostAndComplete(t *testing.T) {
 	for _, a := range f.Config.Agents {
 		handle := specValue(t, f.Store.DB, "SELECT handle FROM agent WHERE name=?", a.Name)
 		got := state[handle]
-		if got.Cwd != filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name) || len(got.Doorbells) != 2 || !strings.Contains(got.Doorbells[0], "roles/reviewer.md") || !strings.HasPrefix(got.Doorbells[1], "review RV-") {
+		if got.Cwd != filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name, "repo") || len(got.Doorbells) != 2 || !strings.Contains(got.Doorbells[0], "roles/reviewer.md") || !strings.HasPrefix(got.Doorbells[1], "review RV-") {
 			t.Fatalf("spawn %+v", got)
 		}
 	}
 	for _, a := range f.Config.Agents {
-		if _, err := os.Stat(filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name, "repo")); !os.IsNotExist(err) {
-			t.Fatalf("reviewer clone created by factory: %v", err)
+		if _, err := os.Stat(filepath.Join(f.Store.Home, "homes", f.Store.Key, a.Name, "repo")); err != nil {
+			t.Fatalf("reviewer clone missing: %v", err)
 		}
 	}
 	if got := gitSpec(t, filepath.Dir(f.Store.RepoPath), "worktree", "list", "--porcelain"); got != worktrees {
@@ -351,6 +355,7 @@ func TestReviewerCrashLimitRequiresHumanStart(t *testing.T) {
 }
 func TestReviewerRoleFileAndRefresh(t *testing.T) {
 	f, _ := fakeFreezeRuntime(t, residentFactory(t))
+	ensureTestOrigin(t, f)
 	f.Config.Agents = f.Config.Agents[len(f.Config.Agents)-2:]
 	role := filepath.Join(f.Store.Home, "reviewer-custom.md")
 	if err := os.WriteFile(role, []byte("Custom reviewer"), 0600); err != nil {

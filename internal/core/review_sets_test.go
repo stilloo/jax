@@ -555,6 +555,7 @@ func TestFreezeRecordsCompletedSpecReviews(t *testing.T) {
 
 func TestReviewSizeExceedingPoolWaitsAndCompletesAfterWaiver(t *testing.T) {
 	f, _ := fakeFreezeRuntime(t, residentFactory(t))
+	ensureTestOrigin(t, f)
 	var agents []AgentConfig
 	for _, a := range f.Config.Agents {
 		if a.Role == "reviewer" && a.Name != "claude-r2" {

@@ -374,6 +374,11 @@ func (f Factory) spawnAgent(ctx context.Context, a AgentConfig) error {
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return f.agentFailure(ctx, "agent home "+a.Name, err)
 	}
+	if a.Name != "timer" {
+		if _, err := f.prepareCheckout(ctx, home); err != nil {
+			return f.agentFailure(ctx, "agent checkout "+a.Name, err)
+		}
+	}
 	if err := WriteHookConfigs(f.Store.Key, a.Name); err != nil {
 		return f.agentFailure(ctx, "hook configs "+a.Name, err)
 	}

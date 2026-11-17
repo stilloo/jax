@@ -42,6 +42,9 @@ func newCLIFixture(t *testing.T) cliFixture {
 	if err := os.WriteFile(filepath.Join(f.home, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		f.env = append(f.env, key+"="+t.TempDir())
+	}
 	return f
 }
 func (f cliFixture) run(t *testing.T, actor string, code int, args ...string) string {
