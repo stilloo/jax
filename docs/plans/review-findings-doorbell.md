@@ -55,3 +55,4 @@ a minute.
 
 | Step | Result |
 |---|---|
+| Build | `09a3b53`: owner doorbell on a `continue` round, open findings in the worker's `whoami`, worker and dispatcher role sentences; make test green; the doorbell test fails on the previous `review.go`. |
