@@ -84,7 +84,10 @@ func (f Factory) prepareProfile(ctx context.Context, a AgentConfig) error {
 	if !f.Config.IsolateUserConfig {
 		return nil
 	}
-	cause := trust.DisablePersonalSkills(f.agentEnvironment(a))
+	cause := errors.Join(
+		trust.DisablePersonalSkills(f.agentEnvironment(a)),
+		trust.ExcludeAncestorClaudeInstructions(f.Store.Home),
+	)
 	itemCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	itemErr := f.Store.Bookkeep(itemCtx, store.Request{Actor: "pass", Command: "profile config"}, func(tx *store.Tx) error {

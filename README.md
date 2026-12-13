@@ -242,7 +242,7 @@ To run agents under a separate jax profile instead:
 isolate_user_config = true
 ```
 
-Then log the profiles in, once per machine:
+Then log the profiles in for this `JAX_HOME`:
 
 ```sh
 jax auth claude    # starts claude in the jax profile; run /login, then exit
@@ -254,6 +254,9 @@ jax auth codex     # runs codex login in the jax profile
   this is one login each, not one per agent.
 - Every agent gets both profiles, so review judges an agent starts with the
   other CLI use them too.
+- Personal `CLAUDE.md` files in folders above `$JAX_HOME` are excluded for agents.
+- A profile login belongs to its exact folder path, so each `JAX_HOME` needs
+  its own `jax auth`; a symlinked profile reads as logged out.
 - Your personal skills under `~/.agents/skills` are switched off in the
   Codex profile, and jax writes its trust entries and hooks into the
   profiles instead of your own files.

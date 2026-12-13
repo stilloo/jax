@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -29,6 +32,10 @@ func TestIsolatedProfileSpawnEnvironmentTrustAndSkills(t *testing.T) {
 					instruction = "CLAUDE.md"
 				}
 				writeFile(t, filepath.Join(profile, instruction), []byte("shared instructions"))
+				settings := filepath.Join(f.Store.Home, "profiles", "claude", "settings.json")
+				if isolate {
+					writeFile(t, settings, []byte(`{"theme":"dark","claudeMdExcludes":["/human/custom.md"]}`))
+				}
 				agentsPass(t, f)
 				requests := spawnRequests(t)
 				if len(requests) != 1 {
@@ -44,6 +51,43 @@ func TestIsolatedProfileSpawnEnvironmentTrustAndSkills(t *testing.T) {
 					if text := readFile(t, filepath.Join(f.Store.Home, "profiles", "codex", "config.toml")); !strings.Contains(text, skill) {
 						t.Fatal("subprocess skills not isolated", text)
 					}
+					first := readFile(t, settings)
+					var config struct {
+						Theme    string
+						Excludes []string `json:"claudeMdExcludes"`
+					}
+					if err := json.Unmarshal([]byte(first), &config); err != nil {
+						t.Fatal(err)
+					}
+					real, err := filepath.EvalSymlinks(f.Store.Home)
+					if err != nil {
+						t.Fatal(err)
+					}
+					paths := map[string]bool{}
+					for _, root := range []string{f.Store.Home, real} {
+						for dir := root; filepath.Dir(dir) != dir; {
+							dir = filepath.Dir(dir)
+							for _, name := range []string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/**"} {
+								paths[filepath.Join(dir, name)] = true
+							}
+						}
+					}
+					var ancestors []string
+					for path := range paths {
+						ancestors = append(ancestors, path)
+					}
+					sort.Strings(ancestors)
+					want := append([]string{"/human/custom.md"}, ancestors...)
+					if config.Theme != "dark" || !slices.Equal(config.Excludes, want) {
+						t.Fatalf("settings=%s want excludes=%q", first, want)
+					}
+					t.Setenv("JAX_LIVE_STATE", "exited")
+					agentsPass(t, f)
+					if calls(t, "spawn") != 2 || readFile(t, settings) != first {
+						t.Fatal("respawn changed Claude exclusions")
+					}
+				} else if _, err := os.Stat(settings); !os.IsNotExist(err) {
+					t.Fatalf("profile settings touched without isolation: %v", err)
 				}
 				key := profileEnvKey(cli)
 				if key == "" {
@@ -264,4 +308,64 @@ func TestInlineSkillsFailureBlocksSpawnUntilRepaired(t *testing.T) {
 		t.Fatal("profile repair not retried")
 	}
 	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='profile_config' AND state='answered' AND answer='profile config succeeded'")
+}
+
+func TestClaudeExcludesFailureBlocksSpawnUntilRepaired(t *testing.T) {
+	for _, cli := range []string{"claude", "codex"} {
+		t.Run(cli, func(t *testing.T) {
+			isolatedCLIConfig(t)
+			f := liveRuntime(t, remoteFactory(t))
+			f.Config.IsolateUserConfig = true
+			f.Config.Agents[0].CLI = []string{filepath.Join(t.TempDir(), cli)}
+			file := filepath.Join(f.Store.Home, "profiles", "claude", "settings.json")
+			original := `{"claudeMdExcludes":"custom"}`
+			writeFile(t, file, []byte(original))
+			skills := filepath.Join(f.Store.Home, "profiles", "codex", "config.toml")
+			if cli == "codex" {
+				writeFile(t, skills, []byte("[skills]\nconfig = []\n"))
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				warnings, err := f.passAgents(context.Background())
+				if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), file) {
+					t.Fatalf("warnings=%v error=%v", warnings, err)
+				}
+				if calls(t, "spawn") != 0 {
+					t.Fatal("spawned with invalid Claude exclusions")
+				}
+				needs, err := f.NeedsYou(context.Background())
+				if err != nil || len(needs.Items) != 1 || needs.Items[0].Kind != "profile_config" || !strings.Contains(needs.Items[0].Body, "claudeMdExcludes must be an array of strings") || !strings.Contains(needs.Items[0].Body, file) {
+					t.Fatalf("needs-you=%+v error=%v", needs, err)
+				}
+				if cli == "codex" && !strings.Contains(needs.Items[0].Body, "inline skills.config") {
+					t.Fatal("skills failure missing from shared profile item", needs.Items[0])
+				}
+				if readFile(t, file) != original {
+					t.Fatal("invalid profile settings changed")
+				}
+			}
+			wantState(t, f, "0:0", "SELECT spawn_gen||':'||restarts FROM agent WHERE name='worker-1'")
+			writeFile(t, file, []byte(`{"theme":"dark"}`))
+			if cli == "codex" {
+				writeFile(t, skills, []byte("model='chosen'\n"))
+			}
+			agentsPass(t, f)
+			if calls(t, "spawn") != 1 {
+				t.Fatal("profile repair not retried")
+			}
+			wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='profile_config' AND state='answered' AND answer='profile config succeeded'")
+		})
+	}
+}
+
+func TestClaudeExcludesSettingsIgnoredWithoutIsolation(t *testing.T) {
+	isolatedCLIConfig(t)
+	f := liveRuntime(t, remoteFactory(t))
+	file := filepath.Join(f.Store.Home, "profiles", "claude", "settings.json")
+	original := `{"claudeMdExcludes":"custom"}`
+	writeFile(t, file, []byte(original))
+	agentsPass(t, f)
+	if calls(t, "spawn") != 1 || readFile(t, file) != original {
+		t.Fatal("profile settings used without isolation")
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='profile_config'")
 }
