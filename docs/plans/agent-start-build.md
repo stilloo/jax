@@ -109,3 +109,56 @@ CLI; copying or linking the human's login into the profile.
 | Review | Codex ×2 (correctness; isolation, safety and case exhaustiveness) + Claude (tests, simplicity). Fixed in `f4010f1`: both profile variables for every agent so cross-CLI judges are isolated, `jax up` requires each needed profile; skills block appended last, survives down/up, rejects an inline `skills.config` visibly; tracked repo `.codex/hooks.json` kept (profile hooks when isolated, merged + skip-worktree otherwise); architect home files by absolute path; auth test on a fake CLI; ahead-only checkout case. |
 | Delta | Codex over the whole change: one P2 noted, not fixed: an existing clone's uncommitted edits to a tracked `.codex/hooks.json` are replaced at respawn (isolation off). Rare: once jax marks the file skip-worktree, agent edits to it cannot be committed anyway. |
 | Pending | Manual check with real CLIs after Sachin runs `jax auth claude`. |
+
+## 7. Follow-up: keep ancestor CLAUDE.md files out of isolated Claude agents
+
+The real-CLI check (2026-12-13) passed for Codex and for Claude skills, but
+a Claude agent still loaded `~/.claude/CLAUDE.md`, labelled as project
+instructions. Claude reads `CLAUDE.md`, `CLAUDE.local.md`,
+`.claude/CLAUDE.md` and `.claude/rules/` in every ancestor of its start
+folder; agent folders sit under `$JAX_HOME`, which is under the human's
+home, so the walk reaches the human's personal files. `CLAUDE_CONFIG_DIR`
+does not stop it.
+
+Probe results (real Claude, profile logged in, started in an agent clone):
+`claudeMdExcludes` with absolute paths removes the file, whether it comes
+from the profile's `settings.json` or from `--settings`; glob patterns
+(`<dir>/.claude/*.md`) also match. A symlinked `CLAUDE_CONFIG_DIR` reads as
+not logged in: the login belongs to the exact folder path.
+
+### 7.1 Change
+
+- With `isolate_user_config` true, before each spawn (next to the Codex
+  skills block, under the same trust lock), jax ensures the Claude
+  profile's `settings.json` (`$JAX_HOME/profiles/claude/settings.json`)
+  has a `claudeMdExcludes` array containing, for every folder strictly
+  above `$JAX_HOME` up to `/`: `<dir>/CLAUDE.md`, `<dir>/CLAUDE.local.md`,
+  `<dir>/.claude/CLAUDE.md`, `<dir>/.claude/rules/**`. When `$JAX_HOME`
+  resolves through a symlink, entries for both the given and the resolved
+  ancestors are included.
+- The profile, not jax's `--settings` file, because every Claude run under
+  the profile needs it, including `claude -p` judges an agent runs itself
+  in subprocess review mode.
+- jax adds missing entries and never removes or reorders entries already
+  there; every other key in the file is preserved; a missing file is
+  created. An existing `claudeMdExcludes` that is not an array of strings
+  blocks the spawn visibly, the way an inline `skills.config` does.
+- Files inside `$JAX_HOME` (agent homes, clones, worktrees) are not
+  excluded. With the key false, nothing changes.
+- README: one sentence in the isolation section saying personal
+  `CLAUDE.md` files above `$JAX_HOME` are excluded, and one that a
+  profile login belongs to its exact path, so each `JAX_HOME` needs its
+  own `jax auth`.
+
+### 7.2 Tests
+
+- Isolation on: the profile `settings.json` gets the entries for a temp
+  `$JAX_HOME` nested a few folders deep (exact list asserted, including
+  `/`), keeps an existing `theme` key and a human's own exclude entry,
+  is unchanged byte-for-byte on a second spawn, and a non-array
+  `claudeMdExcludes` blocks the spawn with a visible item.
+- Isolation off: no profile `settings.json` is written.
+- Tests never run real CLIs or touch the human's files (temp `HOME` and
+  `$JAX_HOME`).
+- Manual, after merge: the probe from §4 again; the Claude agent lists
+  only the repo `CLAUDE.md`.
