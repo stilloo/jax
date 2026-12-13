@@ -89,6 +89,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 	changes := []string{}
 	needsHuman, waiverOnly, recurs, newHigh := false, false, false, false
 	u := 0
+	openFindings := 0
 	for i := range input.Finding {
 		item := &input.Finding[i]
 		if item.ID == "" {
@@ -132,6 +133,7 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 			waiverOnly = true
 		}
 		if item.State == "open" {
+			openFindings++
 			if item.Severity != "low" {
 				u++
 			}
@@ -272,6 +274,16 @@ func (f Factory) Review(tx *store.Tx, actor Actor, id string, claim, version, ro
 		}
 	}
 	if verdict == "continue" {
+		if t.Owner != "" {
+			noun := "findings"
+			if openFindings == 1 {
+				noun = "finding"
+			}
+			text := fmt.Sprintf("review round %d of %s found %d open %s; run jax whoami", round, id, openFindings, noun)
+			if err := tx.Outbox(t.Owner, text, "", id); err != nil {
+				return "", err
+			}
+		}
 		return fmt.Sprintf("continue; round %d of backstop 8", round), nil
 	}
 	return verdict, nil

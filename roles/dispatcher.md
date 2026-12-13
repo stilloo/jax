@@ -119,6 +119,7 @@ request the next round `jax review` accepts for the ticket's current
 claim, at its current head: the same round after a resubmit, and round 1 after a reassignment.
 If the ticket is not yet `done`, wait for its new completion. After
 recording a `continue` round n, request round n+1 once the worker resubmits.
+Jax sends the open findings to the owner, so do not message the worker about them.
 A merge-main resubmit after an accepted round needs no new round
 (decision 16). After an accepted round n, a resubmit with changes beyond a
 merge of `main` needs round n+1 at the new head.

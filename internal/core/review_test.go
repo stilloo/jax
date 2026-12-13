@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,122 @@ func roundFindings(open int) string {
 	}
 	return text
 }
+
+func TestReviewOpenFindingsDoorbell(t *testing.T) {
+	for _, tc := range []struct {
+		name, findings, verdict, text string
+		unowned                       bool
+	}{
+		{
+			name: "singular", findings: findingText("F-1", "medium", "open"), verdict: "continue",
+			text: "review round 1 of T-1 found 1 open finding; run jax whoami",
+		},
+		{
+			name: "all open severities", verdict: "continue",
+			findings: findingText("F-1", "high", "open") + findingText("F-2", "medium", "open") + findingText("F-3", "low", "open") +
+				findingText("F-4", "medium", "fixed") + findingText("F-5", "low", "waived"),
+			text: "review round 1 of T-1 found 3 open findings; run jax whoami",
+		},
+		{name: "accepted", verdict: "accepted"},
+		{name: "accepted with low finding", findings: findingText("F-1", "low", "open"), verdict: "accepted"},
+		{name: "unowned", findings: findingText("F-1", "medium", "open"), verdict: "continue", unowned: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := completedFactory(t)
+			if tc.unowned {
+				execState(t, f, "UPDATE ticket SET owner=NULL WHERE id='T-1'")
+			}
+			var lastID int
+			if err := f.Store.DB.QueryRow("SELECT COALESCE(MAX(id),0) FROM outbox").Scan(&lastID); err != nil {
+				t.Fatal(err)
+			}
+			data := reviewText(tc.findings)
+			actor := Actor{"dispatcher", "dispatcher"}
+			if got := reviewRound(t, f, actor, 1, data, 0).Result; !strings.HasPrefix(got, tc.verdict) {
+				t.Fatalf("verdict=%s want %s", got, tc.verdict)
+			}
+			wantCount := "0"
+			if tc.text != "" {
+				wantCount = "1"
+				wantState(t, f, "worker-1/"+tc.text+"/T-1", "SELECT agent||'/'||text||'/'||ticket FROM outbox WHERE id>?", lastID)
+				wantState(t, f, "1", "SELECT needs_worktree IS NULL FROM outbox WHERE id>?", lastID)
+			}
+			wantState(t, f, wantCount, "SELECT count(*) FROM outbox WHERE id>?", lastID)
+			if got := reviewRound(t, f, actor, 1, data, 0).Result; got != "no-op" {
+				t.Fatalf("replay=%s", got)
+			}
+			wantState(t, f, wantCount, "SELECT count(*) FROM outbox WHERE id>?", lastID)
+			if tc.verdict == "continue" {
+				fixed := reviewText(strings.ReplaceAll(tc.findings, "state=\"open\"", "state=\"fixed\""))
+				if got := reviewRound(t, f, actor, 2, fixed, 0).Result; got != "accepted" {
+					t.Fatalf("fixed verdict=%s", got)
+				}
+				wantState(t, f, wantCount, "SELECT count(*) FROM outbox WHERE id>?", lastID)
+			}
+		})
+	}
+}
+
+func TestWhoamiOpenReviewFindings(t *testing.T) {
+	f := completedFactory(t)
+	assignTicket(t, f, "T-2", "worker-2")
+	whoami := func(worker string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := f.Read(context.Background(), Actor{worker, "worker"}, "whoami", "", false, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	assertAbsent := func(out string, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			if strings.Contains(out, text) {
+				t.Errorf("whoami contains %q:\n%s", text, out)
+			}
+		}
+	}
+	assertAbsent(whoami("worker-1"), "severity=", "evidence=")
+	evidence := "The write drops the final entry.\nReproduce with two entries.\n" + strings.Repeat("Keep the complete evidence. ", 100)
+	findings := strings.Replace(findingText("F-1", "high", "open"), "evidence='test evidence'", "evidence='''"+evidence+"'''", 1) +
+		findingText("F-2", "medium", "open") + findingText("F-3", "low", "open") +
+		findingText("F-4", "medium", "fixed") + findingText("F-5", "low", "waived")
+	actor := Actor{"dispatcher", "dispatcher"}
+	reviewRound(t, f, actor, 1, reviewText(findings), 0)
+	out := whoami("worker-1")
+	for _, line := range []string{
+		"  F-1 severity=high evidence=" + evidence + "\n",
+		"  F-2 severity=medium evidence=test evidence\n",
+		"  F-3 severity=low evidence=test evidence\n",
+	} {
+		if strings.Count(out, line) != 1 || strings.Index(out, line) < strings.Index(out, "T-1 claim=1") {
+			t.Errorf("whoami missing finding beneath claim %q:\n%s", line, out)
+		}
+	}
+	assertAbsent(out, "F-4", "F-5", "T-2 claim=")
+	other := whoami("worker-2")
+	if !strings.Contains(other, "T-2 claim=1") {
+		t.Fatalf("other worker missing its claim:\n%s", other)
+	}
+	assertAbsent(other, "F-1", "F-2", "F-3", evidence, "T-1 claim=")
+
+	findings = findingText("F-1", "high", "fixed") + findingText("F-2", "medium", "open") + findingText("F-3", "low", "open")
+	reviewRound(t, f, actor, 2, reviewText(findings), 0)
+	out = whoami("worker-1")
+	assertAbsent(out, "F-1", evidence)
+	if !strings.Contains(out, "F-2 severity=medium evidence=test evidence") || !strings.Contains(out, "F-3 severity=low evidence=test evidence") {
+		t.Fatalf("whoami missing latest open findings:\n%s", out)
+	}
+	execState(t, f, "UPDATE ticket SET claim=2 WHERE id='T-1'")
+	assertAbsent(whoami("worker-1"), "F-1", "F-2", "F-3")
+	execState(t, f, "UPDATE ticket SET claim=1 WHERE id='T-1'")
+	findings = strings.ReplaceAll(findings, "severity=\"medium\"\nstate=\"open\"", "severity=\"medium\"\nstate=\"fixed\"")
+	if got := reviewRound(t, f, actor, 3, reviewText(findings), 0).Result; got != "accepted" {
+		t.Fatalf("verdict=%s", got)
+	}
+	assertAbsent(whoami("worker-1"), "F-1", "F-2", "F-3", "severity=", "evidence=")
+}
+
 func TestReviewVerdicts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -75,6 +75,26 @@ func TestReviewerInstructions(t *testing.T) {
 	}
 }
 
+func TestWorkerOpenReviewFindings(t *testing.T) {
+	data, err := Files.ReadFile("worker.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, work, ok := strings.Cut(string(data), "## Work and completion\n")
+	if !ok {
+		t.Fatal("missing work and completion instructions")
+	}
+	work, _, _ = strings.Cut(work, "\n## ")
+	for _, rule := range []string{
+		"When `whoami` lists open review findings for a claim, fix each one in that\nclaim's worktree, push, and resubmit `jax req done` with the new head.",
+		"If you believe a finding is wrong, send it to the dispatcher with\n`jax send dispatcher --ticket <T>` and your evidence instead of skipping it\nsilently.",
+	} {
+		if !strings.Contains(work, rule) {
+			t.Errorf("worker instructions missing %q", rule)
+		}
+	}
+}
+
 // modeBranches retains the original subprocess text between explicit mode markers.
 var modeBranches = regexp.MustCompile(`(?s)\*\*reviews: subprocess\*\*\n\n(.*?)\n\*\*reviews: resident\*\*\n\n(.*?)\n\*\*Both modes\*\*\n`)
 
@@ -190,6 +210,7 @@ func TestDispatcherResidentReviews(t *testing.T) {
 		"Only an unrecorded round gets this doorbell", "next round `jax review` accepts for the ticket's current\nclaim, at its current head",
 		"the same round after a resubmit, and round 1 after a reassignment", "If the ticket is not yet `done`, wait for its new completion",
 		"recording a `continue` round n, request round n+1 once the worker resubmits",
+		"Jax sends the open findings to the owner, so do not message the worker about them.",
 		"A merge-main resubmit after an accepted round needs no new round",
 		"Union the posted findings, verify each against the diff", "never\nmajority-vote", "P0 and P1 to `high`, P2 to `medium`, and P3 to `low`",
 		"exactly the families of the set's posted requests", "never list a\nwaived family as posted", "Waivers do not bypass `jax ready`'s cross-family\ncheck",

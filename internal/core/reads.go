@@ -116,6 +116,22 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			} else {
 				fmt.Fprintf(out, "%s claim=%d status=%s branch=%s worktree=%s stale=%t by=v%d\n", id, claim, status, branch, f.Worktree(id, claim), stale, by)
 			}
+			if actor.Role == "worker" {
+				findings, err := f.Store.DB.QueryContext(ctx, `SELECT f.finding,f.severity,COALESCE(f.evidence,'')
+					FROM finding f JOIN review_round r ON r.ticket=f.ticket AND r.claim=f.claim AND r.round=f.round
+					WHERE r.ticket=? AND r.claim=? AND r.round=(SELECT MAX(round) FROM review_round WHERE ticket=r.ticket AND claim=r.claim)
+					AND r.verdict='continue' AND f.state='open' ORDER BY f.rowid`, id, claim)
+				if err := eachRow(findings, err, func() error {
+					var finding, severity, evidence string
+					if err := findings.Scan(&finding, &severity, &evidence); err != nil {
+						return err
+					}
+					fmt.Fprintf(out, "  %s severity=%s evidence=%s\n", finding, severity, evidence)
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
 		} else {
 			fmt.Fprintf(out, "%s status=%s owner=%s claim=%d stale=%t by=v%d\n", id, status, assigned, claim, stale, by)
 		}

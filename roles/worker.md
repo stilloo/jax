@@ -32,6 +32,12 @@ costs a review round. Report completion with
 Jax notifies the dispatcher after `req done`; do not send a separate
 completion message to it.
 
+When `whoami` lists open review findings for a claim, fix each one in that
+claim's worktree, push, and resubmit `jax req done` with the new head.
+If you believe a finding is wrong, send it to the dispatcher with
+`jax send dispatcher --ticket <T>` and your evidence instead of skipping it
+silently.
+
 When a doorbell says "merge main and resubmit", run `git fetch origin` and
 `git merge-base --is-ancestor HEAD origin/main` first; if the branch tip is
 already an ancestor, do nothing (the ticket is being merged). Otherwise,
