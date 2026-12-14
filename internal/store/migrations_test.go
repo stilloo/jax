@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -320,6 +322,13 @@ func TestManualMigrationAddsCoordinationColumns(t *testing.T) {
 	if _, err := conn.ExecContext(context.Background(), strings.Join(lines, "\n")); err != nil {
 		t.Fatal(err)
 	}
+	var guards int
+	if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM temp.sqlite_master WHERE name='g'").Scan(&guards); err != nil {
+		t.Fatal(err)
+	}
+	if guards != 0 {
+		t.Fatalf("migration left %d temporary guard tables", guards)
+	}
 	migrated, err := open(repo, Migrations)
 	if err != nil {
 		t.Fatal(err)
@@ -349,6 +358,70 @@ func TestManualMigrationAddsCoordinationColumns(t *testing.T) {
 	}
 	if got := scalar(t, migrated.DB, "SELECT count(*) FROM message WHERE urgent=0"); got != "2" {
 		t.Fatalf("existing and new message defaults=%s", got)
+	}
+}
+
+func TestCoordinationMigrationSQLiteCLI(t *testing.T) {
+	sqlite3, err := exec.LookPath("sqlite3")
+	if errors.Is(err, exec.ErrNotFound) {
+		t.Skip("sqlite3 binary is missing")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("using sqlite3 at %s", sqlite3)
+	data, err := fs.ReadFile(Migrations, "migrations/003.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{2, 3, 4} {
+		t.Run(fmt.Sprintf("version%d", version), func(t *testing.T) {
+			files := fstest.MapFS{}
+			for i := 1; i < version; i++ {
+				name := fmt.Sprintf("migrations/%03d.sql", i)
+				data, err := fs.ReadFile(Migrations, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[name] = &fstest.MapFile{Data: data}
+			}
+			path := filepath.Join(t.TempDir(), "jax.db")
+			db, err := sql.Open("sqlite", dsn(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := create(context.Background(), db, "/repo/.git", files); err != nil {
+				t.Fatal(err)
+			}
+			if got := scalar(t, db, "SELECT value FROM kv WHERE key='schema_version'"); got != fmt.Sprint(version) {
+				t.Fatalf("initial version=%s want=%d", got, version)
+			}
+			const schemaQuery = "SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)"
+			before := scalar(t, db, schemaQuery)
+			cmd := exec.Command(sqlite3, "-batch", "-init", os.DevNull, path)
+			cmd.Stdin = strings.NewReader(string(data))
+			output, err := cmd.CombinedOutput()
+			if version == 3 {
+				if err != nil {
+					t.Fatalf("manual migration failed: %v: %s", err, output)
+				}
+				if got := scalar(t, db, "SELECT value FROM kv WHERE key='schema_version'"); got != "4" {
+					t.Fatalf("manual migration version=%s", got)
+				}
+				return
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() <= 0 {
+				t.Fatalf("guard must exit non-zero: %v: %s", err, output)
+			}
+			if got := scalar(t, db, "SELECT value FROM kv WHERE key='schema_version'"); got != fmt.Sprint(version) {
+				t.Errorf("guard changed version=%s want=%d", got, version)
+			}
+			if got := scalar(t, db, schemaQuery); got != before {
+				t.Error("guard changed schema")
+			}
+		})
 	}
 }
 
