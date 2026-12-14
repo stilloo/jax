@@ -9,6 +9,10 @@ You give jax an idea. An architect agent shapes it into a spec with you,
 you freeze the spec, the architect cuts tickets, workers build them, a
 dispatcher reviews them, and you merge what passes the gate.
 
+New to jax? Read [How jax works](docs/how-jax-works.md) first: the roles,
+the life of an idea, what you decide and what runs on its own, and a
+glossary.
+
 ## Requirements
 
 - macOS with the Rex terminal app running. Rex is the
@@ -287,16 +291,22 @@ What happens next:
    merged to an idle worker, with its own branch and worktree. The worker
    builds, pushes, opens a PR (github forge) and reports done.
 6. **Code review.** The dispatcher runs review rounds on each finished
-   ticket; findings go back to the worker until a round has no blocking
-   findings.
+   ticket. jax sends each round's open findings to the worker, who fixes
+   them and resubmits, until a round has no blocking findings.
 7. **Gate.** `jax ready <ticket>` checks that the ticket's current head is
    reviewed, green and up to date. A ticket that passes appears under
    "Ready to merge" in `jax needs-you`.
-8. **You merge.** The next pass sees the merge, marks the ticket merged,
+8. **You merge** (on the light path the pass merges a ready ticket
+   itself when it can fast-forward). The next pass sees the merge, marks the ticket merged,
    unblocks its dependents and removes its worktree.
 
+For a small idea, the architect's first questions include the process:
+**light** (one review round, one ticket, and the pass merges it when ready)
+or **full** (every review step, and you merge). Only you choose it.
+
 To start a second idea while one is open, prefix it with `idea:`; it is
-queued until the current one is done:
+queued until the current idea's spec is frozen, then shaped while the
+first one is being built:
 
 ```sh
 jax send architect "idea: add an audit log"
@@ -419,4 +429,6 @@ make test     # go vet and unit tests
 make drills   # end-to-end drills against a fake runtime
 ```
 
-Design documents are under `docs/design/`, build plans under `docs/plans/`.
+Start with [How jax works](docs/how-jax-works.md). Design documents under
+`docs/design/` are the frozen rule books for each version, with their
+review history; build plans are under `docs/plans/`.

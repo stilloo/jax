@@ -3,6 +3,10 @@
 *A readable companion to `v0.md`, which is the rule book. This document
 explains what v0 is and how it flows. Where the two disagree, `v0.md` wins.*
 
+*Historical: this describes v0, before resident reviewers, the light
+path and plain-PR mode. For how jax works today, read
+[How jax works](../how-jax-works.md).*
+
 *Naming: v0.1 was the core (the store and the rules, proven against fakes).
 v0 is the first version that runs real agents. v0.2 is the first real
 feature jax builds for itself.*
