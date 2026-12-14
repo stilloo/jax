@@ -239,7 +239,7 @@ func TestReviewMigrationGuardPreservesStore(t *testing.T) {
 	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
 		t.Fatal(err)
 	}
-	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "3" {
+	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "4" {
 		t.Fatalf("guard changed version=%s", got)
 	}
 	if got := scalar(t, s.DB, "SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)"); got != before {
@@ -247,6 +247,181 @@ func TestReviewMigrationGuardPreservesStore(t *testing.T) {
 	}
 	if got := scalar(t, s.DB, "SELECT id||'/'||subject||'/'||state FROM review_set"); got != "RS-1/T-1/open" {
 		t.Fatalf("reapplying changed data=%s", got)
+	}
+}
+
+func TestManualMigrationAddsCoordinationColumns(t *testing.T) {
+	repo := migrationFixture(t)
+	files := fstest.MapFS{}
+	for _, name := range []string{"migrations/001.sql", "migrations/002.sql"} {
+		data, err := fs.ReadFile(Migrations, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: data}
+	}
+	s, err := open(repo, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "3" {
+		t.Fatalf("version=%s", got)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO ticket(
+		id,title,body,epoch,owns,deps,size,external_id,status,owner,claim,spec_read,
+		done_pr,done_head_sha,done_spec_version,done_family,active_s,rev,started_at,updated_at,done_ref)
+		VALUES('T-1','test','body',2,'["S-1"]','["T-2"]','s','external','done','worker',3,2,
+		7,'head',2,'family',42,5,'start','now','branch');
+		INSERT INTO message(id,at,sender,recipient,ticket,body,reply_to,expect_by,read_at,reminded_at)
+		VALUES('M-1','now','worker','reviewer','T-1','review please','M-0','later','read','reminded')`); err != nil {
+		t.Fatal(err)
+	}
+	queries := []string{
+		`SELECT json_array(id,title,body,epoch,owns,deps,size,external_id,status,owner,claim,spec_read,
+			done_pr,done_head_sha,done_spec_version,done_family,active_s,rev,started_at,updated_at,done_ref) FROM ticket`,
+		`SELECT json_array(id,at,sender,recipient,ticket,body,reply_to,expect_by,read_at,reminded_at) FROM message`,
+	}
+	before := make([]string, len(queries))
+	for i, query := range queries {
+		before[i] = scalar(t, s.DB, query)
+	}
+	schemaBefore := scalar(t, s.DB, "SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)")
+	want := "store is version 3, binary expects 4: apply internal/store/migrations/003.sql by hand"
+	opened, err := open(repo, Migrations)
+	if opened != nil {
+		opened.Close()
+	}
+	if err == nil || err.Error() != want {
+		t.Fatalf("old store open=%v want=%s", err, want)
+	}
+	if got := scalar(t, s.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "3" {
+		t.Fatalf("binary migrated existing store=%s", got)
+	}
+	if got := scalar(t, s.DB, "SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)"); got != schemaBefore {
+		t.Fatal("binary changed schema at open")
+	}
+	data, err := fs.ReadFile(Migrations, "migrations/003.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	var lines []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, ".") {
+			lines = append(lines, line)
+		}
+	}
+	if _, err := conn.ExecContext(context.Background(), strings.Join(lines, "\n")); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := open(repo, Migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	if got := scalar(t, migrated.DB, "SELECT value FROM kv WHERE key='schema_version'"); got != "4" {
+		t.Fatalf("manual migration version=%s", got)
+	}
+	for i, query := range queries {
+		if got := scalar(t, migrated.DB, query); got != before[i] {
+			t.Fatalf("migration changed existing row: %s = %s want=%s", query, got, before[i])
+		}
+	}
+	if got := scalar(t, migrated.DB, `SELECT type||'/'||"notnull"||'/'||(dflt_value IS NULL) FROM pragma_table_info('ticket') WHERE name='added_by'`); got != "TEXT/0/1" {
+		t.Fatalf("added_by definition=%s", got)
+	}
+	if got := scalar(t, migrated.DB, `SELECT type||'/'||"notnull"||'/'||dflt_value FROM pragma_table_info('message') WHERE name='urgent'`); got != "INTEGER/1/0" {
+		t.Fatalf("urgent definition=%s", got)
+	}
+	if _, err := migrated.DB.Exec(`INSERT INTO ticket(id,title,body,epoch,owns,status,spec_read,updated_at)
+		VALUES('T-2','new','body',2,'[]','open',2,'now');
+		INSERT INTO message(id,at,sender,recipient,body) VALUES('M-2','now','reviewer','worker','received')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar(t, migrated.DB, "SELECT count(*) FROM ticket WHERE added_by IS NULL"); got != "2" {
+		t.Fatalf("existing and new ticket defaults=%s", got)
+	}
+	if got := scalar(t, migrated.DB, "SELECT count(*) FROM message WHERE urgent=0"); got != "2" {
+		t.Fatalf("existing and new message defaults=%s", got)
+	}
+}
+
+func TestCoordinationMigrationGuardPreservesStore(t *testing.T) {
+	for _, version := range []int{2, 4} {
+		t.Run(fmt.Sprintf("version%d", version), func(t *testing.T) {
+			repo := migrationFixture(t)
+			files := fstest.MapFS{}
+			for i := 1; i < version; i++ {
+				name := fmt.Sprintf("migrations/%03d.sql", i)
+				data, err := fs.ReadFile(Migrations, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[name] = &fstest.MapFile{Data: data}
+			}
+			s, err := open(repo, files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if _, err := s.DB.Exec(`INSERT INTO ticket(id,title,body,epoch,owns,status,spec_read,updated_at)
+				VALUES('T-1','test','body',1,'[]','open',1,'now');
+				INSERT INTO message(id,at,sender,recipient,ticket,body)
+				VALUES('M-1','now','worker','reviewer','T-1','review please')`); err != nil {
+				t.Fatal(err)
+			}
+			queries := []string{
+				"SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master ORDER BY type,name)",
+				"SELECT json_group_array(json_array(key,value)) FROM (SELECT key,value FROM kv ORDER BY key)",
+				"SELECT id||'/'||title||'/'||status FROM ticket",
+				"SELECT id||'/'||ticket||'/'||body FROM message",
+			}
+			if version == 4 {
+				if _, err := s.DB.Exec("UPDATE ticket SET added_by='scheduler'; UPDATE message SET urgent=1"); err != nil {
+					t.Fatal(err)
+				}
+				queries = append(queries, "SELECT added_by FROM ticket", "SELECT urgent FROM message")
+			}
+			before := make([]string, len(queries))
+			for i, query := range queries {
+				before[i] = scalar(t, s.DB, query)
+			}
+			data, err := fs.ReadFile(Migrations, "migrations/003.sql")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := s.DB.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			defer conn.ExecContext(context.Background(), "ROLLBACK")
+			var lines []string
+			for _, line := range strings.Split(string(data), "\n") {
+				if !strings.HasPrefix(line, ".") {
+					lines = append(lines, line)
+				}
+			}
+			_, err = conn.ExecContext(context.Background(), strings.Join(lines, "\n"))
+			var coded interface{ Code() int }
+			if !errors.As(err, &coded) || coded.Code() != 275 {
+				t.Fatalf("manual apply must fail SQLITE_CONSTRAINT_CHECK (275): %v", err)
+			}
+			if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+				t.Fatal(err)
+			}
+			for i, query := range queries {
+				if got := scalar(t, s.DB, query); got != before[i] {
+					t.Fatalf("guard changed store: %s = %s want=%s", query, got, before[i])
+				}
+			}
+		})
 	}
 }
 
