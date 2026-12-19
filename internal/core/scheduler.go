@@ -21,6 +21,20 @@ func (c Config) scheduler() string {
 	}
 	return ""
 }
+
+// Only the applied role can receive scheduler work during a config change.
+func (f Factory) appliedScheduler(q SpecReader) (string, error) {
+	name := f.Config.scheduler()
+	if name == "" {
+		return "", nil
+	}
+	config, _ := f.Config.Agent(name)
+	applied, err := appliedConfig(q, config)
+	if err != nil || applied.Role != "scheduler" {
+		return "", err
+	}
+	return name, nil
+}
 func (c Config) scheduleWait() (time.Duration, error) {
 	value := c.ScheduleWait
 	if value == "" {
@@ -177,13 +191,13 @@ func (f Factory) schedulerHandle(tx *store.Tx) error {
 	return err
 }
 func (f Factory) schedulerLive(tx *store.Tx) bool {
-	name := f.Config.scheduler()
-	if name == "" {
+	name, err := f.appliedScheduler(tx)
+	if err != nil || name == "" {
 		return false
 	}
 	var desired string
 	var dead bool
-	err := tx.QueryRow("SELECT desired,EXISTS(SELECT 1 FROM log WHERE actor=agent.name AND kind='dead' AND at>=COALESCE(agent.spawned_at,'')) FROM agent WHERE name=?", name).Scan(&desired, &dead)
+	err = tx.QueryRow("SELECT desired,EXISTS(SELECT 1 FROM log WHERE actor=agent.name AND kind='dead' AND at>=COALESCE(agent.spawned_at,'')) FROM agent WHERE name=?", name).Scan(&desired, &dead)
 	if err != nil || desired == "stopped" || dead {
 		return false
 	}
@@ -253,8 +267,18 @@ func fallbackItem(tx *store.Tx, id, body string) (string, error) {
 	if id == "" {
 		return addItem(tx, "scheduler", "", body, false)
 	}
-	_, err := tx.Exec("UPDATE item SET body=body||char(10)||? WHERE id=?", body, id)
-	return id, err
+	result, err := tx.Exec("UPDATE item SET body=body||char(10)||? WHERE id=? AND state='open'", body, id)
+	if err != nil {
+		return "", err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return addItem(tx, "scheduler", "", body, false)
+	}
+	return id, nil
 }
 
 // Bind the timeout to an assignment so an owner change cannot inherit it.
@@ -394,16 +418,20 @@ func (f Factory) passScheduler(ctx context.Context) error {
 					due = append(due, s.id)
 				}
 			}
+			if t.Status == "merged" || t.Status == "cancelled" {
+				continue
+			}
 			n, err := claimsWithoutDone(tx, s.id)
 			if err != nil {
 				return "", err
 			}
 			if n >= f.Config.maxClaims() {
-				result, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", fmt.Sprintf("sched_churn:%s:%d", s.id, n), tx.At())
-				if err != nil {
+				var exists bool
+				pattern := fmt.Sprintf("%% has had %d claims without a done; the human decides: jax assign %% <worker>", n)
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE kind='scheduler' AND ticket=? AND body LIKE ?)", s.id, pattern).Scan(&exists); err != nil {
 					return "", err
 				}
-				if count, _ := result.RowsAffected(); count > 0 {
+				if !exists {
 					if _, err := addItem(tx, "scheduler", s.id, fmt.Sprintf("%s has had %d claims without a done; the human decides: jax assign %s <worker>", s.id, n, s.id), false); err != nil {
 						return "", err
 					}
@@ -423,14 +451,92 @@ func (f Factory) passScheduler(ctx context.Context) error {
 	return f.recoverOwners(ctx, due)
 }
 func (f Factory) ringScheduler(tx *store.Tx, text, ticket string) error {
-	if name := f.Config.scheduler(); name != "" {
+	name, err := f.appliedScheduler(tx)
+	if err != nil {
+		return err
+	}
+	if name != "" {
 		return tx.Outbox(name, text, "", ticket)
 	}
 	return nil
 }
 
+func (f Factory) recoveryWorkers(q SpecReader, owner string) ([]string, error) {
+	workers, err := f.availableWorkers(q)
+	if err != nil {
+		return nil, err
+	}
+	eligible := workers[:0]
+	for _, name := range workers {
+		if name != owner {
+			eligible = append(eligible, name)
+		}
+	}
+	return eligible, nil
+}
+func (f Factory) ownerNeedsHelp(tx *store.Tx, t Ticket) error {
+	unavailable, _, err := ownerUnavailable(tx, t)
+	if err != nil || !unavailable {
+		return err
+	}
+	c, exists, err := readOwnerClock(tx, t.ID)
+	if err != nil {
+		return err
+	}
+	wait, err := f.Config.scheduleWait()
+	if err != nil {
+		return err
+	}
+	if !exists || c.Owner != t.Owner || c.Claim != t.Claim || parsed(tx.At()).Sub(parsed(c.Since)) < wait {
+		return nil
+	}
+	rung, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", "sched_dispatch_rung:"+t.ID, tx.At())
+	if err != nil {
+		return err
+	}
+	n, err := rung.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	dispatcher, err := f.dispatcher(tx)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("%s's owner %s is dead and no worker is free; reassign it", t.ID, t.Owner)
+	if dispatcher != "" {
+		return tx.Outbox(dispatcher, text, "", t.ID)
+	}
+	_, err = addItem(tx, "scheduler", t.ID, text+": jax assign "+t.ID+" <worker>", false)
+	return err
+}
+
 func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 	for _, id := range due {
+		target := ""
+		if err := f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass scheduler"}, func(tx *store.Tx) error {
+			running, err := schedulerRunning(tx)
+			if err != nil || !running {
+				return err
+			}
+			t, err := ReadTicket(tx, id)
+			if err != nil {
+				return err
+			}
+			workers, err := f.recoveryWorkers(tx, t.Owner)
+			if err != nil {
+				return err
+			}
+			if len(workers) == 0 {
+				return f.ownerNeedsHelp(tx, t)
+			}
+			target = workers[0]
+			return nil
+		}); err != nil {
+			return err
+		}
+		if target == "" {
+			continue
+		}
 		base, prepErr := f.PrepareAssign(ctx, id)
 		base.Err = prepErr
 		req := store.Request{Actor: "pass", Command: "assign", Ticket: id}
@@ -458,33 +564,12 @@ func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 			if !unavailable || !exists || c.Owner != t.Owner || c.Claim != t.Claim || parsed(tx.At()).Sub(parsed(c.Since)) < wait {
 				return "no-op", nil
 			}
-			workers, err := f.availableWorkers(tx)
+			workers, err := f.recoveryWorkers(tx, t.Owner)
 			if err != nil {
 				return "", err
 			}
-			eligible := workers[:0]
-			for _, name := range workers {
-				if name != t.Owner {
-					eligible = append(eligible, name)
-				}
-			}
-			workers = eligible
 			if len(workers) == 0 {
-				dispatcher, err := f.dispatcher(tx)
-				if err != nil {
-					return "", err
-				}
-				if dispatcher == "" {
-					return "no-op", nil
-				}
-				rung, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", "sched_dispatch_rung:"+id, tx.At())
-				if err != nil {
-					return "", err
-				}
-				if n, _ := rung.RowsAffected(); n > 0 {
-					return "applied", tx.Outbox(dispatcher, fmt.Sprintf("%s's owner %s is dead and no worker is free; reassign it", id, t.Owner), "", id)
-				}
-				return "no-op", nil
+				return "no-op", f.ownerNeedsHelp(tx, t)
 			}
 			if ok, _ := Allowed(Actor{"pass", "pass"}, "assign", PermissionArgs{TicketStatus: t.Status, DeadOwnerDue: true}); !ok {
 				return "", store.Rejected{Reason: "dead owner recovery is not allowed"}

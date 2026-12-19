@@ -124,8 +124,10 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 // Include persisted roles so removed sessions remain subject to stop retries.
 func unusedAgents(tx *store.Tx, config Config, resident bool) ([]AgentConfig, error) {
 	inUse := map[string]bool{}
+	configured := map[string]bool{}
 	names := map[string]string{}
 	for _, a := range config.Agents {
+		configured[a.Name] = true
 		if a.Role == "reviewer" || a.Role == "scheduler" {
 			inUse[a.Name] = a.Role == "scheduler" || resident
 			if !inUse[a.Name] {
@@ -139,7 +141,7 @@ func unusedAgents(tx *store.Tx, config Config, resident bool) ([]AgentConfig, er
 		if err := rows.Scan(&name, &role); err != nil {
 			return err
 		}
-		if !inUse[name] {
+		if !inUse[name] && (role != "scheduler" || !configured[name]) {
 			names[name] = role
 		}
 		return nil

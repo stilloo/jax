@@ -1,6 +1,7 @@
 package drills
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,4 +101,26 @@ exit=[3]
 	}
 	h.want("1", "SELECT count(*) FROM log WHERE actor='planner' AND command='assign' AND result='rejected:T-1 has had 3 claims without a done; the human decides'")
 	h.want("1", "SELECT count(*) FROM log WHERE actor='planner' AND command='assign' AND result='rejected:T-1 is assigned; use --reassign'")
+}
+
+func TestFallbackNoticeAnsweredDuringAssignment(t *testing.T) {
+	h := schedulerHarness(t)
+	h.scenario(fmt.Sprintf(`[[agent.worker-1.step]]
+on='T-1 assigned'
+cd='%s'
+run=[['jax','answer','N-1','acknowledged']]
+`, h.repo))
+	h.addTickets()
+	h.pass()
+	h.now = h.now.Add(5 * time.Minute)
+	h.pass()
+	h.now = h.now.Add(5 * time.Minute)
+	h.pass()
+	h.want("2", "SELECT count(*) FROM assignment")
+	h.want("closed:acknowledged", "SELECT state||':'||answer FROM item WHERE id='N-1'")
+	h.want("1", "SELECT count(*) FROM item WHERE kind='scheduler' AND state='open' AND body LIKE '%assigned T-2%'")
+	out := h.run(h.repo, 0, "needs-you")
+	if !strings.Contains(out, "assigned T-2") || strings.Contains(out, "assigned T-1") {
+		t.Fatal(out)
+	}
 }

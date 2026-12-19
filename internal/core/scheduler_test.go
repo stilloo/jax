@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -204,7 +205,16 @@ func TestSchedulerAssignRules(t *testing.T) {
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='sched_dispatch_rung:T-1'")
 	// An applied completion from any earlier claim lifts the churn limit.
 	reviewExec(t, f, "INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('now','worker-1','req done','T-1',1,'request','rejected:no','')")
-	schedulerAssign(t, f, scheduler, "T-1", "worker-2", true, 3)
+	reviewExec(t, f, "UPDATE agent SET stop_for=NULL")
+	r = schedulerAssign(t, f, scheduler, "T-1", "worker-2", true, 3)
+	if !strings.Contains(r.Result, "claims without a done; the human decides") {
+		t.Fatal(r.Result)
+	}
+	reviewExec(t, f, "INSERT INTO log(at,actor,command,ticket,claim,kind,result,detail) VALUES('now','worker-2','req done','T-2',1,'request','applied','')")
+	r = schedulerAssign(t, f, scheduler, "T-1", "worker-2", true, 3)
+	if !strings.Contains(r.Result, "claims without a done; the human decides") {
+		t.Fatal(r.Result)
+	}
 	reviewExec(t, f, "UPDATE log SET result='applied' WHERE command='req done'")
 	reviewExec(t, f, "UPDATE agent SET stop_for=NULL")
 	schedulerAssign(t, f, scheduler, "T-1", "worker-2", true, 0)
@@ -338,16 +348,22 @@ func TestSchedulerLiveness(t *testing.T) {
 
 func TestSchedulerDownNoFallback(t *testing.T) {
 	f := schedulerFixture(t)
+	for _, worker := range []string{"worker-1", "worker-2", "worker-1"} {
+		reviewExec(t, f, "UPDATE agent SET stop_for=NULL")
+		assignTicket(t, f, "T-1", worker)
+	}
 	schedulerPass(t, f)
 	ticketWrite(t, f, "human", "down", func(tx *store.Tx) (string, error) { return f.Control(tx, Actor{"human", "human"}, "down", "") }, 0)
 	before := specValue(t, f.Store.DB, "SELECT count(*) FROM outbox")
+	items := specValue(t, f.Store.DB, "SELECT count(*) FROM item")
+	reviewExec(t, f, "DELETE FROM kv WHERE substr(key,1,6)='sched_'")
 	for _, s := range []int{300, 600, 1200} {
 		schedulerAt(t, s)
 		schedulerPass(t, f)
 	}
 	wantState(t, f, before, "SELECT count(*) FROM outbox")
-	wantState(t, f, "0", "SELECT count(*) FROM assignment")
-	wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='scheduler'")
+	wantState(t, f, "3", "SELECT count(*) FROM assignment")
+	wantState(t, f, items, "SELECT count(*) FROM item")
 	reviewExec(t, f, "DELETE FROM kv WHERE substr(key,1,6)='sched_'")
 	schedulerPass(t, f)
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE substr(key,1,6)='sched_'")
@@ -686,4 +702,176 @@ func TestSchedulerRetirementPreservesReviewerLifecycle(t *testing.T) {
 			wantState(t, f, "stopped", "SELECT desired FROM agent WHERE name='old-reviewer'")
 		})
 	}
+}
+
+func TestChurnItemsSurviveLifecycleChanges(t *testing.T) {
+	f := schedulerFixture(t)
+	f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "worker-3", Role: "worker"}, AgentConfig{Name: "worker-4", Role: "worker"})
+	runBookkeep(t, f, f.EnsureAgents)
+	for i, id := range []string{"T-1", "T-2"} {
+		workers := []string{"worker-1", "worker-2", "worker-1"}
+		if i == 1 {
+			workers = []string{"worker-3", "worker-4", "worker-3"}
+		}
+		for _, worker := range workers {
+			reviewExec(t, f, "UPDATE agent SET stop_for=NULL")
+			assignTicket(t, f, id, worker)
+		}
+	}
+	reviewExec(t, f, "UPDATE ticket SET status=CASE id WHEN 'T-1' THEN 'cancelled' ELSE 'merged' END")
+	if err := f.passScheduler(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='scheduler'")
+	reviewExec(t, f, "UPDATE ticket SET status='assigned'")
+	if err := f.passScheduler(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"T-1", "T-2"} {
+		wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND ticket=?", id)
+	}
+	lifecycle := func(command string) {
+		t.Helper()
+		ticketWrite(t, f, "human", command, func(tx *store.Tx) (string, error) { return f.Control(tx, Actor{"human", "human"}, command, "") }, 0)
+	}
+	lifecycle("down")
+	lifecycle("up")
+	if err := f.passScheduler(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='scheduler'")
+	planner := f.Config.Agents[3]
+	f.Config.Agents = append(f.Config.Agents[:3], f.Config.Agents[4:]...)
+	lifecycle("up")
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='scheduler' AND state='closed'")
+	f.Config.Agents = append(f.Config.Agents, planner)
+	lifecycle("up")
+	if err := f.passScheduler(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='scheduler'")
+}
+
+func TestDeadOwnerWithoutDispatcherNotifiesHuman(t *testing.T) {
+	f := schedulerFixture(t)
+	var agents []AgentConfig
+	for _, a := range f.Config.Agents {
+		if a.Role != "dispatcher" {
+			agents = append(agents, a)
+		}
+	}
+	f.Config.Agents = agents
+	assignTicket(t, f, "T-1", "worker-1")
+	assignTicket(t, f, "T-2", "worker-2")
+	reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='worker-1'")
+	if err := f.passScheduler(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "remote-calls")
+	t.Setenv("JAX_TEST_REAL_GIT", realGit)
+	t.Setenv("JAX_TEST_REMOTE_CALLS", calls)
+	writeFile(t, filepath.Join(bin, "git"), []byte("#!/bin/sh\nfor arg do\n if [ \"$arg\" = ls-remote ]; then printf 'ls-remote\\n' >> \"$JAX_TEST_REMOTE_CALLS\"; fi\ndone\nexec \"$JAX_TEST_REAL_GIT\" \"$@\"\n"))
+	if err := os.Chmod(filepath.Join(bin, "git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	schedulerAt(t, 600)
+	for i := 0; i < 3; i++ {
+		if err := f.passScheduler(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND ticket='T-1'")
+	wantState(t, f, "T-1's owner worker-1 is dead and no worker is free; reassign it: jax assign T-1 <worker>", "SELECT body FROM item WHERE kind='scheduler'")
+	wantState(t, f, "0", "SELECT count(*) FROM log WHERE actor='pass' AND command='assign'")
+	if data, err := os.ReadFile(calls); !os.IsNotExist(err) {
+		t.Fatalf("unexpected Git remote calls: %s, %v", data, err)
+	}
+}
+
+func TestPendingSchedulerRoleCannotReceiveWork(t *testing.T) {
+	f := schedulerFixture(t)
+	assignTicket(t, f, "T-1", "worker-1")
+	f.Config.Agents = f.Config.Agents[:3]
+	f.Config.Agents[0].Role = "scheduler"
+	boundary := specValue(t, f.Store.DB, "SELECT COALESCE(MAX(id),0) FROM outbox")
+	// The watch and an answer must both respect the role still in force.
+	if err := f.passScheduler(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id := ticketWrite(t, f, "pass", "item", func(tx *store.Tx) (string, error) { return addItem(tx, "scheduler", "T-2", "symptom", false) }, 0).Result
+	answerItem(t, f, Actor{"human", "human"}, id, "continue", "", "", 0)
+	if err := f.passAssign(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, f, "worker-2", "SELECT owner FROM ticket WHERE id='T-2'")
+	wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE agent='worker-1' AND id>?", boundary)
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND body LIKE '%scheduler not live%'")
+}
+
+func TestSchedulerCanChangeRole(t *testing.T) {
+	for _, role := range []string{"worker", "dispatcher"} {
+		t.Run(role, func(t *testing.T) {
+			f := schedulerFixture(t)
+			for i := range f.Config.Agents {
+				if f.Config.Agents[i].Name == "planner" {
+					f.Config.Agents[i].Role = role
+				}
+			}
+			for i := 0; i < 2; i++ {
+				ticketWrite(t, f, "human", "up", func(tx *store.Tx) (string, error) { return f.Control(tx, Actor{"human", "human"}, "up", "") }, 0)
+				agentsPass(t, f)
+				wantState(t, f, "running", "SELECT desired FROM agent WHERE name='planner'")
+				if i == 0 {
+					fakeReviewerState(t, f, os.Getenv("JAX_FAKE_DIR"), "planner", "exited")
+				}
+			}
+			wantState(t, f, "running", "SELECT desired FROM agent WHERE name='planner'")
+			wantState(t, f, role, "SELECT json_extract(value,'$.role') FROM kv WHERE key='agent_config:planner'")
+			wantState(t, f, "1", "SELECT count(*) FROM agent WHERE name='planner' AND handle IS NOT NULL")
+		})
+	}
+}
+
+func TestSchedulerNondefaultLimits(t *testing.T) {
+	f := schedulerFixture(t)
+	f.Config.ScheduleWait = "4m"
+	f.Config.MaxClaims = 2
+	f.Config.PassEvery = "7s"
+	schedulerPass(t, f)
+	schedulerAt(t, 119)
+	schedulerPass(t, f)
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'sched_rung:%'")
+	schedulerAt(t, 120)
+	schedulerPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='T-1 has waited 2m with worker-1 idle; it will be assigned at 4m'")
+	schedulerAt(t, 239)
+	schedulerPass(t, f)
+	wantState(t, f, "0", "SELECT count(*) FROM assignment")
+	schedulerAt(t, 240)
+	schedulerPass(t, f)
+	wantState(t, f, "2", "SELECT count(*) FROM assignment")
+	reviewExec(t, f, "UPDATE ticket SET status='done' WHERE id='T-2'")
+	schedulerAssign(t, f, Actor{"planner", "scheduler"}, "T-1", "worker-2", true, 0)
+	reviewExec(t, f, "UPDATE agent SET stop_for=NULL")
+	r := schedulerAssign(t, f, Actor{"planner", "scheduler"}, "T-1", "worker-1", true, 3)
+	if !strings.Contains(r.Result, "T-1 has had 2 claims without a done; the human decides") {
+		t.Fatal(r.Result)
+	}
+	ticketWrite(t, f, "human", "ticket add", func(tx *store.Tx) (string, error) { return f.AddTickets(tx, []byte("[[ticket]]\nid='T-3'\nowns=[]\n")) }, 0)
+	reviewExec(t, f, "UPDATE agent SET handle=NULL WHERE name='planner'")
+	schedulerPass(t, f)
+	for _, seconds := range []int{253, 254} {
+		schedulerAt(t, seconds)
+		schedulerPass(t, f)
+		wantState(t, f, "0", "SELECT count(*) FROM assignment WHERE ticket='T-3'")
+	}
+	schedulerAt(t, 255)
+	schedulerPass(t, f)
+	wantState(t, f, "1", "SELECT count(*) FROM assignment WHERE ticket='T-3'")
 }
