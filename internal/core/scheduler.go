@@ -123,6 +123,9 @@ func (f Factory) applyScheduleMode(tx *store.Tx) error {
 		}
 	}
 	if previous != mode && mode == "pass" {
+		if _, err := tx.Exec("DELETE FROM kv WHERE substr(key,1,6)='churn:' AND value IN (SELECT id FROM item WHERE kind='scheduler' AND state='open')"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE item SET state='closed',answer='mode switched to pass',answered_at=?,answered_by=? WHERE kind='scheduler' AND state='open'", tx.At(), tx.Actor()); err != nil {
 			return err
 		}
@@ -395,7 +398,7 @@ func (f Factory) passScheduler(ctx context.Context) error {
 				return "", err
 			}
 			if recovered || exists && (c.Owner != t.Owner || c.Claim != t.Claim) {
-				if _, err := tx.Exec("DELETE FROM kv WHERE key IN (?,?)", "sched_owner_since:"+s.id, "sched_dispatch_rung:"+s.id); err != nil {
+				if _, err := tx.Exec("DELETE FROM kv WHERE key IN (?,?,?)", "sched_owner_since:"+s.id, "sched_dispatch_rung:"+s.id, "sched_human_rung:"+s.id); err != nil {
 					return "", err
 				}
 				exists = false
@@ -426,13 +429,17 @@ func (f Factory) passScheduler(ctx context.Context) error {
 				return "", err
 			}
 			if n >= f.Config.maxClaims() {
+				key := fmt.Sprintf("churn:%s:%d", s.id, n)
 				var exists bool
-				pattern := fmt.Sprintf("%% has had %d claims without a done; the human decides: jax assign %% <worker>", n)
-				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE kind='scheduler' AND ticket=? AND body LIKE ?)", s.id, pattern).Scan(&exists); err != nil {
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM kv WHERE key=?)", key).Scan(&exists); err != nil {
 					return "", err
 				}
 				if !exists {
-					if _, err := addItem(tx, "scheduler", s.id, fmt.Sprintf("%s has had %d claims without a done; the human decides: jax assign %s <worker>", s.id, n, s.id), false); err != nil {
+					id, err := addItem(tx, "scheduler", s.id, fmt.Sprintf("%s has had %d claims without a done; the human decides: jax assign %s <worker>", s.id, n, s.id), false)
+					if err != nil {
+						return "", err
+					}
+					if err := setKV(tx, key, id); err != nil {
 						return "", err
 					}
 				}
@@ -492,16 +499,20 @@ func (f Factory) ownerNeedsHelp(tx *store.Tx, t Ticket) (int64, error) {
 	if !exists || c.Owner != t.Owner || c.Claim != t.Claim || parsed(tx.At()).Sub(parsed(c.Since)) < wait {
 		return 0, nil
 	}
-	rung, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", "sched_dispatch_rung:"+t.ID, tx.At())
+	dispatcher, err := f.dispatcher(tx)
+	if err != nil {
+		return 0, err
+	}
+	key := "sched_human_rung:" + t.ID
+	if dispatcher != "" {
+		key = "sched_dispatch_rung:" + t.ID
+	}
+	rung, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", key, tx.At())
 	if err != nil {
 		return 0, err
 	}
 	n, err := rung.RowsAffected()
 	if err != nil || n == 0 {
-		return 0, err
-	}
-	dispatcher, err := f.dispatcher(tx)
-	if err != nil {
 		return 0, err
 	}
 	text := fmt.Sprintf("%s's owner %s is dead and no worker is free; reassign it", t.ID, t.Owner)

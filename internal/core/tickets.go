@@ -317,7 +317,7 @@ func (f Factory) Assign(tx *store.Tx, id, target string, base AssignmentBase) (s
 	if err := tx.Outbox(target, fmt.Sprintf("%s assigned, claim %d; run jax whoami", id, claim), fmt.Sprintf("%s/c%d", id, claim), id); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec("DELETE FROM kv WHERE key IN (?,?,?,?)", "sched_owner_since:"+id, "sched_dispatch_rung:"+id, "sched_waiting_since:"+id, "sched_rung:"+id); err != nil {
+	if _, err := tx.Exec("DELETE FROM kv WHERE key IN (?,?,?,?,?)", "sched_owner_since:"+id, "sched_dispatch_rung:"+id, "sched_human_rung:"+id, "sched_waiting_since:"+id, "sched_rung:"+id); err != nil {
 		return "", err
 	}
 	if stopOld {

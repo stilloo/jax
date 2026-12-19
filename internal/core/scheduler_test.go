@@ -394,7 +394,7 @@ func TestDeadOwnerRecovery(t *testing.T) {
 			}
 			wantState(t, f, "worker-2:2", "SELECT owner||':'||claim FROM ticket WHERE id='T-1'")
 			wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND body LIKE 'assigned T-1 to worker-2:%'")
-			wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1')")
+			wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1','sched_human_rung:T-1')")
 		})
 	}
 	t.Run("no worker", func(t *testing.T) {
@@ -420,7 +420,7 @@ func TestDeadOwnerRecovery(t *testing.T) {
 		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='dispatcher' AND text=\"T-1's owner worker-1 is dead and no worker is free; reassign it\" AND delivered_at IS NOT NULL")
 		reviewExec(t, f, "UPDATE ticket SET status='done' WHERE id='T-2'")
 		schedulerAssign(t, f, Actor{"dispatcher", "dispatcher"}, "T-1", "worker-2", false, 0)
-		wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1')")
+		wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1','sched_human_rung:T-1')")
 	})
 	t.Run("recovered", func(t *testing.T) {
 		f := schedulerFixture(t)
@@ -429,14 +429,14 @@ func TestDeadOwnerRecovery(t *testing.T) {
 		if err := f.passScheduler(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		reviewExec(t, f, "INSERT INTO kv(key,value) VALUES('sched_dispatch_rung:T-1','now')")
+		reviewExec(t, f, "INSERT INTO kv(key,value) VALUES('sched_dispatch_rung:T-1','now'),('sched_human_rung:T-1','now')")
 		reviewExec(t, f, "UPDATE agent SET desired='running',handle='recovered',spawned_at='2026-11-05T00:01:00Z' WHERE name='worker-1'")
 		schedulerAt(t, 600)
 		if err := f.passScheduler(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		wantState(t, f, "worker-1:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-1'")
-		wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1')")
+		wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1','sched_human_rung:T-1')")
 	})
 	t.Run("ended", func(t *testing.T) {
 		f := schedulerFixture(t)
@@ -731,6 +731,11 @@ func TestChurnItemsSurviveLifecycleChanges(t *testing.T) {
 	for _, id := range []string{"T-1", "T-2"} {
 		wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND ticket=?", id)
 	}
+	for _, id := range []string{"T-1", "T-2"} {
+		wantState(t, f, "1", "SELECT count(*) FROM kv JOIN item ON item.id=kv.value WHERE kv.key=? AND item.ticket=?", "churn:"+id+":3", id)
+	}
+	// Notice wording is independent of its persistent identity.
+	reviewExec(t, f, "UPDATE item SET body='Repeated claims need human attention' WHERE kind='scheduler' AND ticket='T-1'")
 	lifecycle := func(command string) {
 		t.Helper()
 		ticketWrite(t, f, "human", command, func(tx *store.Tx) (string, error) { return f.Control(tx, Actor{"human", "human"}, command, "") }, 0)
@@ -741,16 +746,37 @@ func TestChurnItemsSurviveLifecycleChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='scheduler'")
-	planner := f.Config.Agents[3]
-	f.Config.Agents = append(f.Config.Agents[:3], f.Config.Agents[4:]...)
-	lifecycle("up")
-	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='scheduler' AND state='closed'")
-	f.Config.Agents = append(f.Config.Agents, planner)
-	lifecycle("up")
-	if err := f.passScheduler(context.Background()); err != nil {
-		t.Fatal(err)
+	acknowledged := specValue(t, f.Store.DB, "SELECT id FROM item WHERE kind='scheduler' AND ticket='T-2'")
+	answerItem(t, f, Actor{"human", "human"}, acknowledged, "acknowledged", "", "", 0)
+	planner, _ := f.Config.Agent("planner")
+	for cycle := 0; cycle < 2; cycle++ {
+		var agents []AgentConfig
+		for _, a := range f.Config.Agents {
+			if a.Name != "planner" {
+				agents = append(agents, a)
+			}
+		}
+		f.Config.Agents = agents
+		lifecycle("up")
+		wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='scheduler' AND state='open'")
+		wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='churn:T-1:3'")
+		wantState(t, f, acknowledged, "SELECT value FROM kv WHERE key='churn:T-2:3'")
+		f.Config.Agents = append(f.Config.Agents, planner)
+		lifecycle("up")
+		if err := f.passScheduler(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND state='open'")
+		wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND ticket='T-1' AND state='open'")
+		wantState(t, f, fmt.Sprint(3+cycle), "SELECT count(*) FROM item WHERE kind='scheduler'")
+		lifecycle("down")
+		lifecycle("up")
+		if err := f.passScheduler(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		wantState(t, f, fmt.Sprint(3+cycle), "SELECT count(*) FROM item WHERE kind='scheduler'")
+		wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND state='open'")
 	}
-	wantState(t, f, "2", "SELECT count(*) FROM item WHERE kind='scheduler'")
 }
 
 func TestDeadOwnerWithoutDispatcherNotifiesHuman(t *testing.T) {
@@ -762,9 +788,11 @@ func TestDeadOwnerWithoutDispatcherNotifiesHuman(t *testing.T) {
 		}
 	}
 	f.Config.Agents = agents
+	ticketWrite(t, f, "human", "up", func(tx *store.Tx) (string, error) { return f.Control(tx, Actor{"human", "human"}, "up", "") }, 0)
 	assignTicket(t, f, "T-1", "worker-1")
 	assignTicket(t, f, "T-2", "worker-2")
 	reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='worker-1'")
+	agentLog(t, f, "worker-1", "dead", "applied", "", "{}")
 	if err := f.passScheduler(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -793,6 +821,29 @@ func TestDeadOwnerWithoutDispatcherNotifiesHuman(t *testing.T) {
 	if data, err := os.ReadFile(calls); !os.IsNotExist(err) {
 		t.Fatalf("unexpected Git remote calls: %s, %v", data, err)
 	}
+	wantState(t, f, "1", "SELECT count(*) FROM kv WHERE key='sched_human_rung:T-1'")
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='sched_dispatch_rung:T-1'")
+	since := specValue(t, f.Store.DB, "SELECT value FROM kv WHERE key='sched_owner_since:T-1'")
+	f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "late-dispatcher", Role: "dispatcher", CLI: []string{"scripted-dispatcher"}})
+	ticketWrite(t, f, "human", "up", func(tx *store.Tx) (string, error) { return f.Control(tx, Actor{"human", "human"}, "up", "") }, 0)
+	agentsPass(t, f)
+	wantState(t, f, since, "SELECT value FROM kv WHERE key='sched_owner_since:T-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM kv WHERE key='sched_human_rung:T-1'")
+	r := schedulerAssign(t, f, Actor{"late-dispatcher", "dispatcher"}, "T-1", "worker-2", false, 3)
+	if !strings.Contains(r.Result, "the scheduler owns this reassignment until the pass rings you") {
+		t.Fatal(r.Result)
+	}
+	for i := 0; i < 3; i++ {
+		if err := f.passScheduler(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='late-dispatcher' AND text=\"T-1's owner worker-1 is dead and no worker is free; reassign it\" AND delivered_at IS NOT NULL")
+	wantState(t, f, "1", "SELECT count(*) FROM kv WHERE key='sched_dispatch_rung:T-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE kind='scheduler' AND ticket='T-1'")
+	reviewExec(t, f, "UPDATE ticket SET status='done' WHERE id='T-2'")
+	schedulerAssign(t, f, Actor{"human", "human"}, "T-1", "worker-2", false, 0)
+	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN ('sched_owner_since:T-1','sched_dispatch_rung:T-1','sched_human_rung:T-1')")
 }
 
 func TestPendingSchedulerRoleCannotReceiveWork(t *testing.T) {
