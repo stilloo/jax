@@ -39,7 +39,7 @@ var commands = []command{
 	{"spec accept", "<item>", 1, 1, "", "", "", true},
 	{"spec reject", "<item> <why>", 2, 2, "", "", "", true},
 	{"ticket add", "<file> [--replaces T]", 1, 1, "replaces", "", "", true},
-	{"assign", "<ticket> <agent>", 2, 2, "", "", "", true},
+	{"assign", "<ticket> <agent> [--reassign]", 2, 2, "", "", "reassign", true},
 	{"req start", "<ticket> --claim n", 1, 1, "", "claim", "", true},
 	{"req done", "<ticket> --claim n --sha S --ref R", 1, 1, "sha,ref", "claim", "", true},
 	{"req needs-user", "<ticket> --claim n <question> [--urgent] [--option <text>]...", 2, 2, "", "claim", "urgent", true},

@@ -26,6 +26,9 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		}
 	}
 	if command == "up" {
+		if err := f.applyScheduleMode(tx); err != nil {
+			return "", err
+		}
 		if err := f.checkProfiles(); err != nil {
 			return "", err
 		}
@@ -80,10 +83,19 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		return "", err
 	}
 
-	if command == "up" && !f.Config.ResidentReviews() {
-		disabled, err := unusedReviewers(tx, f.Config, false)
+	if command == "up" {
+		disabled, err := unusedAgents(tx, f.Config, f.Config.ResidentReviews())
 		if err != nil {
 			return "", err
+		}
+		if f.Config.ResidentReviews() {
+			schedulers := disabled[:0]
+			for _, a := range disabled {
+				if a.Role == "scheduler" {
+					schedulers = append(schedulers, a)
+				}
+			}
+			disabled = schedulers
 		}
 		if _, err := tx.Exec("UPDATE agent SET desired='stopped' WHERE name IN (SELECT value FROM json_each(?))", agentNames(disabled)); err != nil {
 			return "", err
@@ -109,46 +121,46 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	return "applied", nil
 }
 
-// Include persisted reviewers so removed sessions remain subject to stop retries.
-func unusedReviewers(tx *store.Tx, config Config, resident bool) ([]AgentConfig, error) {
+// Include persisted roles so removed sessions remain subject to stop retries.
+func unusedAgents(tx *store.Tx, config Config, resident bool) ([]AgentConfig, error) {
 	inUse := map[string]bool{}
-	names := map[string]bool{}
+	names := map[string]string{}
 	for _, a := range config.Agents {
-		if a.Role == "reviewer" {
-			inUse[a.Name] = resident
-			if !resident {
-				names[a.Name] = true
+		if a.Role == "reviewer" || a.Role == "scheduler" {
+			inUse[a.Name] = a.Role == "scheduler" || resident
+			if !inUse[a.Name] {
+				names[a.Name] = a.Role
 			}
 		}
 	}
-	rows, err := tx.Query("SELECT name FROM agent WHERE EXISTS(SELECT 1 FROM kv WHERE key='agent_config:'||agent.name AND json_extract(value,'$.role')='reviewer') ORDER BY rowid")
+	rows, err := tx.Query("SELECT name,json_extract(value,'$.role') FROM agent JOIN kv ON key='agent_config:'||agent.name WHERE json_extract(value,'$.role') IN ('reviewer','scheduler') ORDER BY agent.rowid")
 	if err := eachRow(rows, err, func() error {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var name, role string
+		if err := rows.Scan(&name, &role); err != nil {
 			return err
 		}
 		if !inUse[name] {
-			names[name] = true
+			names[name] = role
 		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	var disabled []AgentConfig
-	for name := range names {
-		disabled = append(disabled, AgentConfig{Name: name, Role: "reviewer"})
+	for name, role := range names {
+		disabled = append(disabled, AgentConfig{Name: name, Role: role})
 	}
 	return disabled, nil
 }
 
-func (f Factory) retireUnusedReviewers(ctx context.Context) ([]AgentConfig, error) {
+func (f Factory) retireUnusedAgents(ctx context.Context) ([]AgentConfig, error) {
 	var disabled []AgentConfig
 	err := f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass reviewers"}, func(tx *store.Tx) error {
 		resident, err := f.ResidentReviews(tx)
 		if err != nil {
 			return err
 		}
-		disabled, err = unusedReviewers(tx, f.Config, resident)
+		disabled, err = unusedAgents(tx, f.Config, resident)
 		if err != nil {
 			return err
 		}
@@ -156,8 +168,10 @@ func (f Factory) retireUnusedReviewers(ctx context.Context) ([]AgentConfig, erro
 			if _, err := tx.Exec("UPDATE agent SET desired='stopped' WHERE name=?", a.Name); err != nil {
 				return err
 			}
-			if err := requeueReviewer(tx, a.Name); err != nil {
-				return err
+			if a.Role == "reviewer" {
+				if err := requeueReviewer(tx, a.Name); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

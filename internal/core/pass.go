@@ -37,7 +37,7 @@ func (f Factory) Pass(ctx context.Context, rid string, out io.Writer) error {
 	if !window.Wake {
 		steps = append(steps, f.passNudges)
 	}
-	steps = append(steps, f.passBudgets, f.passAssign, f.passDispatcher)
+	steps = append(steps, f.passBudgets, f.passAssign, f.passScheduler, f.passDispatcher)
 	for _, step := range steps {
 		if err := step(ctx); err != nil {
 			return err
@@ -315,7 +315,7 @@ func (f Factory) passAgentPool(ctx context.Context, timerOnly bool) (warnings []
 	}
 	agents := append([]AgentConfig(nil), f.Config.Agents...)
 	if !timerOnly {
-		disabled, err := f.retireUnusedReviewers(ctx)
+		disabled, err := f.retireUnusedAgents(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -527,6 +527,43 @@ func (f Factory) passNudges(ctx context.Context) error {
 	return nil
 }
 func (f Factory) passAssign(ctx context.Context) error {
+	mode, err := scheduleMode(f.Store.DB)
+	if err != nil {
+		return err
+	}
+	agentMode := mode == "agent"
+	live := true
+	if agentMode {
+		running := false
+		if err := f.passStep(ctx, "scheduler liveness", func(tx *store.Tx) (string, error) {
+			var err error
+			running, err = schedulerRunning(tx)
+			if err != nil || !running {
+				return "no-op", err
+			}
+			if err := f.schedulerHandle(tx); err != nil {
+				return "", err
+			}
+			live = f.schedulerLive(tx)
+			return "applied", nil
+		}); err != nil {
+			return err
+		}
+		if !running {
+			return nil
+		}
+	}
+	wait, err := f.Config.scheduleWait()
+	if err != nil {
+		return err
+	}
+	now, err := f.Store.Clock.Now()
+	if err != nil {
+		return err
+	}
+	cutoff := now.Add(-wait).UTC().Format(time.RFC3339)
+	itemID := ""
+
 	for _, a := range f.Config.Agents {
 		a, err := appliedConfig(f.Store.DB, a)
 		if err != nil {
@@ -536,7 +573,7 @@ func (f Factory) passAssign(ctx context.Context) error {
 			continue
 		}
 		var id string
-		err = f.Store.DB.QueryRowContext(ctx, "SELECT t.id FROM ticket AS t JOIN agent ON agent.name=? WHERE "+availableSQL+" AND t.status='open' AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) AS d LEFT JOIN ticket AS dep ON dep.id=d.value WHERE COALESCE(dep.status,'')<>'merged') ORDER BY t.rowid LIMIT 1", a.Name, true, true).Scan(&id)
+		err = f.Store.DB.QueryRowContext(ctx, "SELECT t.id FROM ticket AS t JOIN agent ON agent.name=? WHERE "+availableSQL+" AND t.status='open' AND NOT EXISTS(SELECT 1 FROM json_each(t.deps) AS d LEFT JOIN ticket AS dep ON dep.id=d.value WHERE COALESCE(dep.status,'')<>'merged') AND (? OR EXISTS(SELECT 1 FROM kv WHERE key='sched_waiting_since:'||t.id AND value<=?)) ORDER BY t.rowid LIMIT 1", a.Name, true, true, !agentMode || !live, cutoff).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -546,7 +583,23 @@ func (f Factory) passAssign(ctx context.Context) error {
 		base, err := f.PrepareAssign(ctx, id)
 		base.Err = err
 		req := store.Request{Actor: "pass", Command: "assign", Ticket: id}
+		nextItemID := itemID
 		result, err := f.Store.Write(ctx, req, func(tx *store.Tx) (string, error) {
+			reason := ""
+			currentMode, err := scheduleMode(tx)
+			if err != nil {
+				return "", err
+			}
+			if currentMode == "agent" {
+				running, err := schedulerRunning(tx)
+				if err != nil || !running {
+					return "no-op", err
+				}
+				reason, err = f.assignmentReason(tx, id)
+				if err != nil || reason == "" {
+					return "no-op", err
+				}
+			}
 			t, err := ReadTicket(tx, id)
 			if err != nil {
 				return "", err
@@ -554,13 +607,23 @@ func (f Factory) passAssign(ctx context.Context) error {
 			if ok, _ := Allowed(Actor{"pass", "pass"}, "assign", PermissionArgs{TicketStatus: t.Status}); !ok {
 				return "", store.Rejected{Reason: "ticket is not open"}
 			}
-			return f.Assign(tx, id, a.Name, base)
+			applied, err := f.Assign(tx, id, a.Name, base)
+			if err != nil {
+				return "", err
+			}
+			if applied == "applied" && reason != "" {
+				nextItemID, err = fallbackItem(tx, itemID, fmt.Sprintf("assigned %s to %s: %s", id, a.Name, reason))
+			}
+			return applied, err
 		})
 		if err != nil {
 			if err := f.passFailure(ctx, "assign "+id, err); err != nil {
 				return err
 			}
 			continue
+		}
+		if result.Code == 0 {
+			itemID = nextItemID
 		}
 		f.AfterCommit(ctx, req, result.Effects)
 	}

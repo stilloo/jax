@@ -102,6 +102,9 @@ func (f Factory) passDispatcher(ctx context.Context) error {
 		return nil
 	}
 	return f.passStep(ctx, "dispatcher", func(tx *store.Tx) (string, error) {
+		if _, err := tx.Exec("UPDATE item SET seen_at=? WHERE kind='scheduler' AND state='open' AND seen_at IS NULL", tx.At()); err != nil {
+			return "", err
+		}
 		rows, err := tx.Query("SELECT id FROM item WHERE state='open' AND seen_at IS NULL ORDER BY rowid")
 		var ids []string
 		if err := eachRow(rows, err, func() error { var id string; err := rows.Scan(&id); ids = append(ids, id); return err }); err != nil {

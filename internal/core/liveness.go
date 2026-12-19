@@ -318,7 +318,7 @@ func (f Factory) hung(ctx context.Context, a agentRow) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		architect = config.Role == "architect"
+		architect = config.Role == "architect" || config.Role == "scheduler"
 	}
 	if a.Desired != "running" || !a.Eligible && !architect || architect && a.Hook != "pre_tool" {
 		return false, nil

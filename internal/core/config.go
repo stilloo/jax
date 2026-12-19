@@ -27,6 +27,8 @@ type Config struct {
 	Runtime           string            `toml:"runtime"`
 	ExportRemote      string            `toml:"export_remote"`
 	PassEvery         string            `toml:"pass_every"`
+	ScheduleWait      string            `toml:"schedule_wait"`
+	MaxClaims         int               `toml:"max_claims"`
 	TestClock         bool              `toml:"test_clock"`
 	Agents            []AgentConfig     `toml:"agent"`
 }
@@ -108,6 +110,19 @@ func LoadConfig() (Config, error) {
 	if _, err := config.interval(); err != nil {
 		return config, err
 	}
+	if config.ScheduleWait == "" {
+		config.ScheduleWait = "10m"
+	}
+	if _, err := config.scheduleWait(); err != nil {
+		return config, err
+	}
+	if !meta.IsDefined("max_claims") {
+		config.MaxClaims = 3
+	}
+	if config.MaxClaims < 1 {
+		return config, fmt.Errorf("max_claims must be at least 1")
+	}
+	schedulers := 0
 	names := make(map[string]bool)
 	families := make(map[string]bool)
 	for i := range config.Agents {
@@ -119,8 +134,14 @@ func LoadConfig() (Config, error) {
 		if agent.Name == "timer" || agent.Name == "pass" {
 			return config, fmt.Errorf("reserved agent name: %s", agent.Name)
 		}
-		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" && agent.Role != "reviewer" {
+		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" && agent.Role != "reviewer" && agent.Role != "scheduler" {
 			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
+		}
+		if agent.Role == "scheduler" {
+			schedulers++
+			if schedulers > 1 {
+				return config, fmt.Errorf("only one scheduler")
+			}
 		}
 		if names[agent.Name] {
 			return config, fmt.Errorf("duplicate agent name: %s", agent.Name)

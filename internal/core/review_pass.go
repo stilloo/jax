@@ -169,10 +169,11 @@ func (f Factory) passReviews(ctx context.Context) error {
 	}
 	return f.passStep(ctx, "reviews", func(tx *store.Tx) (string, error) {
 		// The lifecycle log preserves down after runtime handles are cleaned up.
-		var down bool
-		if err := tx.QueryRow("SELECT COALESCE((SELECT command='down' FROM log WHERE kind='request' AND command IN ('up','down') AND result='applied' ORDER BY id DESC LIMIT 1),0)").Scan(&down); err != nil {
+		up, err := lifecycleUp(tx)
+		if err != nil {
 			return "", err
 		}
+		down := !up
 		if err := f.pruneIdeaRestarts(tx); err != nil {
 			return "", err
 		}

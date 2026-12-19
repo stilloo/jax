@@ -116,6 +116,9 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		return code
 	}
 	if name == "review show" {
+		if err := factory.Permission(s.DB, actor, name, core.PermissionArgs{}); err != nil {
+			return fail(err)
+		}
 		if err := factory.ShowReview(ctx, flags.Arg(0), out); err != nil {
 			return fail(err)
 		}
@@ -174,7 +177,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false
 		if name != "answer" && name != "review" && !strings.HasPrefix(name, "review ") && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" && name != "spec accept" {
-			allowed, violation = core.Allowed(actor, name, core.PermissionArgs{})
+			allowed, violation, err = factory.Allowed(tx, actor, name, core.PermissionArgs{})
+			if err != nil {
+				return "", err
+			}
 		}
 		if !allowed {
 			return "", store.Rejected{Reason: "not allowed for " + actor.Name}
@@ -259,7 +265,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		case "answer":
 			return factory.Answer(tx, actor, flags.Arg(0), flags.Arg(1), values["why"], values["source"], values["rule"])
 		case "assign":
-			return factory.Assign(tx, flags.Arg(0), flags.Arg(1), base)
+			return factory.AssignAs(tx, actor, flags.Arg(0), flags.Arg(1), base, values["reassign"] == "true")
 		default:
 			return factory.Request(tx, actor, strings.TrimPrefix(name, "req "), flags.Arg(0), args)
 		}

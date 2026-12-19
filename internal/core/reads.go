@@ -14,6 +14,9 @@ import (
 )
 
 func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJSON bool, out io.Writer) error {
+	if err := f.Permission(f.Store.DB, actor, name, PermissionArgs{}); err != nil {
+		return err
+	}
 	if name == "needs-you" {
 		return f.digest(ctx, actor, asJSON, out)
 	}
@@ -33,6 +36,9 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 			mode = "resident"
 		}
 		fmt.Fprintln(out, "reviews:", mode)
+		if err := f.scheduleBriefing(actor, out); err != nil {
+			return err
+		}
 		if actor.Role == "reviewer" {
 			var id, subject, head string
 			var claim int

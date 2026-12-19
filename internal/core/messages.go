@@ -45,8 +45,8 @@ func redact(text string) string {
 	return secretValue.ReplaceAllString(text, "${1}[redacted]")
 }
 func (f Factory) Peek(ctx context.Context, actor Actor, name string, lines int, out io.Writer) error {
-	if ok, _ := Allowed(actor, "peek", PermissionArgs{}); !ok {
-		return store.Rejected{Reason: "not allowed for " + actor.Name}
+	if err := f.Permission(f.Store.DB, actor, "peek", PermissionArgs{}); err != nil {
+		return err
 	}
 	if _, ok := f.Config.Agent(name); !ok {
 		return store.NotFound{What: name}
@@ -72,6 +72,9 @@ func (f Factory) Peek(ctx context.Context, actor Actor, name string, lines int, 
 type SendArgs struct{ Expect, ReplyTo, Ticket string }
 
 func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args SendArgs) (string, error) {
+	if err := f.Permission(tx, actor, "send", PermissionArgs{}); err != nil {
+		return "", err
+	}
 	if strings.HasPrefix(recipient, "human/") || recipient == "human" {
 		return "", store.Rejected{Reason: "use req needs-user"}
 	}
@@ -121,9 +124,15 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 // InboxAll prints every message to the actor, read or not, and marks
 // nothing, so a session that died before recording a message can recover it.
 func (f Factory) InboxAll(tx *store.Tx, actor Actor) (string, error) {
+	if err := f.Permission(tx, actor, "inbox", PermissionArgs{}); err != nil {
+		return "", err
+	}
 	return messages(tx, actor.Name, true)
 }
 func (f Factory) Inbox(tx *store.Tx, actor Actor) (string, error) {
+	if err := f.Permission(tx, actor, "inbox", PermissionArgs{}); err != nil {
+		return "", err
+	}
 	text, err := unreadMessages(tx, actor.Name)
 	if err != nil {
 		return "", err

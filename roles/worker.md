@@ -90,3 +90,7 @@ when sending them to that ticket. Run `jax inbox` on start and whenever idle.
 
 Never edit `jax.db`, `$JAX_HOME`, another claim's worktree, or the user's
 repository outside your own claim worktree. Use jax commands for factory state.
+
+With `schedule: agent` in `whoami`, ask the scheduler named by its
+`scheduler:` line for new work. Talk to other workers directly when work
+overlaps. With `schedule: pass`, coordinate through the dispatcher as usual.

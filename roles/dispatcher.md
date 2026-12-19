@@ -170,3 +170,8 @@ On `stalled`, answer the item with a plan or split the ticket with
 `jax assign <T> <agent>`. On `ref_closed`, reassign or replace the ticket
 using `ticket add --replaces`, which cancels the old ticket. Leave human
 decisions for the human.
+
+With `schedule: agent` in `whoami`, do not assign ordinary work. Reassign a
+dead or stopped owner's ticket only when the pass rings you for it.
+Never answer a `scheduler` item; leave it for the human.
+With `schedule: pass`, keep the existing assignment flow.

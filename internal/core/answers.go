@@ -106,5 +106,12 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string,
 			return "", err
 		}
 	}
+	if kind == "scheduler" {
+		if scheduler := f.Config.scheduler(); scheduler != "" {
+			if err := tx.Outbox(scheduler, fmt.Sprintf("%s answered: %s", id, text), "", ticket); err != nil {
+				return "", err
+			}
+		}
+	}
 	return "applied", nil
 }

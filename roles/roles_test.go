@@ -461,3 +461,40 @@ func TestPublicChangeInstructions(t *testing.T) {
 		})
 	}
 }
+
+func TestSchedulingInstructions(t *testing.T) {
+	for path, rules := range map[string][]string{
+		"scheduler.md":  {"Run `jax whoami` first and after every doorbell", "Assign waiting work within `schedule_wait`", "Prefer a worker in the right", "family, or one that built its dependency", "reassign only with `--reassign`, and only for a reason you can state", "Never answer a question, decide product behaviour, or pass on a decision"},
+		"worker.md":     {"With `schedule: agent` in `whoami`, ask the scheduler named by its", "`scheduler:` line for new work", "Talk to other workers directly when work", "With `schedule: pass`, coordinate through the dispatcher as usual"},
+		"dispatcher.md": {"With `schedule: agent` in `whoami`, do not assign ordinary work", "dead or stopped owner's ticket only when the pass rings you for it", "Never answer a `scheduler` item", "With `schedule: pass`, keep the existing assignment flow"},
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireInstructions(t, string(data), rules...)
+		})
+	}
+}
+
+func TestSchedulingPreservesExistingInstructions(t *testing.T) {
+	for path, want := range map[string]string{
+		"worker.md":     "29c44fa4ed5a85ca052142a086c7e7b79d55b29359779de3b63c51a842579313",
+		"dispatcher.md": "2f00c5c0ccdff7c3c40b9eb64a251620fccf737d7bce944c64f0bad557319f7b",
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous, _, ok := strings.Cut(string(data), "\nWith `schedule: agent`")
+			if !ok {
+				t.Fatal("missing scheduling instructions")
+			}
+			if got := fmt.Sprintf("%x", sha256.Sum256([]byte(previous))); got != want {
+				t.Fatalf("existing instructions changed: %s want %s", got, want)
+			}
+		})
+	}
+}
