@@ -417,6 +417,7 @@ func TestDeadOwnerRecovery(t *testing.T) {
 			}
 		}
 		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='dispatcher' AND text=\"T-1's owner worker-1 is dead and no worker is free; reassign it\"")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='dispatcher' AND text=\"T-1's owner worker-1 is dead and no worker is free; reassign it\" AND delivered_at IS NOT NULL")
 		reviewExec(t, f, "UPDATE ticket SET status='done' WHERE id='T-2'")
 		schedulerAssign(t, f, Actor{"dispatcher", "dispatcher"}, "T-1", "worker-2", false, 0)
 		wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key IN('sched_owner_since:T-1','sched_dispatch_rung:T-1')")

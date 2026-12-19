@@ -474,45 +474,53 @@ func (f Factory) recoveryWorkers(q SpecReader, owner string) ([]string, error) {
 	}
 	return eligible, nil
 }
-func (f Factory) ownerNeedsHelp(tx *store.Tx, t Ticket) error {
+
+// Return a queued doorbell id so bookkeeping callers can deliver it after commit.
+func (f Factory) ownerNeedsHelp(tx *store.Tx, t Ticket) (int64, error) {
 	unavailable, _, err := ownerUnavailable(tx, t)
 	if err != nil || !unavailable {
-		return err
+		return 0, err
 	}
 	c, exists, err := readOwnerClock(tx, t.ID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	wait, err := f.Config.scheduleWait()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !exists || c.Owner != t.Owner || c.Claim != t.Claim || parsed(tx.At()).Sub(parsed(c.Since)) < wait {
-		return nil
+		return 0, nil
 	}
 	rung, err := tx.Exec("INSERT OR IGNORE INTO kv(key,value) VALUES(?,?)", "sched_dispatch_rung:"+t.ID, tx.At())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	n, err := rung.RowsAffected()
 	if err != nil || n == 0 {
-		return err
+		return 0, err
 	}
 	dispatcher, err := f.dispatcher(tx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	text := fmt.Sprintf("%s's owner %s is dead and no worker is free; reassign it", t.ID, t.Owner)
 	if dispatcher != "" {
-		return tx.Outbox(dispatcher, text, "", t.ID)
+		if err := tx.Outbox(dispatcher, text, "", t.ID); err != nil {
+			return 0, err
+		}
+		var outboxID int64
+		err := tx.QueryRow("SELECT last_insert_rowid()").Scan(&outboxID)
+		return outboxID, err
 	}
 	_, err = addItem(tx, "scheduler", t.ID, text+": jax assign "+t.ID+" <worker>", false)
-	return err
+	return 0, err
 }
 
 func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 	for _, id := range due {
 		target := ""
+		var notification int64
 		if err := f.Store.Bookkeep(ctx, store.Request{Actor: "pass", Command: "pass scheduler"}, func(tx *store.Tx) error {
 			running, err := schedulerRunning(tx)
 			if err != nil || !running {
@@ -527,12 +535,16 @@ func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 				return err
 			}
 			if len(workers) == 0 {
-				return f.ownerNeedsHelp(tx, t)
+				notification, err = f.ownerNeedsHelp(tx, t)
+				return err
 			}
 			target = workers[0]
 			return nil
 		}); err != nil {
 			return err
+		}
+		if notification != 0 {
+			f.AfterCommit(ctx, store.Request{Actor: "pass", Command: "pass scheduler"}, []store.Effect{{Kind: "outbox", OutboxID: notification}})
 		}
 		if target == "" {
 			continue
@@ -569,7 +581,8 @@ func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 				return "", err
 			}
 			if len(workers) == 0 {
-				return "no-op", f.ownerNeedsHelp(tx, t)
+				_, err := f.ownerNeedsHelp(tx, t)
+				return "no-op", err
 			}
 			if ok, _ := Allowed(Actor{"pass", "pass"}, "assign", PermissionArgs{TicketStatus: t.Status, DeadOwnerDue: true}); !ok {
 				return "", store.Rejected{Reason: "dead owner recovery is not allowed"}
