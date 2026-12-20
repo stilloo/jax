@@ -88,6 +88,8 @@ func TestConciergeCommandsCLI(t *testing.T) {
 		"git":               "#!/bin/sh\ncase \"$*\" in *ls-remote*) printf 'ls-remote\\n' >> \"$CONCIERGE_CALLS\";; esac\nexec \"$CONCIERGE_GIT\" \"$@\"\n",
 		"jax-runtime-probe": "#!/bin/sh\nprintf 'runtime %s\\n' \"$*\" >> \"$CONCIERGE_CALLS\"\ncat >/dev/null\nprintf '{}'\n",
 		"jax-forge-git":     "#!/bin/sh\nprintf 'forge %s\\n' \"$*\" >> \"$CONCIERGE_CALLS\"\ncat >/dev/null\nprintf '{}'\n",
+		"jax-forge-github":  "#!/bin/sh\nprintf 'forge github %s\\n' \"$*\" >> \"$CONCIERGE_CALLS\"\ncat >/dev/null\nprintf '{}'\n",
+		"gh":                "#!/bin/sh\nprintf 'gh %s\\n' \"$*\" >> \"$CONCIERGE_CALLS\"\nexit 1\n",
 	}
 	for name, script := range scripts {
 		if err := os.WriteFile(filepath.Join(shim, name), []byte(script), 0700); err != nil {
@@ -197,8 +199,9 @@ func TestConciergeCommandsCLI(t *testing.T) {
 		if err := os.MkdirAll(home, 0700); err != nil {
 			t.Fatal(err)
 		}
-		for _, failure := range []string{"unreadable store", "wrong schema", "invalid applied config"} {
+		for _, failure := range []string{"unreadable store", "wrong schema", "invalid applied config", "malformed global config", "empty applied identity", "empty applied name", "empty applied role", "unknown home"} {
 			t.Run(failure, func(t *testing.T) {
+				cwd, actor, diagnosticCode := home, "desk", 1
 				switch failure {
 				case "unreadable store":
 					if err := os.Rename(storeDir, storeDir+".saved"); err != nil {
@@ -215,18 +218,95 @@ func TestConciergeCommandsCLI(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer db.Exec("DELETE FROM kv WHERE key='agent_config:desk'")
+				case "malformed global config":
+					original, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("runtime=["), 0600); err != nil {
+						t.Fatal(err)
+					}
+					defer os.WriteFile(path, original, 0600)
+				case "empty applied identity", "empty applied name", "empty applied role":
+					raw := map[string]string{"empty applied identity": "{}", "empty applied name": `{"role":"concierge"}`, "empty applied role": `{"name":"desk"}`}[failure]
+					if _, err := db.Exec("INSERT OR REPLACE INTO kv VALUES('agent_config:desk',?)", raw); err != nil {
+						t.Fatal(err)
+					}
+					defer db.Exec("DELETE FROM kv WHERE key='agent_config:desk'")
+					diagnosticCode = 3
+					if failure == "empty applied role" {
+						diagnosticCode = 0
+					}
+				case "unknown home":
+					cwd, actor, diagnosticCode = filepath.Join(f.home, "homes", key, "outsider"), "outsider", 0
+					if err := os.MkdirAll(cwd, 0700); err != nil {
+						t.Fatal(err)
+					}
 				}
 				os.Remove(calls)
 				for _, name := range []string{"ready", "runtime check", "forge check"} {
-					output := f.runAt(t, home, "desk", 3, args[name]...)
+					output := f.runAt(t, cwd, actor, 3, args[name]...)
 					if !strings.Contains(output, "cannot resolve managed agent:") {
 						t.Fatal(output)
 					}
+				}
+				output := f.runAt(t, cwd, actor, diagnosticCode, "whoami")
+				if output == "" || strings.Contains(output, "cannot resolve managed agent:") {
+					t.Fatalf("whoami did not reach its normal diagnostic path: %s", output)
 				}
 				if _, err := os.Stat(calls); !os.IsNotExist(err) {
 					t.Fatal("unresolved session invoked a backend", err)
 				}
 			})
+		}
+	})
+	t.Run("managed session outside store", func(t *testing.T) {
+		cwd := t.TempDir()
+		for _, env := range []struct{ name, agent, key string }{{"agent", "desk", ""}, {"key", "", key}, {"both", "desk", key}} {
+			t.Run(env.name, func(t *testing.T) {
+				session := f
+				session.env = append(append([]string{}, f.env...), "JAX_KEY="+env.key)
+				for _, cli := range [][]string{args["runtime check"], args["forge check"], {"forge", "check", "github", "--repo", "fixture/jax-forge-check"}} {
+					t.Run(strings.Join(cli[:3], " "), func(t *testing.T) {
+						os.Remove(calls)
+						output := session.runAt(t, cwd, env.agent, 3, cli...)
+						if !strings.Contains(output, "cannot resolve managed agent:") {
+							t.Fatal(output)
+						}
+						if _, err := os.Stat(calls); !os.IsNotExist(err) {
+							t.Fatal("unresolved session invoked a backend", err)
+						}
+					})
+				}
+				output := session.runAt(t, cwd, env.agent, 1, "whoami")
+				if output == "" || strings.Contains(output, "cannot resolve managed agent:") {
+					t.Fatalf("whoami did not reach its normal diagnostic path: %s", output)
+				}
+			})
+		}
+	})
+	t.Run("managed session without agent name", func(t *testing.T) {
+		session := f
+		session.env = append(append([]string{}, f.env...), "JAX_KEY="+key)
+		for _, cli := range [][]string{args["ready"], args["ack"], args["runtime check"], args["forge check"], {"forge", "check", "github", "--repo", "fixture/jax-forge-check"}} {
+			t.Run(strings.Join(cli, " "), func(t *testing.T) {
+				before := conciergeSnapshot(t, db)
+				os.Remove(calls)
+				output := session.run(t, "", 3, cli...)
+				if !strings.Contains(output, "cannot resolve managed agent:") {
+					t.Fatal(output)
+				}
+				if conciergeSnapshot(t, db) != before {
+					t.Fatal("unresolved session changed state")
+				}
+				if _, err := os.Stat(calls); !os.IsNotExist(err) {
+					t.Fatal("unresolved session invoked a backend", err)
+				}
+			})
+		}
+		output := session.run(t, "", 0, "whoami")
+		if !strings.HasPrefix(output, "human/terminal\n") || strings.Contains(output, "cannot resolve managed agent:") {
+			t.Fatalf("whoami did not reach its normal diagnostic path: %s", output)
 		}
 	})
 	for _, command := range commands {

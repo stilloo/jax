@@ -319,27 +319,29 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 // conciergeCommandGate runs before replay, preparation and lifecycle locks.
 // Rejections have no request id: an id already used by another actor must not
 // replay an authorized result or prevent the refusal from being recorded.
+// The concierge boundary relies on session environment, not cwd; clearing both
+// JAX_AGENT and JAX_KEY in the human's repository resolves as the human.
 func conciergeCommandGate(command, detail string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	home, err := store.Home()
-	if err != nil {
-		return err
-	}
-	managed := false
-	for _, kind := range []string{"homes", "worktrees"} {
-		rel := store.RelativeWithin(filepath.Join(home, kind), cwd)
-		if rel != "" && rel != "." && len(strings.Split(rel, string(filepath.Separator))) >= 2 {
-			managed = true
-		}
-	}
+	managed := os.Getenv("JAX_AGENT") != "" || os.Getenv("JAX_KEY") != ""
 	unresolved := func(err error) error {
 		if managed && command != "whoami" {
 			return store.Rejected{Reason: "cannot resolve managed agent: " + err.Error()}
 		}
 		return nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return unresolved(err)
+	}
+	home, err := store.Home()
+	if err != nil {
+		return unresolved(err)
+	}
+	for _, kind := range []string{"homes", "worktrees"} {
+		rel := store.RelativeWithin(filepath.Join(home, kind), cwd)
+		if rel != "" && rel != "." && len(strings.Split(rel, string(filepath.Separator))) >= 2 {
+			managed = true
+		}
 	}
 	config, err := core.LoadConfig()
 	if err != nil {
@@ -357,6 +359,9 @@ func conciergeCommandGate(command, detail string) error {
 	}
 	if actor.Name == "" || actor.Role == "" {
 		return unresolved(fmt.Errorf("unknown agent identity"))
+	}
+	if managed && actor.Role == "human" {
+		return unresolved(fmt.Errorf("managed session resolved as the human"))
 	}
 	if actor.Role != "concierge" {
 		return nil
