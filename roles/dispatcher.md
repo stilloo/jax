@@ -181,6 +181,10 @@ shows no `scheduler:` line or the scheduler is down), send new-ticket
 requests to the dispatcher.
 With `schedule: pass`, keep the existing assignment flow.
 
+Use `jax send <agent> --urgent "<text>"` only when the message must be read
+before the recipient's other mail, such as a blocker; it changes the
+inbox order and the doorbell text, not when the doorbell arrives.
+
 ## Recorded decisions
 
 Set `touches_spec = true` on a recorded finding when any posted verdict

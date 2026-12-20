@@ -95,6 +95,10 @@ With `schedule: agent` in `whoami`, ask the scheduler named by its
 `scheduler:` line for new work. Talk to other workers directly when work
 overlaps. With `schedule: pass`, coordinate through the dispatcher as usual.
 
+Use `jax send <agent> --urgent "<text>"` only when the message must be read
+before the recipient's other mail, such as a blocker; it changes the
+inbox order and the doorbell text, not when the doorbell arrives.
+
 When you find work that no ticket covers, ask for a new ticket: with
 `schedule: agent`, send it to the scheduler with
 `jax send <scheduler> --ticket <T> "<the work and why>"`; with

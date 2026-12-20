@@ -537,3 +537,16 @@ func TestAgentTicketInstructions(t *testing.T) {
 		})
 	}
 }
+
+func TestUrgentMessageInstructions(t *testing.T) {
+	const rule = "Use `jax send <agent> --urgent \"<text>\"` only when the message must be read before the recipient's other mail, such as a blocker; it changes the inbox order and the doorbell text, not when the doorbell arrives."
+	for _, path := range []string{"worker.md", "scheduler.md", "dispatcher.md"} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireInstructions(t, strings.Join(strings.Fields(string(data)), " "), rule)
+		})
+	}
+}
