@@ -54,7 +54,14 @@ func (f Factory) EarlyReview(tx *store.Tx, actor Actor, ticket, family string, b
 	}
 	rework := false
 	if t.Status == "done" {
-		if err := tx.QueryRow(`SELECT COALESCE((SELECT verdict='continue' FROM review_round WHERE ticket=? AND claim=? ORDER BY round DESC LIMIT 1),0) AND NOT EXISTS(SELECT 1 FROM review_set WHERE ticket=? AND claim=? AND round>0 AND state='open')`, ticket, t.Claim, ticket, t.Claim).Scan(&rework); err != nil {
+		if err := tx.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM review_round r JOIN ticket t ON t.id=r.ticket
+ WHERE r.ticket=? AND r.claim=?
+ AND r.round=(SELECT MAX(round) FROM review_round WHERE ticket=r.ticket AND claim=r.claim)
+ AND r.verdict='continue' AND t.done_head_sha=r.head_sha AND r.head_sha<>?
+ AND NOT EXISTS(SELECT 1 FROM review_set s WHERE s.ticket=r.ticket AND s.claim=r.claim
+                AND s.round>r.round AND s.state IN ('open','complete'))
+)`, ticket, t.Claim, base.Head).Scan(&rework); err != nil {
 			return "", err
 		}
 	}
@@ -145,4 +152,25 @@ func recordEarlyReview(tx *store.Tx, set, reviewer, verdict string) error {
 	body := fmt.Sprintf("early review %s of %s at %s (advisory, not a review round):\n%s", set, ticket, head, verdict)
 	_, err := newMessage(tx, reviewer, requester, ticket, body, "", nil, false)
 	return err
+}
+
+func cancelClaimEarlySets(tx *store.Tx, ticket string, claim int, reason string) error {
+	rows, err := tx.Query("SELECT id FROM review_set WHERE ticket=? AND claim=? AND round=0 AND state='open' ORDER BY rowid", ticket, claim)
+	var ids []string
+	if err := eachRow(rows, err, func() error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := cancelReviewSet(tx, id, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }

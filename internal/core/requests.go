@@ -34,6 +34,11 @@ func (f Factory) Request(tx *store.Tx, actor Actor, op, id string, args RequestA
 		}
 	}
 	if op == "start" && t.Status == "in_progress" || op == "done" && t.Status == "done" && t.DoneRef.Valid && t.DoneRef.String == args.Ref && t.DoneSHA.Valid && t.DoneSHA.String == args.SHA || op == "reread" && t.SpecRead == args.Version {
+		if op == "done" {
+			if err := cancelClaimEarlySets(tx, id, args.Claim, "ticket done"); err != nil {
+				return "", err
+			}
+		}
 		return "no-op", nil
 	}
 	if op == "blocked" && t.Status == "blocked" {

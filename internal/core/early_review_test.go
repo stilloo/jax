@@ -367,27 +367,88 @@ func TestReadyIgnoresEarlyReview(t *testing.T) {
 	}
 }
 func TestEarlyReviewDuringRework(t *testing.T) {
-	for _, condition := range []string{"continue", "formal open", "accepted", "latest accepted"} {
+	for _, condition := range []string{"continue", "unchanged head", "resubmitted", "formal open", "formal complete unrecorded", "accepted", "latest accepted"} {
 		t.Run(condition, func(t *testing.T) {
 			f := earlyFixture(t)
-			request(t, f, "done", RequestArgs{Claim: 1, Ref: "branch", SHA: earlyHead(t, f)}, 0)
-			reviewExec(t, f, `INSERT INTO review_round(ticket,claim,round,spec_version,head_sha,families,unresolved,verdict,at,actor) VALUES('T-1',1,1,1,'old','["openai"]',1,'continue','now','dispatcher')`)
+			reviewed := earlyHead(t, f)
+			request(t, f, "done", RequestArgs{Claim: 1, Ref: "branch", SHA: reviewed}, 0)
+			reviewExec(t, f, `INSERT INTO review_round(ticket,claim,round,spec_version,head_sha,families,unresolved,verdict,at,actor) VALUES('T-1',1,1,1,?,'["openai"]',1,'continue','now','dispatcher')`, reviewed)
 			if condition == "accepted" {
 				reviewExec(t, f, "UPDATE review_round SET verdict='accepted'")
 			}
 			if condition == "latest accepted" {
 				reviewExec(t, f, `INSERT INTO review_round SELECT ticket,claim,2,spec_version,head_sha,families,0,'accepted',at,actor FROM review_round`)
 			}
-			if condition == "formal open" {
-				requestSet(t, f, 2, 1, earlyHead(t, f), 0)
+			if condition == "formal open" || condition == "formal complete unrecorded" {
+				requestSet(t, f, 2, 1, reviewed, 0)
+				if condition == "formal complete unrecorded" {
+					assignReview(t, f, "RV-1", "claude-r1", 1)
+					postReview(t, f, "RV-1", "claude-r1", 1, 0, "none=true")
+					assignReview(t, f, "RV-2", "openai-r1", 1)
+					postReview(t, f, "RV-2", "openai-r1", 1, 0, "none=true")
+					wantState(t, f, "complete", "SELECT state FROM review_set WHERE round=2")
+				}
 			}
-			head := pushEarlyHead(t, f)
+			head := reviewed
+			if condition != "unchanged head" {
+				head = pushEarlyHead(t, f)
+			}
+			if condition == "resubmitted" {
+				request(t, f, "done", RequestArgs{Claim: 1, Ref: "branch", SHA: head}, 0)
+			}
 			if condition == "continue" {
 				earlyReview(t, f, earlyOwner, "", 0)
 				wantState(t, f, head, "SELECT head_sha FROM review_set WHERE round=0")
-			} else if r := earlyReview(t, f, earlyOwner, "", 3); r.Result != "rejected:T-1 is done; early reviews are for work in progress" {
+			} else {
+				before := specValue(t, f.Store.DB, "SELECT (SELECT count(*) FROM review_set)||'/'||(SELECT count(*) FROM review_request)||'/'||(SELECT count(*) FROM outbox)")
+				if r := earlyReview(t, f, earlyOwner, "", 3); r.Result != "rejected:T-1 is done; early reviews are for work in progress" {
+					t.Fatal(r)
+				}
+				wantState(t, f, before, "SELECT (SELECT count(*) FROM review_set)||'/'||(SELECT count(*) FROM review_request)||'/'||(SELECT count(*) FROM outbox)")
+			}
+		})
+	}
+}
+
+func TestRepeatedDoneCancelsEarlyReview(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			f := earlyFixture(t)
+			reviewed := earlyHead(t, f)
+			args := RequestArgs{Claim: 1, Ref: "branch", SHA: reviewed}
+			request(t, f, "done", args, 0)
+			reviewExec(t, f, `INSERT INTO review_round(ticket,claim,round,spec_version,head_sha,families,unresolved,verdict,at,actor) VALUES('T-1',1,1,1,?,'["openai"]',1,'continue','now','dispatcher')`, reviewed)
+			pushEarlyHead(t, f)
+			earlyReview(t, f, earlyOwner, "", 0)
+			assignReview(t, f, "RV-1", "openai-r1", 1)
+			requestSet(t, f, 2, 1, reviewed, 0)
+			revision := specValue(t, f.Store.DB, "SELECT rev FROM ticket WHERE id='T-1'")
+			if fail {
+				reviewExec(t, f, `CREATE TRIGGER fail_cancel BEFORE INSERT ON outbox WHEN NEW.text LIKE 'early review%' BEGIN SELECT RAISE(ABORT,'cancellation failure'); END`)
+				_, err := f.Store.Write(context.Background(), store.Request{Actor: earlyOwner.Name, Command: "req done"}, func(tx *store.Tx) (string, error) {
+					return f.Request(tx, earlyOwner, "done", "T-1", args)
+				})
+				var sqliteErr interface{ Code() int }
+				if !errors.As(err, &sqliteErr) || sqliteErr.Code() != 1811 || !strings.Contains(err.Error(), "cancellation failure") {
+					t.Fatalf("expected cancellation SQLITE_CONSTRAINT_TRIGGER: %v", err)
+				}
+				wantState(t, f, "open", "SELECT state FROM review_set WHERE id='RS-1'")
+				wantState(t, f, "assigned", "SELECT state FROM review_request WHERE id='RV-1'")
+				wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='review RV-1 claim 1 assigned; run jax whoami'")
+				wantState(t, f, "0", "SELECT count(*) FROM log WHERE kind='review cancelled'")
+				reviewExec(t, f, "DROP TRIGGER fail_cancel")
+			}
+			if r := request(t, f, "done", args, 0); r.Result != "no-op" {
 				t.Fatal(r)
 			}
+			wantState(t, f, "cancelled", "SELECT state FROM review_set WHERE id='RS-1'")
+			wantState(t, f, "cancelled", "SELECT state FROM review_request WHERE id='RV-1'")
+			wantState(t, f, "open", "SELECT state FROM review_set WHERE id='RS-2'")
+			wantState(t, f, "2", "SELECT count(*) FROM review_request WHERE set_id='RS-2' AND state='queued'")
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE text='review RV-1 claim 1 assigned; run jax whoami'")
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='worker-1' AND text='early review of T-1 cancelled: RS-1'")
+			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text LIKE 'T-1 done at%'")
+			wantState(t, f, revision, "SELECT rev FROM ticket WHERE id='T-1'")
 		})
 	}
 }
