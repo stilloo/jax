@@ -36,6 +36,9 @@ func (f Factory) digest(ctx context.Context, actor Actor, asJSON bool, out io.Wr
 		}
 	} else {
 		for _, item := range n.Items {
+			if item.Kind == "decision" {
+				continue
+			}
 			urgent := ""
 			if item.Urgent {
 				urgent = " [urgent]"
@@ -45,6 +48,17 @@ func (f Factory) digest(ctx context.Context, actor Actor, asJSON bool, out io.Wr
 				subject = "(" + item.CreatedBy + ")"
 			}
 			fmt.Fprintf(&text, "%s %s %s%s\n%s\n\n", item.ID, item.Kind, subject, urgent, item.Body)
+		}
+		decisions := false
+		for _, item := range n.Items {
+			if item.Kind != "decision" {
+				continue
+			}
+			if !decisions {
+				fmt.Fprintln(&text, "Decisions (for your information):")
+				decisions = true
+			}
+			fmt.Fprintf(&text, "%s %s by %s\n%s\n\n", item.ID, item.Ticket, item.CreatedBy, item.Body)
 		}
 		if len(n.Ready) > 0 {
 			fmt.Fprintln(&text, "Ready to merge:")

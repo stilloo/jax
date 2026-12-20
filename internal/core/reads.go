@@ -137,6 +137,9 @@ func (f Factory) Read(ctx context.Context, actor Actor, name, ticket string, asJ
 				}); err != nil {
 					return err
 				}
+				if err := f.overruledDecisions(ctx, id, out); err != nil {
+					return err
+				}
 			}
 		} else {
 			fmt.Fprintf(out, "%s status=%s owner=%s claim=%d stale=%t by=v%d\n", id, status, assigned, claim, stale, by)

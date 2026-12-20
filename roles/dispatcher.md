@@ -175,3 +175,10 @@ With `schedule: agent` in `whoami`, do not assign ordinary work. Reassign a
 dead or stopped owner's ticket only when the pass rings you for it.
 Never answer a `scheduler` item; leave it for the human.
 With `schedule: pass`, keep the existing assignment flow.
+
+## Recorded decisions
+
+Set `touches_spec = true` on a recorded finding when any posted verdict
+marks it so. Never answer or acknowledge a `decision` item; it belongs to
+the human. When `jax ready` fails with `review predates an overrule`,
+request the next round at the ticket's current head.

@@ -94,3 +94,14 @@ repository outside your own claim worktree. Use jax commands for factory state.
 With `schedule: agent` in `whoami`, ask the scheduler named by its
 `scheduler:` line for new work. Talk to other workers directly when work
 overlaps. With `schedule: pass`, coordinate through the dispatcher as usual.
+
+## Recorded decisions
+
+Agents may settle an implementation choice among themselves when it changes
+no `[S-n]` requirement and touches no `[R-n]` reserved decision. Record each
+one with `jax decide <T> "<text>"`. A choice that changes what a requirement
+says goes to the human with `jax spec propose`; a reserved decision goes
+with `jax req needs-user`. When `whoami` lists an overruled decision under a
+ticket, run `jax whoami`; if the ticket is `assigned`, run `jax req start`
+again. Follow the human's text, push, then run `jax req done` once the work
+matches it.

@@ -138,7 +138,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	args := core.RequestArgs{Claim: claim, Ref: values["ref"], Version: version, SHA: values["sha"], Question: flags.Arg(1), Urgent: values["urgent"] == "true", Options: options}
 	request := store.Request{Actor: actor.Name, Command: name, RID: values["rid"], Detail: detail}
 	isReq := strings.HasPrefix(name, "req ")
-	if name == "assign" || isReq || name == "review" {
+	if name == "assign" || name == "decide" || isReq || name == "review" {
 		request.Ticket = flags.Arg(0)
 	}
 	if isReq || name == "review" {
@@ -176,7 +176,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	result, err := s.Write(ctx, request, func(tx *store.Tx) (string, error) {
 		// State-dependent commands authorize inside their rules.
 		allowed, violation := true, false
-		if name != "answer" && name != "review" && !strings.HasPrefix(name, "review ") && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" && name != "spec accept" {
+		if name != "decide" && name != "ack" && name != "answer" && name != "review" && !strings.HasPrefix(name, "review ") && !isReq && name != "up" && name != "down" && name != "stop" && name != "start" && name != "spec accept" {
 			allowed, violation, err = factory.Allowed(tx, actor, name, core.PermissionArgs{})
 			if err != nil {
 				return "", err
@@ -262,6 +262,10 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			version, _ := strconv.Atoi(values["spec-version"])
 			round, _ := strconv.Atoi(values["round"])
 			return factory.Review(tx, actor, flags.Arg(0), claim, version, round, values["head"], data)
+		case "decide":
+			return factory.Decide(tx, actor, flags.Arg(0), flags.Arg(1))
+		case "ack":
+			return factory.Ack(tx, actor, flags.Arg(0))
 		case "answer":
 			return factory.Answer(tx, actor, flags.Arg(0), flags.Arg(1), values["why"], values["source"], values["rule"])
 		case "assign":

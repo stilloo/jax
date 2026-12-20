@@ -72,6 +72,9 @@ func (f Factory) replaceTicket(tx *store.Tx, id string, epoch int, tickets []tic
 	if err := tx.CAS(id, t.Rev, "status='cancelled',owner=NULL,updated_at=?", tx.At()); err != nil {
 		return err
 	}
+	if err := setKV(tx, "replaced_by:"+id, strings.Join(ids, ",")); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("UPDATE item SET state='closed',answer=?,answered_by=?,answered_at=? WHERE ticket=? AND state='open'", "replaced by "+strings.Join(ids, ","), tx.Actor(), tx.At(), id); err != nil {
 		return err
 	}

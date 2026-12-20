@@ -38,7 +38,11 @@ summary = "Describe the concrete problem"
 evidence = "Explain the failing behavior and evidence"
 where = "Optional location"
 fix = "Optional suggested fix"
+touches_spec = false   # optional
 ```
+
+Set `touches_spec = true` on a finding whose change implements a decision
+that alters a requirement of the spec.
 
 Use severity P0, P1, P2 or P3. Never invent findings to seem thorough.
 Post exactly one verdict with

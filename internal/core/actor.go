@@ -84,6 +84,7 @@ var permissions = map[string]permission{
 	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human dispatcher", false},
 	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher architect", true}, "assign": {"human dispatcher pass scheduler", true},
 	"req start": {"agent", false}, "req done": {"agent", false}, "req needs-user": {"agent", false}, "req reread": {"agent", false},
+	"decide": {"dispatcher scheduler worker", false}, "ack": {"human", false},
 	"answer": {"human dispatcher", false}, "ask": {"architect", false}, "review": {"human dispatcher", true}, "pass": {"human timer", true},
 }
 
@@ -114,8 +115,10 @@ func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bo
 		ok = args.TicketStatus == "open" || args.DeadOwnerDue
 	case strings.HasPrefix(command, "req "):
 		ok = actor.Name == args.Owner && args.Claim == args.CurrentClaim
+	case command == "decide" && actor.Role == "worker":
+		ok = actor.Name == args.Owner
 	case command == "answer":
-		ok = args.ItemKind != "proposal" && (args.ItemKind != "scheduler" || actor.Role == "human") && (args.ItemKind != "clarified" || actor.Role == "human")
+		ok = args.ItemKind != "proposal" && (args.ItemKind != "decision" || actor.Role == "human") && (args.ItemKind != "scheduler" || actor.Role == "human") && (args.ItemKind != "clarified" || actor.Role == "human")
 		if args.ItemKind == "question" && actor.Role == "dispatcher" {
 			ok = args.Source != "" || args.Rule != ""
 		}

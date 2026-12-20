@@ -46,6 +46,8 @@ var commands = []command{
 	{"req reread", "<ticket> --claim n --version v", 1, 1, "", "claim,version", "", true},
 	{"pass", "", 0, 0, "", "", "", true},
 	{"needs-you", "[--json]", 0, 0, "", "", "json", false},
+	{"decide", "<ticket> <text>", 2, 2, "", "", "", true},
+	{"ack", "<item|all>", 1, 1, "", "", "", true},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source,rule", "", "", true},
 	{"review request", "[<ticket> --head S | --spec path --commit S] --round n [--per-family k] [--lens name]...", 0, 1, "head,spec,commit", "round,per-family", "", true},
 	{"review post", "<RV> --claim n --file path", 1, 1, "file", "claim", "", true},

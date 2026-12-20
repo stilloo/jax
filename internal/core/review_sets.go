@@ -212,7 +212,10 @@ func reviewNumber(v sql.NullInt64) string {
 func validateVerdict(data []byte) error {
 	var input struct {
 		None    bool
-		Finding []struct{ Severity, Summary, Evidence, Where, Fix string }
+		Finding []struct {
+			Severity, Summary, Evidence, Where, Fix string
+			TouchesSpec                             bool `toml:"touches_spec"`
+		}
 	}
 	md, err := toml.Decode(string(data), &input)
 	if err != nil {

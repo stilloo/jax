@@ -80,9 +80,9 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 		if changed {
 			reasons[2] = "completion spec is obsolete"
 		}
-		var verdict, reviewHead, families string
+		var verdict, reviewHead, families, reviewAt string
 		var version int
-		err = f.Store.DB.QueryRowContext(ctx, "SELECT verdict,spec_version,head_sha,families FROM review_round WHERE ticket=? AND claim=? ORDER BY round DESC LIMIT 1", id, t.Claim).Scan(&verdict, &version, &reviewHead, &families)
+		err = f.Store.DB.QueryRowContext(ctx, "SELECT verdict,spec_version,head_sha,families,at FROM review_round WHERE ticket=? AND claim=? ORDER BY round DESC LIMIT 1", id, t.Claim).Scan(&verdict, &version, &reviewHead, &families, &reviewAt)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
@@ -99,6 +99,15 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 			}
 			if changed {
 				reasons[3] = "review spec is obsolete"
+			}
+			if pass[3] {
+				var overruled string
+				if err := f.Store.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT value FROM kv WHERE key=?),'')", "overruled:"+id).Scan(&overruled); err != nil {
+					return 0, err
+				}
+				if overruled != "" && reviewAt <= overruled {
+					pass[3], reasons[3] = false, "review predates an overrule"
+				}
 			}
 			commits := "commits since review unknown"
 			if head != "" {
@@ -140,23 +149,40 @@ func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr 
 		pass[5], reasons[5] = checks.State == "green", checks.Detail
 	}
 	result, description, code := "pass", "all checks pass", 0
+	detail := map[string]string{"ref": ref, "head": head}
+	if err := f.Store.Bookkeep(ctx, store.Request{Actor: actor.Name, Command: "ready", Ticket: t.ID, Claim: t.Claim}, func(tx *store.Tx) error {
+		if t.ID != "" {
+			current, err := ReadTicket(tx, t.ID)
+			if err != nil {
+				return err
+			}
+			if current.Rev != t.Rev {
+				pass[0], reasons[0] = false, "ticket changed during the gate"
+				detail["reason"] = reasons[0]
+			}
+		}
+		for i, ok := range pass {
+			if !ok {
+				if code == 0 {
+					description = reasons[i]
+				}
+				result, code = "fail", 3
+			}
+		}
+		encoded, _ := json.Marshal(detail)
+		return tx.Log("gate", result, string(encoded))
+	}); err != nil {
+		return 0, err
+	}
 	for i, ok := range pass {
 		label := "PASS"
 		if !ok {
 			label = "FAIL"
-			if code == 0 {
-				description = reasons[i]
-			}
-			result, code = "fail", 3
 		}
 		if i == 5 && t.ID == "" {
 			label = "SKIP"
 		}
 		fmt.Fprintf(out, "%s %d %s: %s\n", label, i+1, names[i], strings.Join(strings.Fields(reasons[i]), " "))
-	}
-	detail, _ := json.Marshal(map[string]string{"ref": ref, "head": head})
-	if err := f.Store.Bookkeep(ctx, store.Request{Actor: actor.Name, Command: "ready", Ticket: t.ID, Claim: t.Claim}, func(tx *store.Tx) error { return tx.Log("gate", result, string(detail)) }); err != nil {
-		return 0, err
 	}
 	if t.ID != "" && f.Config.publishesReady() {
 		err := f.forge(ctx, "verdict", contract.ForgeVerdictReq{Repo: f.Store.RepoPath, Ref: ref, Head: head, Ticket: t.ID, SpecVersion: int(t.DoneSpec.Int64), Result: result, Text: description}, &struct{}{})

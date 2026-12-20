@@ -38,6 +38,9 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string,
 	if ok, _ := Allowed(actor, "answer", PermissionArgs{ItemKind: kind, Source: source}); !ok {
 		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
 	}
+	if kind == "decision" {
+		return f.overruleDecision(tx, id, ticket, state, answer, text, source)
+	}
 	if (state == "answered" || state == "closed") && answer.Valid && answer.String == text {
 		return "no-op", nil
 	}

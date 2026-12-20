@@ -53,7 +53,7 @@ func needsYou(ctx context.Context, q interface {
 	}); err != nil {
 		return n, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT t.id,COALESCE(t.done_ref,CAST(t.done_pr AS TEXT)),t.done_head_sha,g.at FROM ticket AS t JOIN log AS g ON g.id=(SELECT MAX(l.id) FROM log AS l WHERE l.kind='gate' AND l.ticket=t.id AND l.claim=t.claim AND json_extract(l.detail,'$.ref')=COALESCE(t.done_ref,CAST(t.done_pr AS TEXT))) WHERE t.status='done' AND NOT EXISTS(SELECT 1 FROM item WHERE ticket=t.id AND kind='ref_closed' AND state='open') AND g.result='pass' AND json_extract(g.detail,'$.head')=t.done_head_sha ORDER BY t.id`)
+	rows, err = q.QueryContext(ctx, `SELECT t.id,COALESCE(t.done_ref,CAST(t.done_pr AS TEXT)),t.done_head_sha,g.at FROM ticket AS t JOIN log AS g ON g.id=(SELECT MAX(l.id) FROM log AS l WHERE l.kind='gate' AND l.ticket=t.id AND l.claim=t.claim AND json_extract(l.detail,'$.ref')=COALESCE(t.done_ref,CAST(t.done_pr AS TEXT))) WHERE t.status='done' AND NOT EXISTS(SELECT 1 FROM item WHERE ticket=t.id AND kind='ref_closed' AND state='open') AND g.at > COALESCE((SELECT value FROM kv WHERE key='overruled:'||t.id),'') AND g.result='pass' AND json_extract(g.detail,'$.head')=t.done_head_sha ORDER BY t.id`)
 	err = eachRow(rows, err, func() error {
 		var ref ReadyRef
 		err := rows.Scan(&ref.Ticket, &ref.Ref, &ref.Head, &ref.At)
