@@ -61,6 +61,10 @@ func TestSchedulerConfig(t *testing.T) {
 	for _, tc := range []struct{ name, config, want string }{
 		{"defaults", scheduler, ""},
 		{"minimums", "schedule_wait='1m'\nmax_claims=1\n" + scheduler, ""},
+		{"human scheduler", "[[agent]]\nname='human'\nrole='scheduler'\n", `scheduler name "human" is reserved for ticket attribution`},
+		{"dispatcher scheduler", "[[agent]]\nname='dispatcher'\nrole='scheduler'\n", `scheduler name "dispatcher" is reserved for ticket attribution`},
+		{"human worker", "[[agent]]\nname='human'\nrole='worker'\n", ""},
+		{"dispatcher agent", "[[agent]]\nname='dispatcher'\nrole='dispatcher'\n", ""},
 		{"two", scheduler + "[[agent]]\nname='other'\nrole='scheduler'\n", "only one scheduler"},
 		{"short", "schedule_wait='59s'\n" + scheduler, "schedule_wait"},
 		{"invalid duration", "schedule_wait='soon'\n" + scheduler, "schedule_wait"},

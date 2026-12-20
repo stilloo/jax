@@ -142,6 +142,9 @@ func LoadConfig() (Config, error) {
 			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
 		}
 		if agent.Role == "scheduler" {
+			if agent.Name == "human" || agent.Name == "dispatcher" {
+				return config, fmt.Errorf("scheduler name %q is reserved for ticket attribution", agent.Name)
+			}
 			schedulers++
 			if schedulers > 1 {
 				return config, fmt.Errorf("only one scheduler")
