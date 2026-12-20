@@ -138,7 +138,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	args := core.RequestArgs{Claim: claim, Ref: values["ref"], Version: version, SHA: values["sha"], Question: flags.Arg(1), Urgent: values["urgent"] == "true", Options: options}
 	request := store.Request{Actor: actor.Name, Command: name, RID: values["rid"], Detail: detail}
 	isReq := strings.HasPrefix(name, "req ")
-	if name == "assign" || name == "decide" || isReq || name == "review" {
+	if name == "assign" || name == "decide" || name == "review early" || isReq || name == "review" {
 		request.Ticket = flags.Arg(0)
 	}
 	if isReq || name == "review" {
@@ -167,6 +167,17 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			reviewArgs, reviewErr = factory.PrepareReviewRequest(ctx, reviewArgs)
 		}
 	}
+	var early core.EarlyReviewBase
+	if name == "review early" {
+		resident, err := factory.ResidentReviews(s.DB)
+		if err != nil {
+			return fail(err)
+		}
+		if resident {
+			early = factory.PrepareEarlyReview(ctx, flags.Arg(0))
+		}
+	}
+
 	unlock, err := factory.LifecycleLock(ctx, name)
 	if err != nil {
 		return fail(err)
@@ -252,6 +263,8 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 				return "", reviewErr
 			}
 			return factory.RequestReview(tx, actor, reviewArgs)
+		case "review early":
+			return factory.EarlyReview(tx, actor, flags.Arg(0), values["family"], early)
 		case "review post":
 			return factory.PostReview(tx, actor, flags.Arg(0), claim, data)
 		case "review waive":

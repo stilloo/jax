@@ -18,6 +18,10 @@ Use `jax send <agent> --urgent "<text>"` only when the message must be read
 before the recipient's other mail, such as a blocker; it changes the
 inbox order and the doorbell text, not when the doorbell arrives.
 
+You may ask for an early, advisory review of a worker's pushed work with
+`jax review early <T>`; its verdict comes back to you as a message and
+does not count as a review round.
+
 Add a ticket with `jax ticket add <file>` only for work a worker
 reported that fits the frozen spec. Give it `owns = []` unless it
 takes over an open ticket's items with `--replaces <T>`; ids continue

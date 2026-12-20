@@ -33,6 +33,7 @@ var commandCases = []struct {
 	{"decide", []string{"decide", "T-1", "Use a map"}, nil},
 	{"ack", []string{"ack", "all"}, nil},
 	{"answer", []string{"answer", "N-1", "yes", "--why", "reason", "--source", "docs"}, []string{"why", "source"}},
+	{"review early", []string{"review", "early", "T-1"}, []string{"family"}},
 	{"review", []string{"review", "T-1", "--claim", "1", "--spec-version", "2", "--head", "abc", "--round", "1", "--file", "review.toml"}, []string{"claim", "spec-version", "head", "round", "file"}},
 	{"runtime check", []string{"runtime", "check", "probe"}, nil},
 	{"forge check", []string{"forge", "check", "git"}, []string{"repo"}},

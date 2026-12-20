@@ -550,3 +550,18 @@ func TestUrgentMessageInstructions(t *testing.T) {
 		})
 	}
 }
+
+func TestEarlyReviewInstructions(t *testing.T) {
+	for path, rule := range map[string]string{
+		"worker.md":    "With `reviews: resident` in `whoami`, when you are unsure of an approach before `req done`, push and run `jax review early <T>` for an advisory look at your claim's pushed head. A reviewer of another family judges it, and the verdict arrives as a message from that reviewer. It is not a review round and never counts for the merge gate; `req done` cancels a look still pending. Ask for one look at a time.",
+		"scheduler.md": "You may ask for an early, advisory review of a worker's pushed work with `jax review early <T>`; its verdict comes back to you as a message and does not count as a review round.",
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireInstructions(t, strings.Join(strings.Fields(string(data)), " "), rule)
+		})
+	}
+}

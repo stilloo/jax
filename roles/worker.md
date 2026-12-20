@@ -106,6 +106,14 @@ When you find work that no ticket covers, ask for a new ticket: with
 When the scheduler is not live (`whoami` shows no `scheduler:` line or the
 scheduler is down), send new-ticket requests to the dispatcher.
 
+With `reviews: resident` in `whoami`, when you are unsure of an
+approach before `req done`, push and run `jax review early <T>` for an
+advisory look at your claim's pushed head. A reviewer of another
+family judges it, and the verdict arrives as a message from that
+reviewer. It is not a review round and never counts for the merge
+gate; `req done` cancels a look still pending. Ask for one look at a
+time.
+
 ## Recorded decisions
 
 Agents may settle an implementation choice among themselves when it changes

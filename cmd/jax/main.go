@@ -50,6 +50,7 @@ var commands = []command{
 	{"ack", "<item|all>", 1, 1, "", "", "", true},
 	{"answer", "<item> <text> [--why <reason>] [--source <where>]", 2, 2, "why,source,rule", "", "", true},
 	{"review request", "[<ticket> --head S | --spec path --commit S] --round n [--per-family k] [--lens name]...", 0, 1, "head,spec,commit", "round,per-family", "", true},
+	{"review early", "<ticket> [--family f]", 1, 1, "family", "", "", true},
 	{"review post", "<RV> --claim n --file path", 1, 1, "file", "claim", "", true},
 	{"review show", "<RS|RV>", 1, 1, "", "", "", false},
 	{"review cancel", "<RS>", 1, 1, "", "", "", true},
@@ -119,7 +120,7 @@ func run(args []string, out, stderr io.Writer) int {
 					break
 				}
 			}
-			if first < len(args) && (args[first] == "request" || args[first] == "post" || args[first] == "show" || args[first] == "cancel" || args[first] == "waive") {
+			if first < len(args) && (args[first] == "request" || args[first] == "early" || args[first] == "post" || args[first] == "show" || args[first] == "cancel" || args[first] == "waive") {
 				globals = append(globals, args[:first]...)
 				name, args = name+" "+args[first], args[first+1:]
 			}
@@ -215,7 +216,7 @@ func (c command) run(args []string, out, stderr io.Writer) int {
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	for _, name := range strings.Split(c.strings+","+c.ints, ",") {
-		if name != "" && c.name != "answer" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec freeze" && name == "tickets") && !(c.name == "spec propose" && name == "reopens") && !(c.name == "review request" && name != "round") && !seen[name] {
+		if name != "" && c.name != "answer" && c.name != "review early" && c.name != "forge check" && c.name != "send" && c.name != "peek" && c.name != "ticket add" && !(c.name == "spec freeze" && name == "tickets") && !(c.name == "spec propose" && name == "reopens") && !(c.name == "review request" && name != "round") && !seen[name] {
 			fmt.Fprintf(stderr, "missing required flag: --%s\n", name)
 			return usageError()
 		}
