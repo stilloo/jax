@@ -309,6 +309,45 @@ func TestConciergeCommandsCLI(t *testing.T) {
 			t.Fatalf("whoami did not reach its normal diagnostic path: %s", output)
 		}
 	})
+	t.Run("concierge identity across directories", func(t *testing.T) {
+		f.run(t, "", 0, "assign", "T-2", "worker-2")
+		for _, cwd := range []string{filepath.Join(f.home, "homes", key, "worker-1"), filepath.Join(f.home, "worktrees", key, "T-2-c1")} {
+			t.Run(filepath.Base(cwd), func(t *testing.T) {
+				for _, sessionKey := range []string{"", key} {
+					t.Run("key="+sessionKey, func(t *testing.T) {
+						session := f
+						session.env = append(append([]string{}, f.env...), "JAX_KEY="+sessionKey)
+						for _, cli := range [][]string{args["ack"], {"assign", "T-2", "worker-1"}, {"req", "done", "T-2", "--claim", "1", "--sha", "head", "--ref", "17"}} {
+							before := conciergeSnapshot(t, db)
+							os.Remove(calls)
+							output := session.runAt(t, cwd, "desk", 3, cli...)
+							if !strings.Contains(output, "not allowed for desk") {
+								t.Fatal(output)
+							}
+							if conciergeSnapshot(t, db) != before {
+								t.Fatal("refusal changed state")
+							}
+							if _, err := os.Stat(calls); !os.IsNotExist(err) {
+								t.Fatal("refusal invoked a backend", err)
+							}
+						}
+						output := session.runAt(t, cwd, "desk", 0, "whoami")
+						if !strings.HasPrefix(output, "desk\nreviews:") {
+							t.Fatalf("concierge identity changed with cwd: %s", output)
+						}
+						worker := session.runAt(t, cwd, "worker-1", 0, "whoami")
+						wantWorker := "worker-1"
+						if filepath.Base(cwd) == "T-2-c1" {
+							wantWorker = "worker-2"
+						}
+						if !strings.HasPrefix(worker, wantWorker+"\n") {
+							t.Fatalf("worker identity changed: %s", worker)
+						}
+					})
+				}
+			})
+		}
+	})
 	for _, command := range commands {
 		if code, ok := allowed[command.name]; ok {
 			t.Run("allowed "+command.name, func(t *testing.T) {

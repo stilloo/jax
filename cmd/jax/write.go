@@ -25,7 +25,8 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		fmt.Fprintln(stderr, "github check requires --repo owner/name containing jax-forge-check")
 		return 2
 	}
-	if err := conciergeCommandGate(name, detail); err != nil {
+	concierge, err := conciergeCommandGate(name, detail)
+	if err != nil {
 		return fail(err)
 	}
 	if name == "runtime check" {
@@ -65,9 +66,14 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 	s.Clock = config.Clock()
 	ctx := context.Background()
 	factory := core.Factory{Store: s, Config: config}
-	actor, err := core.ResolveActor(ctx, s, cwd, os.Getenv("JAX_AGENT"), config)
-	if err != nil {
-		return fail(err)
+	var actor core.Actor
+	if concierge != nil {
+		actor = *concierge
+	} else {
+		actor, err = core.ResolveActor(ctx, s, cwd, os.Getenv("JAX_AGENT"), config)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	if name == "auth" {
 		err := factory.Auth(ctx, actor, flags.Arg(0), os.Stdin, out, stderr)
@@ -317,17 +323,20 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 }
 
 // conciergeCommandGate runs before replay, preparation and lifecycle locks.
+// Its actor is retained for allowed commands so later cwd resolution cannot
+// replace the concierge's identity.
 // Rejections have no request id: an id already used by another actor must not
 // replay an authorized result or prevent the refusal from being recorded.
 // The concierge boundary relies on session environment, not cwd; clearing both
 // JAX_AGENT and JAX_KEY in the human's repository resolves as the human.
-func conciergeCommandGate(command, detail string) error {
-	managed := os.Getenv("JAX_AGENT") != "" || os.Getenv("JAX_KEY") != ""
-	unresolved := func(err error) error {
+func conciergeCommandGate(command, detail string) (*core.Actor, error) {
+	agent := os.Getenv("JAX_AGENT")
+	managed := agent != "" || os.Getenv("JAX_KEY") != ""
+	unresolved := func(err error) (*core.Actor, error) {
 		if managed && command != "whoami" {
-			return store.Rejected{Reason: "cannot resolve managed agent: " + err.Error()}
+			return nil, store.Rejected{Reason: "cannot resolve managed agent: " + err.Error()}
 		}
-		return nil
+		return nil, nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -353,7 +362,16 @@ func conciergeCommandGate(command, detail string) error {
 	}
 	defer s.Close()
 	s.Clock = config.Clock()
-	actor, err := core.ResolveActor(context.Background(), s, cwd, os.Getenv("JAX_AGENT"), config)
+	identityCwd, pinned := cwd, false
+	for _, configured := range config.Agents {
+		if configured.Name == agent && configured.Role == "concierge" {
+			// Read the session's applied identity independently of another
+			// agent's home or claim, then retain the concierge restriction.
+			identityCwd, pinned = s.Home, true
+			break
+		}
+	}
+	actor, err := core.ResolveActor(context.Background(), s, identityCwd, agent, config)
 	if err != nil {
 		return unresolved(err)
 	}
@@ -363,20 +381,23 @@ func conciergeCommandGate(command, detail string) error {
 	if managed && actor.Role == "human" {
 		return unresolved(fmt.Errorf("managed session resolved as the human"))
 	}
+	if pinned {
+		actor = core.Actor{Name: agent, Role: "concierge"}
+	}
 	if actor.Role != "concierge" {
-		return nil
+		return nil, nil
 	}
 	factory := core.Factory{Store: s, Config: config}
 	for _, allowed := range []string{"whoami", "list", "needs-you", "peek", "review show", "send", "inbox"} {
 		if command == allowed {
-			return factory.Permission(s.DB, actor, command, core.PermissionArgs{})
+			return &actor, factory.Permission(s.DB, actor, command, core.PermissionArgs{})
 		}
 	}
 	rejection := core.RefuseConcierge(actor)
 	if err := s.Bookkeep(context.Background(), store.Request{Actor: actor.Name, Command: command}, func(tx *store.Tx) error {
 		return tx.Log("request", rejection.Error(), detail)
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	return rejection
+	return nil, rejection
 }
