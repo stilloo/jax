@@ -68,24 +68,36 @@ type ticketInput struct {
 }
 
 func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (string, error) {
-	version, text, err := currentSpec(tx)
+	var target string
+	if len(replaces) > 0 {
+		target = replaces[0]
+	}
+	_, err := f.addTickets(tx, data, target, "")
 	if err != nil {
 		return "", err
 	}
+	return "applied", nil
+}
+
+func (f Factory) addTickets(tx *store.Tx, data []byte, replaces, addedBy string) ([]ticketInput, error) {
+	version, text, err := currentSpec(tx)
+	if err != nil {
+		return nil, err
+	}
 	if version == 0 {
-		return "", store.NotFound{What: "spec"}
+		return nil, store.NotFound{What: "spec"}
 	}
 	epoch, err := Epoch(tx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var input struct{ Ticket []ticketInput }
 	if _, err := toml.Decode(string(data), &input); err != nil {
-		return "", store.Rejected{Reason: "invalid tickets: " + err.Error()}
+		return nil, store.Rejected{Reason: "invalid tickets: " + err.Error()}
 	}
-	if len(replaces) > 0 && replaces[0] != "" {
-		if err := f.replaceTicket(tx, replaces[0], epoch, input.Ticket); err != nil {
-			return "", err
+	if replaces != "" {
+		if err := f.replaceTicket(tx, replaces, epoch, input.Ticket); err != nil {
+			return nil, err
 		}
 	}
 	graph := make(map[string][]string)
@@ -106,7 +118,7 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 		}
 		return nil
 	}); err != nil {
-		return "", err
+		return nil, err
 	}
 	known := make(map[string]bool)
 	for _, item := range requirementLine.FindAllString(text, -1) {
@@ -114,18 +126,18 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 	}
 	for _, t := range input.Ticket {
 		if !ticketID.MatchString(t.ID) {
-			return "", store.Rejected{Reason: "invalid ticket id: " + t.ID}
+			return nil, store.Rejected{Reason: "invalid ticket id: " + t.ID}
 		}
 		if _, exists := graph[t.ID]; exists {
-			return "", store.Rejected{Reason: "duplicate ticket: " + t.ID}
+			return nil, store.Rejected{Reason: "duplicate ticket: " + t.ID}
 		}
 		graph[t.ID] = t.Deps
 		for _, item := range t.Owns {
 			if !known[item] {
-				return "", store.Rejected{Reason: "unknown spec item: " + item}
+				return nil, store.Rejected{Reason: "unknown spec item: " + item}
 			}
 			if owner, exists := owners[item]; exists && owner != t.ID {
-				return "", store.Rejected{Reason: item + " already owned by " + owner}
+				return nil, store.Rejected{Reason: item + " already owned by " + owner}
 			}
 			owners[item] = t.ID
 		}
@@ -133,7 +145,7 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 	for id, deps := range graph {
 		for _, dep := range deps {
 			if _, exists := graph[dep]; !exists {
-				return "", store.Rejected{Reason: "missing dependency " + dep + " for " + id}
+				return nil, store.Rejected{Reason: "missing dependency " + dep + " for " + id}
 			}
 		}
 	}
@@ -157,7 +169,7 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 	}
 	for id := range graph {
 		if cycle(id) {
-			return "", store.Rejected{Reason: "dependency cycle"}
+			return nil, store.Rejected{Reason: "dependency cycle"}
 		}
 	}
 	var uncovered []string
@@ -168,14 +180,14 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 	}
 	if len(uncovered) > 0 {
 		sort.Strings(uncovered)
-		return "", store.Rejected{Reason: "uncovered spec items: " + strings.Join(uncovered, ",")}
+		return nil, store.Rejected{Reason: "uncovered spec items: " + strings.Join(uncovered, ",")}
 	}
 	for _, t := range input.Ticket {
 		if t.Size == "" {
 			t.Size = "m"
 		}
-		if _, err := tx.Exec("INSERT INTO ticket(id,title,body,epoch,owns,deps,size,external_id,status,spec_read,updated_at) VALUES(?,?,?,?,?,?,?,NULLIF(?,''),'open',?,?)", t.ID, t.Title, t.Body, epoch, stringArray(t.Owns), stringArray(t.Deps), t.Size, t.ExternalID, version, tx.At()); err != nil {
-			return "", err
+		if _, err := tx.Exec("INSERT INTO ticket(id,title,body,epoch,owns,deps,size,external_id,status,spec_read,updated_at,added_by) VALUES(?,?,?,?,?,?,?,NULLIF(?,''),'open',?,?,NULLIF(?,''))", t.ID, t.Title, t.Body, epoch, stringArray(t.Owns), stringArray(t.Deps), t.Size, t.ExternalID, version, tx.At(), addedBy); err != nil {
+			return nil, err
 		}
 	}
 	// The cut is done: freezes may take the epoch again, and each architect
@@ -183,14 +195,14 @@ func (f Factory) AddTickets(tx *store.Tx, data []byte, replaces ...string) (stri
 	rows, err = tx.Query("DELETE FROM kv WHERE key LIKE 'cut_pending:%' RETURNING key")
 	var cut []string
 	if err := eachRow(rows, err, func() error { var key string; err := rows.Scan(&key); cut = append(cut, key); return err }); err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, key := range cut {
 		if err := setKV(tx, "restart_pending:"+strings.TrimPrefix(key, "cut_pending:"), "cut"); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	return "applied", nil
+	return input.Ticket, nil
 }
 
 type AssignmentBase struct {

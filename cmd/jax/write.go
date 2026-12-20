@@ -242,11 +242,11 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 			}
 			return spec.Propose(tx, flags.Arg(0), strings.Split(values["tickets"], ","), string(data), core.ProposalArgs{Clarify: values["clarify"] == "true", Reopens: reopens})
 		case "spec accept":
-			return spec.Accept(tx, flags.Arg(0), actor)
+			return factory.SpecAccept(tx, spec, actor, flags.Arg(0))
 		case "spec reject":
-			return spec.Reject(tx, flags.Arg(0), flags.Arg(1))
+			return factory.SpecReject(tx, spec, flags.Arg(0), flags.Arg(1))
 		case "ticket add":
-			return factory.AddTickets(tx, data, values["replaces"])
+			return factory.AddTicketsAs(tx, actor, data, values["replaces"])
 		case "review request":
 			if reviewErr != nil {
 				return "", reviewErr

@@ -53,6 +53,13 @@ func (c Config) maxClaims() int {
 	return c.MaxClaims
 }
 
+func (c Config) addedTicketCap() int {
+	if c.AddedTicketCap == nil {
+		return 3
+	}
+	return *c.AddedTicketCap
+}
+
 func scheduleMode(q SpecReader) (string, error) {
 	var mode string
 	err := q.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key='schedule_mode'),'pass')").Scan(&mode)
@@ -663,6 +670,11 @@ func (f Factory) scheduleBriefing(actor Actor, out io.Writer) error {
 	for _, name := range workers {
 		fmt.Fprintln(out, "available:", name)
 	}
+	count, err := addedTicketCount(f.Store.DB, actor.Name)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "added: %d of %d this epoch\n", count, f.Config.addedTicketCap())
 	rows, err = f.Store.DB.Query("SELECT id,body FROM item WHERE kind='scheduler' AND state='open' ORDER BY rowid")
 	return eachRow(rows, err, func() error {
 		var id, body string

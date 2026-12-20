@@ -95,6 +95,11 @@ With `schedule: agent` in `whoami`, ask the scheduler named by its
 `scheduler:` line for new work. Talk to other workers directly when work
 overlaps. With `schedule: pass`, coordinate through the dispatcher as usual.
 
+When you find work that no ticket covers, ask for a new ticket: with
+`schedule: agent`, send it to the scheduler with
+`jax send <scheduler> --ticket <T> "<the work and why>"`; with
+`schedule: pass`, send it to the dispatcher.
+
 ## Recorded decisions
 
 Agents may settle an implementation choice among themselves when it changes

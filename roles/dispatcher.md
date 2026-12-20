@@ -174,6 +174,9 @@ decisions for the human.
 With `schedule: agent` in `whoami`, do not assign ordinary work. Reassign a
 dead or stopped owner's ticket only when the pass rings you for it.
 Never answer a `scheduler` item; leave it for the human.
+Never answer an `added` or `tickets` item; they belong to the human.
+Run `jax ticket add` only with `--replaces`; send other new work to
+the scheduler.
 With `schedule: pass`, keep the existing assignment flow.
 
 ## Recorded decisions

@@ -32,8 +32,11 @@ func (f Factory) Answer(tx *store.Tx, actor Actor, id, text, why, source string,
 		}
 		source = "rule:" + rules[0]
 	}
-	if kind == "proposal" {
+	if kind == "proposal" || kind == "tickets" {
 		return "", store.Rejected{Reason: "use spec accept or spec reject"}
+	}
+	if kind == "added" {
+		return "", store.Rejected{Reason: "use jax ack"}
 	}
 	if ok, _ := Allowed(actor, "answer", PermissionArgs{ItemKind: kind, Source: source}); !ok {
 		return "", store.Rejected{Reason: "not allowed for " + actor.Name}

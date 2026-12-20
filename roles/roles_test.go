@@ -515,3 +515,25 @@ func TestDecisionInstructions(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentTicketInstructions(t *testing.T) {
+	for path, rules := range map[string][]string{
+		"scheduler.md": {
+			"Add a ticket with `jax ticket add <file>` only for work a worker reported that fits the frozen spec.",
+			"Give it `owns = []` unless it takes over an open ticket's items with `--replaces <T>`; ids continue the store's sequence, so read `jax list` first.",
+			"`whoami` prints how many tickets you added this epoch against the cap.",
+			"A `held N-n` reply means the human decides; do not resubmit it.",
+			"The human's accept or reject arrives as a doorbell.",
+		},
+		"worker.md":     {"When you find work that no ticket covers, ask for a new ticket: with `schedule: agent`, send it to the scheduler with `jax send <scheduler> --ticket <T> \"<the work and why>\"`; with `schedule: pass`, send it to the dispatcher."},
+		"dispatcher.md": {"Never answer an `added` or `tickets` item; they belong to the human.", "Run `jax ticket add` only with `--replaces`; send other new work to the scheduler."},
+	} {
+		t.Run(path, func(t *testing.T) {
+			data, err := Files.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireInstructions(t, strings.Join(strings.Fields(string(data)), " "), rules...)
+		})
+	}
+}

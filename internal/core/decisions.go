@@ -48,14 +48,14 @@ func (f Factory) Ack(tx *store.Tx, actor Actor, target string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if kind != "decision" {
-			return "", store.Rejected{Reason: target + " is not a decision"}
+		if kind != "decision" && kind != "added" {
+			return "", store.Rejected{Reason: target + " is not a decision or added notice"}
 		}
 		if state != "open" {
 			return "no-op", nil
 		}
 	}
-	result, err := tx.Exec("UPDATE item SET state='closed',answered_by=?,answered_at=? WHERE kind='decision' AND state='open' AND (?='all' OR id=?)", tx.Actor(), tx.At(), target, target)
+	result, err := tx.Exec("UPDATE item SET state='closed',answered_by=?,answered_at=? WHERE kind IN ('decision','added') AND state='open' AND (?='all' OR id=?)", tx.Actor(), tx.At(), target, target)
 	if err != nil {
 		return "", err
 	}

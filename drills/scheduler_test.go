@@ -16,13 +16,13 @@ func schedulerHarness(t *testing.T) *harness {
 		return "schedule_wait='10m'\nmax_claims=3\n" + config + "[[agent]]\nname='planner'\nrole='scheduler'\nfamily='openai'\ncli=['scripted-scheduler']\n"
 	})
 	h.scenario("")
+	h.addTickets()
 	h.run(h.repo, 0, "up")
 	return h
 }
 
 func TestSchedulerFallbackDrill(t *testing.T) {
 	h := schedulerHarness(t)
-	h.addTickets()
 	h.pass()
 	h.want("agent", "SELECT value FROM kv WHERE key='schedule_mode'")
 	h.want("0", "SELECT count(*) FROM assignment")
@@ -78,7 +78,6 @@ on='M-'
 run=[['jax','assign','T-1','worker-2','--reassign']]
 exit=[3]
 `)
-	h.addTickets()
 	h.pass()
 	h.want("worker-1:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-1'")
 	h.run(h.repo, 0, "send", "planner", "move again 1")
@@ -110,7 +109,6 @@ on='T-1 assigned'
 cd='%s'
 run=[['jax','answer','N-1','acknowledged']]
 `, h.repo))
-	h.addTickets()
 	h.pass()
 	h.now = h.now.Add(5 * time.Minute)
 	h.pass()

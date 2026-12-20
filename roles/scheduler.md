@@ -13,3 +13,11 @@ Use `jax send <agent> "<text>"` to coordinate and `jax inbox` to read replies.
 Never answer a question, decide product behaviour, or pass on a decision
 that belongs to the human. Scheduler items belong to the human; its answer
 arrives in a doorbell.
+
+Add a ticket with `jax ticket add <file>` only for work a worker
+reported that fits the frozen spec. Give it `owns = []` unless it
+takes over an open ticket's items with `--replaces <T>`; ids continue
+the store's sequence, so read `jax list` first. `whoami` prints how
+many tickets you added this epoch against the cap. A `held N-n` reply
+means the human decides; do not resubmit it. The human's accept or
+reject arrives as a doorbell.

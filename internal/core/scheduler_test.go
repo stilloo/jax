@@ -106,7 +106,7 @@ func TestSchedulerPermissions(t *testing.T) {
 		{"req needs-user", PermissionArgs{Owner: "planner", Claim: 1, CurrentClaim: 1}, false},
 		{"req reread", PermissionArgs{Owner: "planner", Claim: 1, CurrentClaim: 1}, false},
 		{"req blocked", PermissionArgs{Owner: "planner", Claim: 1, CurrentClaim: 1}, false},
-		{"answer", PermissionArgs{ItemKind: "scheduler"}, false}, {"ticket add", PermissionArgs{}, false},
+		{"answer", PermissionArgs{ItemKind: "scheduler"}, false}, {"ticket add", PermissionArgs{}, true},
 		{"review post", PermissionArgs{}, false}, {"spec freeze", PermissionArgs{}, false}, {"start", PermissionArgs{}, false}, {"stop", PermissionArgs{}, false},
 	} {
 		t.Run(tc.cmd, func(t *testing.T) {

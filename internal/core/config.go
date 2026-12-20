@@ -28,6 +28,7 @@ type Config struct {
 	ExportRemote      string            `toml:"export_remote"`
 	PassEvery         string            `toml:"pass_every"`
 	ScheduleWait      string            `toml:"schedule_wait"`
+	AddedTicketCap    *int              `toml:"added_ticket_cap"`
 	MaxClaims         int               `toml:"max_claims"`
 	TestClock         bool              `toml:"test_clock"`
 	Agents            []AgentConfig     `toml:"agent"`
@@ -121,6 +122,9 @@ func LoadConfig() (Config, error) {
 	}
 	if config.MaxClaims < 1 {
 		return config, fmt.Errorf("max_claims must be at least 1")
+	}
+	if config.AddedTicketCap != nil && *config.AddedTicketCap < 0 {
+		return config, fmt.Errorf("added_ticket_cap must be at least 0")
 	}
 	schedulers := 0
 	names := make(map[string]bool)

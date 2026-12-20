@@ -180,7 +180,7 @@ func TestAckDecisions(t *testing.T) {
 	if ackDecision(t, f, decisionHuman, "N-1", 0).Result != "no-op" {
 		t.Fatal("repeat ack")
 	}
-	if got := ackDecision(t, f, decisionHuman, "N-2", 3); got.Result != "rejected:N-2 is not a decision" {
+	if got := ackDecision(t, f, decisionHuman, "N-2", 3); got.Result != "rejected:N-2 is not a decision or added notice" {
 		t.Fatal(got)
 	}
 	if decisionSnapshot(t, f) != before {
