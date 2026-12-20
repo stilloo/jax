@@ -13,7 +13,7 @@ var commandCases = []struct {
 }{
 	{"auth", []string{"auth", "codex"}, nil},
 	{"peek", []string{"peek", "worker-1"}, []string{"lines"}},
-	{"send", []string{"send", "worker-1", "hi"}, []string{"expect", "reply-to", "ticket"}},
+	{"send", []string{"send", "worker-1", "hi"}, []string{"expect", "reply-to", "ticket", "urgent"}},
 	{"inbox", []string{"inbox"}, nil},
 	{"taste promote", []string{"taste", "promote", "1", "T1"}, nil},
 	{"taste strike", []string{"taste", "strike", "T1"}, nil},

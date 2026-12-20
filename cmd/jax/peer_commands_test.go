@@ -137,3 +137,37 @@ func TestPeekCaptureRedactionDefaultAndPermissionsCLI(t *testing.T) {
 	f.run(t, "worker-1", 3, "peek", "worker-1")
 	f.run(t, "", 3, "peek", "worker-1", "--lines", "0")
 }
+
+func TestUrgentSendCLI(t *testing.T) {
+	f, _ := liveCLIFixture(t)
+	db := f.database(t)
+	if out := f.run(t, "worker-1", 0, "send", "worker-2", "question"); out != "M-1" {
+		t.Fatal(out)
+	}
+	if out := f.run(t, "worker-1", 0, "--rid", "r1", "send", "worker-2", "question", "--urgent"); out != "M-1" {
+		t.Fatal(out)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM outbox WHERE text='urgent M-1 from worker-1; run jax inbox'"); got != "1" {
+		t.Fatal(got)
+	}
+	before := cliValue(t, db, "SELECT count(*) FROM outbox")
+	if out := f.run(t, "worker-1", 0, "--rid", "r1", "send", "worker-2", "question", "--urgent"); out != "already applied: M-1" {
+		t.Fatal(out)
+	}
+	if got := cliValue(t, db, "SELECT count(*) FROM outbox"); got != before {
+		t.Fatalf("replay added an outbox row: %s -> %s", before, got)
+	}
+	if out := f.run(t, "worker-1", 0, "send", "worker-2", "later", "--urgent"); out != "M-2" {
+		t.Fatal(out)
+	}
+	if out := f.run(t, "worker-1", 0, "send", "worker-2", "third"); out != "M-3" {
+		t.Fatal(out)
+	}
+	want := "M-1 from worker-1 [urgent]\nquestion\n\nM-2 from worker-1 [urgent]\nlater\n\nM-3 from worker-1\nthird"
+	if out := f.run(t, "worker-2", 0, "inbox"); out != want {
+		t.Fatalf("inbox=%q want=%q", out, want)
+	}
+	if out := f.run(t, "worker-1", 0, "send", "--help"); !strings.Contains(out, "-urgent") {
+		t.Fatal(out)
+	}
+}

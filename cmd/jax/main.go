@@ -27,7 +27,7 @@ type command struct {
 var commands = []command{
 	{"auth", "<claude|codex>", 1, 1, "", "", "", false},
 	{"peek", "<agent> [--lines n]", 1, 1, "", "lines", "", false},
-	{"send", "<agent> <text> [--expect 30m] [--reply-to M-k] [--ticket T]", 2, 2, "expect,reply-to,ticket", "", "", true},
+	{"send", "<agent> <text> [--expect 30m] [--reply-to M-k] [--ticket T] [--urgent]", 2, 2, "expect,reply-to,ticket", "", "urgent", true},
 	{"inbox", "[--all]", 0, 0, "", "", "all", true},
 	{"ask", "<question> [--urgent] [--option <text>]...", 1, 1, "", "", "urgent", true},
 	{"taste promote", "<line-id> T<n>", 2, 2, "", "", "", true}, {"taste strike", "T<n>", 1, 1, "", "", "", true},

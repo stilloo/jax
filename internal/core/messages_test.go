@@ -176,3 +176,177 @@ func TestInboxOnlyReadsCallerAndIsAtomic(t *testing.T) {
 	}, 0)
 	wantState(t, f, "1", "SELECT count(*) FROM message WHERE read_at IS NOT NULL")
 }
+
+func urgentMessageModes(t *testing.T, test func(*testing.T, Factory)) {
+	t.Helper()
+	for _, mode := range []string{"pass", "agent"} {
+		t.Run(mode, func(t *testing.T) {
+			f := assignedFixture(t)
+			execState(t, f, "DELETE FROM outbox")
+			execState(t, f, "INSERT INTO kv(key,value) VALUES('schedule_mode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", mode)
+			test(t, f)
+		})
+	}
+}
+
+func sendMessage(t *testing.T, f Factory, sender, recipient, text string, args SendArgs, code int) store.Result {
+	t.Helper()
+	return ticketWrite(t, f, sender, "send", func(tx *store.Tx) (string, error) {
+		return f.Send(tx, Actor{sender, "worker"}, recipient, text, args)
+	}, code)
+}
+
+func wantMessageEffect(t *testing.T, f Factory, result store.Result, id string) {
+	t.Helper()
+	var outboxID int64
+	if err := f.Store.DB.QueryRow("SELECT max(id) FROM outbox").Scan(&outboxID); err != nil {
+		t.Fatal(err)
+	}
+	if result.Result != id || len(result.Effects) != 1 || result.Effects[0] != (store.Effect{Kind: "outbox", OutboxID: outboxID}) {
+		t.Fatalf("message result: %+v, want %s and outbox %d", result, id, outboxID)
+	}
+}
+
+func TestUrgentSend(t *testing.T) {
+	urgentMessageModes(t, func(t *testing.T, f Factory) {
+		r := sendMessage(t, f, "worker-1", "worker-2", "blocker", SendArgs{Urgent: true, Ticket: "T-1"}, 0)
+		wantMessageEffect(t, f, r, "M-1")
+		wantState(t, f, "1", "SELECT urgent FROM message WHERE id='M-1'")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='urgent M-1 from worker-1; run jax inbox' AND ticket='T-1'")
+		r = sendMessage(t, f, "worker-2", "worker-1", "ordinary", SendArgs{}, 0)
+		wantMessageEffect(t, f, r, "M-2")
+		wantState(t, f, "0", "SELECT urgent FROM message WHERE id='M-2'")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='M-2 from worker-2; run jax inbox' AND ticket IS NULL")
+		r = sendMessage(t, f, "worker-1", "human/terminal", "blocker", SendArgs{Urgent: true}, 3)
+		if !strings.Contains(r.Result, "use req needs-user") || len(r.Effects) != 0 {
+			t.Fatal(r)
+		}
+		sendMessage(t, f, "worker-1", "missing", "blocker", SendArgs{Urgent: true}, 4)
+		wantState(t, f, "2", "SELECT count(*) FROM message")
+		wantState(t, f, "2", "SELECT count(*) FROM outbox")
+	})
+}
+
+func TestInboxListsUrgentFirst(t *testing.T) {
+	urgentMessageModes(t, func(t *testing.T, f Factory) {
+		execState(t, f, `INSERT INTO message(id,at,sender,recipient,body,urgent,reply_to,ticket,expect_by) VALUES
+('M-1','old','worker-1','worker-2','one',0,NULL,NULL,NULL),
+('M-2','old','worker-1','worker-2','two',1,NULL,NULL,NULL),
+('M-3','old','worker-1','worker-2','three',0,NULL,NULL,NULL),
+('M-4','old','worker-1','worker-2','four',1,'M-9','T-1','2026-11-05T00:30:00Z'),
+('M-5','old','worker-2','worker-1','other',1,NULL,NULL,NULL)`)
+		one := "M-1 from worker-1\none\n\n"
+		two := "M-2 from worker-1 [urgent]\ntwo\n\n"
+		three := "M-3 from worker-1\nthree\n\n"
+		four := "M-4 from worker-1 [re M-9] [T-1] [expect by 2026-11-05T00:30:00Z] [urgent]\nfour\n\n"
+		want := two + four + one + three
+		actor := Actor{"worker-2", "worker"}
+		var who bytes.Buffer
+		if err := f.Read(context.Background(), actor, "whoami", "", false, &who); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(who.String(), want) || strings.Contains(who.String(), "M-5") {
+			t.Fatal(who.String())
+		}
+		wantState(t, f, "5", "SELECT count(*) FROM message WHERE read_at IS NULL")
+		ticketWrite(t, f, actor.Name, "inbox", func(tx *store.Tx) (string, error) {
+			text, err := f.Inbox(tx, actor)
+			if text != want {
+				t.Fatalf("inbox=%q want=%q", text, want)
+			}
+			return "applied", err
+		}, 0)
+		wantState(t, f, "4", "SELECT count(*) FROM message WHERE recipient='worker-2' AND read_at IS NOT NULL")
+		wantState(t, f, "1", "SELECT count(*) FROM message WHERE id='M-5' AND read_at IS NULL")
+		ticketWrite(t, f, actor.Name, "inbox all", func(tx *store.Tx) (string, error) {
+			text, err := f.InboxAll(tx, actor)
+			if text != one+two+three+four {
+				t.Fatalf("all=%q", text)
+			}
+			return "applied", err
+		}, 0)
+		wantState(t, f, "4", "SELECT count(*) FROM message WHERE read_at IS NOT NULL")
+	})
+}
+
+func TestUrgentRepeatPromotes(t *testing.T) {
+	urgentMessageModes(t, func(t *testing.T, f Factory) {
+		sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Ticket: "T-1", Expect: "30m"}, 0)
+		r := sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: true, Ticket: "T-2", Expect: "60m"}, 0)
+		wantMessageEffect(t, f, r, "M-1")
+		wantState(t, f, "1", "SELECT count(*) FROM message")
+		wantState(t, f, "1/T-1/2026-11-05T00:30:00Z", "SELECT urgent||'/'||ticket||'/'||expect_by FROM message WHERE id='M-1'")
+		wantState(t, f, "2", "SELECT count(*) FROM outbox")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE id=1 AND text='M-1 from worker-1; run jax inbox' AND ticket='T-1'")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE id=2 AND text='urgent M-1 from worker-1; run jax inbox' AND ticket='T-1'")
+		for _, urgent := range []bool{true, false} {
+			r = sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: urgent}, 0)
+			if r.Result != "no-op" || len(r.Effects) != 0 {
+				t.Fatal(r)
+			}
+		}
+		wantState(t, f, "1", "SELECT urgent FROM message WHERE id='M-1'")
+		wantState(t, f, "2", "SELECT count(*) FROM outbox")
+		f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "worker-3", Role: "worker"})
+		if r := sendMessage(t, f, "worker-3", "worker-2", "question", SendArgs{Urgent: true}, 0); r.Result != "M-2" {
+			t.Fatal(r)
+		}
+		ticketWrite(t, f, "worker-2", "inbox", func(tx *store.Tx) (string, error) { return f.Inbox(tx, Actor{"worker-2", "worker"}) }, 0)
+		if r := sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: true}, 0); r.Result != "M-3" {
+			t.Fatal(r)
+		}
+		wantState(t, f, "1", "SELECT urgent FROM message WHERE id='M-3'")
+		t.Run("reply threads", func(t *testing.T) {
+			first := sendMessage(t, f, "worker-2", "worker-1", "first thread", SendArgs{}, 0).Result
+			second := sendMessage(t, f, "worker-2", "worker-1", "second thread", SendArgs{}, 0).Result
+			left := sendMessage(t, f, "worker-1", "worker-2", "same reply", SendArgs{ReplyTo: first}, 0).Result
+			right := sendMessage(t, f, "worker-1", "worker-2", "same reply", SendArgs{ReplyTo: second}, 0).Result
+			if left == right || left == "no-op" || right == "no-op" {
+				t.Fatalf("distinct replies: %s, %s", left, right)
+			}
+			r := sendMessage(t, f, "worker-1", "worker-2", "same reply", SendArgs{ReplyTo: second, Urgent: true}, 0)
+			wantMessageEffect(t, f, r, right)
+			wantState(t, f, "0", "SELECT urgent FROM message WHERE id=?", left)
+			wantState(t, f, "1", "SELECT urgent FROM message WHERE id=?", right)
+			wantState(t, f, "2", "SELECT count(*) FROM message WHERE body='same reply'")
+		})
+	})
+}
+
+func TestUrgentRepeatOfUrgentIsNoOp(t *testing.T) {
+	urgentMessageModes(t, func(t *testing.T, f Factory) {
+		sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: true}, 0)
+		for _, urgent := range []bool{true, false} {
+			r := sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: urgent, Expect: "bad", Ticket: "missing"}, 0)
+			if r.Result != "no-op" || len(r.Effects) != 0 {
+				t.Fatal(r)
+			}
+		}
+		wantState(t, f, "1", "SELECT count(*) FROM message")
+		wantState(t, f, "1", "SELECT urgent FROM message WHERE id='M-1'")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox")
+	})
+}
+
+func TestUrgentPromotionRollsBack(t *testing.T) {
+	urgentMessageModes(t, func(t *testing.T, f Factory) {
+		sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{}, 0)
+		execState(t, f, "DELETE FROM outbox; CREATE TRIGGER fail_promotion BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'promotion doorbell failure'); END")
+		_, err := f.Store.Write(context.Background(), store.Request{Actor: "worker-1", Command: "send"}, func(tx *store.Tx) (string, error) {
+			return f.Send(tx, Actor{"worker-1", "worker"}, "worker-2", "question", SendArgs{Urgent: true})
+		})
+		if err == nil || !strings.Contains(err.Error(), "promotion doorbell failure") {
+			t.Fatalf("want promotion doorbell failure, got %v", err)
+		}
+		wantState(t, f, "0", "SELECT urgent FROM message WHERE id='M-1'")
+		wantState(t, f, "0", "SELECT count(*) FROM outbox")
+		execState(t, f, "DROP TRIGGER fail_promotion")
+		// Repeats retain their stored metadata and skip validation of replacements.
+		r := sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: true, Expect: "bad", Ticket: "missing"}, 0)
+		wantMessageEffect(t, f, r, "M-1")
+		wantState(t, f, "1", "SELECT urgent FROM message WHERE id='M-1'")
+		wantState(t, f, "1", "SELECT count(*) FROM message WHERE ticket IS NULL AND expect_by IS NULL")
+		wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE text='urgent M-1 from worker-1; run jax inbox' AND ticket IS NULL")
+	})
+}

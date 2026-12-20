@@ -199,7 +199,7 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		spec := core.Spec{GitDir: s.RepoPath, Dir: filepath.Join(filepath.Dir(s.Path), "spec")}
 		switch name {
 		case "send":
-			return factory.Send(tx, actor, flags.Arg(0), flags.Arg(1), core.SendArgs{Expect: values["expect"], ReplyTo: values["reply-to"], Ticket: values["ticket"]})
+			return factory.Send(tx, actor, flags.Arg(0), flags.Arg(1), core.SendArgs{Expect: values["expect"], ReplyTo: values["reply-to"], Ticket: values["ticket"], Urgent: values["urgent"] == "true"})
 		case "inbox":
 			var err error
 			if values["all"] == "true" {

@@ -69,7 +69,10 @@ func (f Factory) Peek(ctx context.Context, actor Actor, name string, lines int, 
 	return err
 }
 
-type SendArgs struct{ Expect, ReplyTo, Ticket string }
+type SendArgs struct {
+	Expect, ReplyTo, Ticket string
+	Urgent                  bool
+}
 
 func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args SendArgs) (string, error) {
 	if err := f.Permission(tx, actor, "send", PermissionArgs{}); err != nil {
@@ -81,12 +84,20 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 	if _, ok := f.Config.Agent(recipient); !ok {
 		return "", store.NotFound{What: recipient}
 	}
-	var count int
-	if err := tx.QueryRow("SELECT count(*) FROM message WHERE sender=? AND recipient=? AND body=? AND COALESCE(reply_to,'')=? AND read_at IS NULL", actor.Name, recipient, text, args.ReplyTo).Scan(&count); err != nil {
-		return "", err
-	}
-	if count > 0 {
+	var id, ticket string
+	var urgent bool
+	err := tx.QueryRow("SELECT id,urgent,COALESCE(ticket,'') FROM message WHERE sender=? AND recipient=? AND body=? AND COALESCE(reply_to,'')=? AND read_at IS NULL ORDER BY rowid LIMIT 1", actor.Name, recipient, text, args.ReplyTo).Scan(&id, &urgent, &ticket)
+	if err == nil {
+		if !urgent && args.Urgent {
+			if _, err := tx.Exec("UPDATE message SET urgent=1 WHERE id=?", id); err != nil {
+				return "", err
+			}
+			return id, tx.Outbox(recipient, "urgent "+id+" from "+actor.Name+"; run jax inbox", "", ticket)
+		}
 		return "no-op", nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
 	}
 	var expect any
 	if args.Expect != "" {
@@ -102,6 +113,7 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 		}
 	}
 	if args.ReplyTo != "" {
+		var count int
 		if err := tx.QueryRow("SELECT count(*) FROM message WHERE id=? AND sender=? AND recipient=?", args.ReplyTo, recipient, actor.Name).Scan(&count); err != nil {
 			return "", err
 		}
@@ -109,8 +121,7 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 			return "", store.Rejected{Reason: "reply-to must name a message from the recipient to you"}
 		}
 	}
-	var id string
-	if err := tx.QueryRow("INSERT INTO message(id,at,sender,recipient,ticket,body,reply_to,expect_by) SELECT 'M-'||(COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1),?,?,?,NULLIF(?,''),?,NULLIF(?,''),? FROM message RETURNING id", tx.At(), actor.Name, recipient, args.Ticket, text, args.ReplyTo, expect).Scan(&id); err != nil {
+	if err := tx.QueryRow("INSERT INTO message(id,at,sender,recipient,ticket,body,reply_to,expect_by,urgent) SELECT 'M-'||(COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1),?,?,?,NULLIF(?,''),?,NULLIF(?,''),?,? FROM message RETURNING id", tx.At(), actor.Name, recipient, args.Ticket, text, args.ReplyTo, expect, args.Urgent).Scan(&id); err != nil {
 		return "", err
 	}
 	if args.ReplyTo != "" {
@@ -118,7 +129,11 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 			return "", err
 		}
 	}
-	return id, tx.Outbox(recipient, id+" from "+actor.Name+"; run jax inbox", "", args.Ticket)
+	bell := id + " from " + actor.Name + "; run jax inbox"
+	if args.Urgent {
+		bell = "urgent " + bell
+	}
+	return id, tx.Outbox(recipient, bell, "", args.Ticket)
 }
 
 // InboxAll prints every message to the actor, read or not, and marks
@@ -145,10 +160,15 @@ func unreadMessages(q workingReader, recipient string) (string, error) {
 }
 func messages(q workingReader, recipient string, all bool) (string, error) {
 	var text strings.Builder
-	rows, err := q.Query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,'') FROM message WHERE recipient=? AND (? OR read_at IS NULL) ORDER BY rowid", recipient, all)
+	order := "urgent DESC,rowid"
+	if all {
+		order = "rowid"
+	}
+	rows, err := q.Query("SELECT id,sender,body,COALESCE(reply_to,''),COALESCE(ticket,''),COALESCE(expect_by,''),urgent FROM message WHERE recipient=? AND (? OR read_at IS NULL) ORDER BY "+order, recipient, all)
 	if err := eachRow(rows, err, func() error {
 		var id, sender, body, reply, ticket, expect string
-		if err := rows.Scan(&id, &sender, &body, &reply, &ticket, &expect); err != nil {
+		var urgent bool
+		if err := rows.Scan(&id, &sender, &body, &reply, &ticket, &expect, &urgent); err != nil {
 			return err
 		}
 		fmt.Fprintf(&text, "%s from %s", id, sender)
@@ -162,6 +182,9 @@ func messages(q workingReader, recipient string, all bool) (string, error) {
 			fmt.Fprintf(&text, " [expect by %s]", expect)
 		}
 
+		if urgent {
+			text.WriteString(" [urgent]")
+		}
 		fmt.Fprintf(&text, "\n%s\n\n", body)
 		return nil
 	}); err != nil {
