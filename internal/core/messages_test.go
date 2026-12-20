@@ -235,21 +235,37 @@ func TestInboxListsUrgentFirst(t *testing.T) {
 ('M-2','old','worker-1','worker-2','two',1,NULL,NULL,NULL),
 ('M-3','old','worker-1','worker-2','three',0,NULL,NULL,NULL),
 ('M-4','old','worker-1','worker-2','four',1,'M-9','T-1','2026-11-05T00:30:00Z'),
-('M-5','old','worker-2','worker-1','other',1,NULL,NULL,NULL)`)
+('M-5','old','worker-1','worker-2','five',0,NULL,NULL,NULL),
+('M-6','old','worker-1','worker-2','six',1,NULL,NULL,NULL),
+('M-7','old','worker-1','worker-2','seven',0,NULL,NULL,NULL),
+('M-8','old','worker-1','worker-2','eight',1,NULL,NULL,NULL),
+('M-9','old','worker-1','worker-2','nine',0,NULL,NULL,NULL),
+('M-10','old','worker-1','worker-2','ten',1,NULL,NULL,NULL),
+('M-11','old','worker-1','worker-2','eleven',0,NULL,NULL,NULL),
+('M-12','old','worker-1','worker-2','twelve',1,NULL,NULL,NULL),
+('M-13','old','worker-2','worker-1','other',1,NULL,NULL,NULL)`)
 		one := "M-1 from worker-1\none\n\n"
 		two := "M-2 from worker-1 [urgent]\ntwo\n\n"
 		three := "M-3 from worker-1\nthree\n\n"
 		four := "M-4 from worker-1 [re M-9] [T-1] [expect by 2026-11-05T00:30:00Z] [urgent]\nfour\n\n"
-		want := two + four + one + three
+		five := "M-5 from worker-1\nfive\n\n"
+		six := "M-6 from worker-1 [urgent]\nsix\n\n"
+		seven := "M-7 from worker-1\nseven\n\n"
+		eight := "M-8 from worker-1 [urgent]\neight\n\n"
+		nine := "M-9 from worker-1\nnine\n\n"
+		ten := "M-10 from worker-1 [urgent]\nten\n\n"
+		eleven := "M-11 from worker-1\neleven\n\n"
+		twelve := "M-12 from worker-1 [urgent]\ntwelve\n\n"
+		want := two + four + six + eight + ten + twelve + one + three + five + seven + nine + eleven
 		actor := Actor{"worker-2", "worker"}
 		var who bytes.Buffer
 		if err := f.Read(context.Background(), actor, "whoami", "", false, &who); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(who.String(), want) || strings.Contains(who.String(), "M-5") {
+		if !strings.Contains(who.String(), want) || strings.Contains(who.String(), "M-13") {
 			t.Fatal(who.String())
 		}
-		wantState(t, f, "5", "SELECT count(*) FROM message WHERE read_at IS NULL")
+		wantState(t, f, "13", "SELECT count(*) FROM message WHERE read_at IS NULL")
 		ticketWrite(t, f, actor.Name, "inbox", func(tx *store.Tx) (string, error) {
 			text, err := f.Inbox(tx, actor)
 			if text != want {
@@ -257,16 +273,16 @@ func TestInboxListsUrgentFirst(t *testing.T) {
 			}
 			return "applied", err
 		}, 0)
-		wantState(t, f, "4", "SELECT count(*) FROM message WHERE recipient='worker-2' AND read_at IS NOT NULL")
-		wantState(t, f, "1", "SELECT count(*) FROM message WHERE id='M-5' AND read_at IS NULL")
+		wantState(t, f, "12", "SELECT count(*) FROM message WHERE recipient='worker-2' AND read_at IS NOT NULL")
+		wantState(t, f, "1", "SELECT count(*) FROM message WHERE id='M-13' AND read_at IS NULL")
 		ticketWrite(t, f, actor.Name, "inbox all", func(tx *store.Tx) (string, error) {
 			text, err := f.InboxAll(tx, actor)
-			if text != one+two+three+four {
+			if text != one+two+three+four+five+six+seven+eight+nine+ten+eleven+twelve {
 				t.Fatalf("all=%q", text)
 			}
 			return "applied", err
 		}, 0)
-		wantState(t, f, "4", "SELECT count(*) FROM message WHERE read_at IS NOT NULL")
+		wantState(t, f, "12", "SELECT count(*) FROM message WHERE read_at IS NOT NULL")
 	})
 }
 
@@ -332,16 +348,24 @@ func TestUrgentRepeatOfUrgentIsNoOp(t *testing.T) {
 func TestUrgentPromotionRollsBack(t *testing.T) {
 	urgentMessageModes(t, func(t *testing.T, f Factory) {
 		sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{}, 0)
-		execState(t, f, "DELETE FROM outbox; CREATE TRIGGER fail_promotion BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'promotion doorbell failure'); END")
-		_, err := f.Store.Write(context.Background(), store.Request{Actor: "worker-1", Command: "send"}, func(tx *store.Tx) (string, error) {
-			return f.Send(tx, Actor{"worker-1", "worker"}, "worker-2", "question", SendArgs{Urgent: true})
-		})
-		if err == nil || !strings.Contains(err.Error(), "promotion doorbell failure") {
-			t.Fatalf("want promotion doorbell failure, got %v", err)
+		execState(t, f, "DELETE FROM outbox")
+		for _, tc := range []struct{ name, operation, failure string }{
+			{"urgent update", "UPDATE OF urgent ON message", "promotion update failure"},
+			{"doorbell insert", "INSERT ON outbox", "promotion doorbell failure"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				execState(t, f, "CREATE TRIGGER fail_promotion BEFORE "+tc.operation+" BEGIN SELECT RAISE(ABORT,'"+tc.failure+"'); END")
+				t.Cleanup(func() { execState(t, f, "DROP TRIGGER fail_promotion") })
+				_, err := f.Store.Write(context.Background(), store.Request{Actor: "worker-1", Command: "send"}, func(tx *store.Tx) (string, error) {
+					return f.Send(tx, Actor{"worker-1", "worker"}, "worker-2", "question", SendArgs{Urgent: true})
+				})
+				if err == nil || !strings.Contains(err.Error(), tc.failure) {
+					t.Fatalf("want %s, got %v", tc.failure, err)
+				}
+				wantState(t, f, "0", "SELECT urgent FROM message WHERE id='M-1'")
+				wantState(t, f, "0", "SELECT count(*) FROM outbox")
+			})
 		}
-		wantState(t, f, "0", "SELECT urgent FROM message WHERE id='M-1'")
-		wantState(t, f, "0", "SELECT count(*) FROM outbox")
-		execState(t, f, "DROP TRIGGER fail_promotion")
 		// Repeats retain their stored metadata and skip validation of replacements.
 		r := sendMessage(t, f, "worker-1", "worker-2", "question", SendArgs{Urgent: true, Expect: "bad", Ticket: "missing"}, 0)
 		wantMessageEffect(t, f, r, "M-1")
