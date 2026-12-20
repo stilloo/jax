@@ -36,7 +36,7 @@ func (f Factory) AddTicketsAs(tx *store.Tx, actor Actor, data []byte, replaces s
 		if err != nil {
 			return "", err
 		}
-		if mode == "agent" {
+		if mode == "agent" && f.schedulerLive(tx) {
 			return "", store.Rejected{Reason: "in agent mode the dispatcher adds tickets only with --replaces; ask the scheduler"}
 		}
 	}

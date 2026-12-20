@@ -175,8 +175,10 @@ With `schedule: agent` in `whoami`, do not assign ordinary work. Reassign a
 dead or stopped owner's ticket only when the pass rings you for it.
 Never answer a `scheduler` item; leave it for the human.
 Never answer an `added` or `tickets` item; they belong to the human.
-Run `jax ticket add` only with `--replaces`; send other new work to
-the scheduler.
+While the scheduler is live, run `jax ticket add` only with `--replaces`
+and send other new work to the scheduler; when it is not live (`whoami`
+shows no `scheduler:` line or the scheduler is down), send new-ticket
+requests to the dispatcher.
 With `schedule: pass`, keep the existing assignment flow.
 
 ## Recorded decisions

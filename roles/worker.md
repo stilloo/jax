@@ -99,6 +99,8 @@ When you find work that no ticket covers, ask for a new ticket: with
 `schedule: agent`, send it to the scheduler with
 `jax send <scheduler> --ticket <T> "<the work and why>"`; with
 `schedule: pass`, send it to the dispatcher.
+When the scheduler is not live (`whoami` shows no `scheduler:` line or the
+scheduler is down), send new-ticket requests to the dispatcher.
 
 ## Recorded decisions
 

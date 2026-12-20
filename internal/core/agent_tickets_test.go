@@ -89,6 +89,17 @@ func TestAddedTicketCapConfig(t *testing.T) {
 }
 
 func TestAgentTicketPermissions(t *testing.T) {
+	for _, actor := range []Actor{decisionWorker, {"other", "scheduler"}} {
+		t.Run("direct/"+actor.Name, func(t *testing.T) {
+			f := agentTicketFixture(t)
+			before := decisionSnapshot(t, f)
+			got := addTicketsAs(t, f, actor, supportingTickets("T-3"), "", 3)
+			if got.Result != "rejected:not allowed for "+actor.Name {
+				t.Fatal(got)
+			}
+			wantUnchanged(t, f, before)
+		})
+	}
 	f := agentTicketFixture(t)
 	for _, mode := range []string{"agent", "pass"} {
 		execState(t, f, "UPDATE kv SET value=? WHERE key='schedule_mode'", mode)
@@ -194,7 +205,7 @@ func TestAddedByPerActor(t *testing.T) {
 }
 
 func TestDispatcherTicketAddAgentMode(t *testing.T) {
-	f := agentTicketFixture(t)
+	f := schedulerFixture(t)
 	actor := Actor{"dispatcher", "dispatcher"}
 	before := decisionSnapshot(t, f)
 	got := addTicketsAs(t, f, actor, supportingTickets("T-3"), "", 3)
@@ -212,6 +223,47 @@ func TestDispatcherTicketAddAgentMode(t *testing.T) {
 		}
 		addTicketsAs(t, f, actor, supportingTickets(fmt.Sprintf("T-%d", i+4)), "", 0)
 	}
+	for _, state := range []string{"live", "stopped", "dead", "removed", "handle grace", "missing handle"} {
+		t.Run(state, func(t *testing.T) {
+			f := schedulerFixture(t)
+			switch state {
+			case "stopped":
+				execState(t, f, "UPDATE agent SET desired='stopped' WHERE name='planner'")
+			case "dead":
+				agentLog(t, f, "planner", "dead", "applied", "", "{}")
+			case "removed":
+				f.Config.Agents = f.Config.Agents[:len(f.Config.Agents)-1]
+			case "handle grace", "missing handle":
+				execState(t, f, "UPDATE agent SET handle=NULL WHERE name='planner'")
+				runBookkeep(t, f, f.schedulerHandle)
+				seconds := 240
+				if state == "missing handle" {
+					seconds++
+				}
+				schedulerAt(t, seconds)
+			}
+			wantState(t, f, "agent", "SELECT value FROM kv WHERE key='schedule_mode'")
+			before := decisionSnapshot(t, f)
+			code := 0
+			if state == "live" || state == "handle grace" {
+				code = 3
+			}
+			got := addTicketsAs(t, f, actor, supportingTickets("T-3"), "", code)
+			if code == 3 {
+				if got.Result != "rejected:in agent mode the dispatcher adds tickets only with --replaces; ask the scheduler" {
+					t.Fatal(got)
+				}
+				wantUnchanged(t, f, before)
+			} else {
+				if got.Result != "applied" || len(got.Effects) != 0 {
+					t.Fatal(got)
+				}
+				wantState(t, f, "dispatcher/open", "SELECT added_by||'/'||status FROM ticket WHERE id='T-3'")
+				wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='added'")
+			}
+		})
+	}
+
 }
 
 func TestTicketAddHeld(t *testing.T) {

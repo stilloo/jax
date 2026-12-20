@@ -72,7 +72,19 @@ func TestAgentTicketsCLI(t *testing.T) {
 		t.Fatal(got)
 	}
 	f.run(t, "", 0, "spec", "reject", "N-5", "too much")
+	if _, err := db.Exec("INSERT INTO agent(name,handle,spawned_at) VALUES('planner','fake-planner','2026-11-05T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
 	if got := f.run(t, "dispatcher", 3, "ticket", "add", file); !strings.Contains(got, "only with --replaces; ask the scheduler") {
+		t.Fatal(got)
+	}
+	if _, err := db.Exec("UPDATE agent SET desired='stopped' WHERE name='planner'"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.run(t, "dispatcher", 0, "ticket", "add", file); got != "applied" {
+		t.Fatal(got)
+	}
+	if got := cliValue(t, db, "SELECT added_by FROM ticket WHERE id='T-8'"); got != "dispatcher" {
 		t.Fatal(got)
 	}
 	if got := f.run(t, "planner", 0, "whoami"); !strings.Contains(got, "added: 3 of 3 this epoch") {
