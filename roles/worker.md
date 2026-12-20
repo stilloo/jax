@@ -101,7 +101,6 @@ Agents may settle an implementation choice among themselves when it changes
 no `[S-n]` requirement and touches no `[R-n]` reserved decision. Record each
 one with `jax decide <T> "<text>"`. A choice that changes what a requirement
 says goes to the human with `jax spec propose`; a reserved decision goes
-with `jax req needs-user`. When `whoami` lists an overruled decision under a
-ticket, run `jax whoami`; if the ticket is `assigned`, run `jax req start`
-again. Follow the human's text, push, then run `jax req done` once the work
-matches it.
+with `jax req needs-user`. When you are told `N-n overruled for <T>`, run
+`jax whoami`; if `<T>` is `assigned`, run `jax req start` again, follow the
+human's text (listed under the ticket), push, then `jax req done`.

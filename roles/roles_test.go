@@ -501,7 +501,7 @@ func TestSchedulingPreservesExistingInstructions(t *testing.T) {
 
 func TestDecisionInstructions(t *testing.T) {
 	for path, rules := range map[string][]string{
-		"worker.md":     {"Agents may settle an implementation choice among themselves when it changes no `[S-n]` requirement and touches no `[R-n]` reserved decision.", "Record each one with `jax decide <T> \"<text>\"`.", "A choice that changes what a requirement says goes to the human with `jax spec propose`; a reserved decision goes with `jax req needs-user`.", "When `whoami` lists an overruled decision under a ticket, run `jax whoami`; if the ticket is `assigned`, run `jax req start` again.", "Follow the human's text, push, then run `jax req done` once the work matches it."},
+		"worker.md":     {"Agents may settle an implementation choice among themselves when it changes no `[S-n]` requirement and touches no `[R-n]` reserved decision.", "Record each one with `jax decide <T> \"<text>\"`.", "A choice that changes what a requirement says goes to the human with `jax spec propose`; a reserved decision goes with `jax req needs-user`.", "When you are told `N-n overruled for <T>`, run `jax whoami`; if `<T>` is `assigned`, run `jax req start` again, follow the human's text (listed under the ticket), push, then `jax req done`."},
 		"dispatcher.md": {"Set `touches_spec = true` on a recorded finding when any posted verdict marks it so.", "Never answer or acknowledge a `decision` item; it belongs to the human.", "When `jax ready` fails with `review predates an overrule`, request the next round at the ticket's current head."},
 		"reviewer.md":   {"touches_spec = false # optional", "Set `touches_spec = true` on a finding whose change implements a decision that alters a requirement of the spec."},
 	} {
