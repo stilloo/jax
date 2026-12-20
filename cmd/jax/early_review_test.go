@@ -37,7 +37,7 @@ family='openai'
 	reviewGitCLI(t, f.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "change")
 	head := reviewGitCLI(t, f.repo, "rev-parse", "HEAD")
 	reviewGitCLI(t, f.repo, "push", "-q", "origin", "HEAD:refs/heads/jax/T-1-c1")
-	f.run(t, "dispatcher", 0, "list")
+	initCLIStoreAsHuman(t, f)
 	db := f.database(t)
 	for _, query := range []string{
 		`INSERT INTO spec(version,text,basis_commit,affects,reserved,created_at,actor) VALUES(1,'[S-1] test','base','["*"]','[]','now','human')`,

@@ -107,7 +107,7 @@ func TestFallbackNoticeAnsweredDuringAssignment(t *testing.T) {
 	h.scenario(fmt.Sprintf(`[[agent.worker-1.step]]
 on='T-1 assigned'
 cd='%s'
-run=[['jax','answer','N-1','acknowledged']]
+run=[['env','JAX_AGENT=','JAX_KEY=','jax','answer','N-1','acknowledged']]
 `, h.repo))
 	h.pass()
 	h.now = h.now.Add(5 * time.Minute)

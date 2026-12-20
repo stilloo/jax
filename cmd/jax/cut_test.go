@@ -16,6 +16,7 @@ func TestFreezeFromArchitectHomeCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.Close()
+	initCLIStoreAsHuman(t, f)
 	f.run(t, "architect", 0, "ask", "Handover: spec ready")
 	db := f.database(t)
 	key := filepath.Base(filepath.Dir(cliValue(t, db, "SELECT file FROM pragma_database_list WHERE name='main'")))
@@ -62,6 +63,7 @@ func TestFreezeWithSiblingTicketsCLI(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
+	initCLIStoreAsHuman(t, f)
 	f.run(t, "architect", 0, "ask", "Handover: spec ready")
 	db := f.database(t)
 	key := filepath.Base(filepath.Dir(cliValue(t, db, "SELECT file FROM pragma_database_list WHERE name='main'")))

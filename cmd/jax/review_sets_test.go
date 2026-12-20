@@ -13,6 +13,13 @@ import (
 	"github.com/stilloo/jax/internal/store"
 )
 
+func initCLIStoreAsHuman(t *testing.T, f cliFixture) {
+	t.Helper()
+	human := f
+	human.env = append(append([]string{}, f.env...), "JAX_KEY=")
+	human.run(t, "", 0, "list")
+}
+
 func TestReviewCommandsCLI(t *testing.T) {
 	f := newCLIFixture(t)
 	config := `runtime='fake'
@@ -35,7 +42,7 @@ family='openai'
 	if err := os.WriteFile(filepath.Join(f.home, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	f.run(t, "dispatcher", 0, "list")
+	initCLIStoreAsHuman(t, f)
 	db := f.database(t)
 	for _, query := range []string{
 		`INSERT INTO spec(version,text,basis_commit,affects,reserved,created_at,actor) VALUES(1,'[S-1] test','base','["*"]','[]','now','human')`,
@@ -89,6 +96,7 @@ family='openai'
 }
 func TestReviewRequestSubprocessCLI(t *testing.T) {
 	f := newCLIFixture(t)
+	initCLIStoreAsHuman(t, f)
 	if got := f.run(t, "dispatcher", 3, "review", "request", "T-1", "--head", "head", "--round", "1"); !strings.Contains(got, "no reviewers configured") {
 		t.Fatal(got)
 	}
@@ -122,6 +130,7 @@ func TestReviewSubcommandUsage(t *testing.T) {
 
 func TestReviewRequestGlobalRIDBeforeSubcommand(t *testing.T) {
 	f := newCLIFixture(t)
+	initCLIStoreAsHuman(t, f)
 	if got := f.run(t, "dispatcher", 3, "review", "--rid", "request-id", "request", "T-1", "--head", "head", "--round", "1"); !strings.Contains(got, "no reviewers configured") {
 		t.Fatal(got)
 	}
@@ -154,7 +163,7 @@ family='openai'
 	reviewGitCLI(t, remote, "init", "--bare", "-q")
 	reviewGitCLI(t, f.repo, "remote", "add", "origin", remote)
 	reviewGitCLI(t, f.repo, "push", "-q", "origin", "HEAD:refs/heads/jax/idea-idea")
-	f.run(t, "architect", 0, "list")
+	initCLIStoreAsHuman(t, f)
 	return f, remote
 }
 func reviewGitCLI(t *testing.T, repo string, args ...string) string {
