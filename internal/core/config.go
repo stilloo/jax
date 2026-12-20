@@ -34,6 +34,7 @@ type Config struct {
 	Agents            []AgentConfig     `toml:"agent"`
 }
 type AgentConfig struct {
+	Pool       bool              `toml:"pool" json:"-"`
 	Name       string            `toml:"name"`
 	Role       string            `toml:"role"`
 	CLI        []string          `toml:"cli"`
@@ -140,6 +141,9 @@ func LoadConfig() (Config, error) {
 		}
 		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" && agent.Role != "reviewer" && agent.Role != "scheduler" {
 			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
+		}
+		if agent.Pool && agent.Role != "worker" {
+			return config, fmt.Errorf("pool is for workers only: %s", agent.Name)
 		}
 		if agent.Role == "scheduler" {
 			if agent.Name == "human" || agent.Name == "dispatcher" {

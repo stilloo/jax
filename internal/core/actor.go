@@ -68,7 +68,7 @@ type PermissionArgs struct {
 	Owner, TicketStatus, ItemKind, Source, Rule      string
 	Claim, CurrentClaim                              int
 	ReviewNeedsHuman, HumanWaiverOnly, Clarification bool
-	DeadOwnerDue, SchedulerActive                    bool
+	DeadOwnerDue, SchedulerActive, Pool              bool
 }
 type permission struct {
 	roles          string
@@ -80,7 +80,7 @@ var permissions = map[string]permission{
 	"review request": {"human dispatcher architect", true}, "review post": {"reviewer", false}, "review show": {"human dispatcher agent timer pass scheduler", false}, "review cancel": {"human architect", false}, "review waive": {"human", false},
 	"taste promote": {"human dispatcher", false}, "taste strike": {"human", false}, "req blocked": {"agent", false},
 	"peek": {"human dispatcher scheduler", false}, "send": {"human dispatcher agent scheduler", false}, "inbox": {"human dispatcher agent timer pass scheduler", false},
-	"up": {"human", true}, "down": {"human", true}, "stop": {"human", true}, "start": {"human", true},
+	"up": {"human", true}, "down": {"human", true}, "stop": {"human scheduler", true}, "start": {"human scheduler", true},
 	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human dispatcher", false},
 	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher architect scheduler", true}, "assign": {"human dispatcher pass scheduler", true},
 	"req start": {"agent", false}, "req done": {"agent", false}, "req needs-user": {"agent", false}, "req reread": {"agent", false},
@@ -118,6 +118,8 @@ func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bo
 		ok = actor.Name == args.Owner && args.Claim == args.CurrentClaim
 	case (command == "decide" || command == "review early") && actor.Role == "worker":
 		ok = actor.Name == args.Owner
+	case (command == "start" || command == "stop") && actor.Role == "scheduler":
+		ok = args.Pool
 	case command == "answer":
 		ok = args.ItemKind != "proposal" && args.ItemKind != "tickets" && args.ItemKind != "added" && (args.ItemKind != "decision" || actor.Role == "human") && (args.ItemKind != "scheduler" || actor.Role == "human") && (args.ItemKind != "clarified" || actor.Role == "human")
 		if args.ItemKind == "question" && actor.Role == "dispatcher" {

@@ -13,7 +13,18 @@ import (
 )
 
 func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (string, error) {
-	ok, violation := Allowed(actor, command, PermissionArgs{})
+	pool := false
+	if command == "start" || command == "stop" {
+		var err error
+		pool, err = f.poolWorker(tx, name)
+		if err != nil {
+			return "", err
+		}
+	}
+	ok, violation, err := f.Allowed(tx, actor, command, PermissionArgs{Pool: pool})
+	if err != nil {
+		return "", err
+	}
 	if !ok {
 		return "", store.Rejected{Reason: "not allowed for " + actor.Name}
 	}
@@ -23,6 +34,24 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	if command == "stop" || command == "start" {
 		if _, exists := f.Config.Agent(name); !exists && name != "timer" {
 			return "", store.Rejected{Reason: "unknown agent: " + name}
+		}
+	}
+	if actor.Role == "scheduler" && (command == "start" || command == "stop") {
+		if command == "stop" {
+			ticket, err := livePoolTicket(tx, name)
+			if err != nil {
+				return "", err
+			}
+			if ticket != "" {
+				return "", store.Rejected{Reason: fmt.Sprintf("%s owns %s; reassign it first", name, ticket)}
+			}
+		}
+		by, err := stoppedBy(tx, name)
+		if err != nil {
+			return "", err
+		}
+		if by == "human" {
+			return "", store.Rejected{Reason: name + " was stopped by the human; only the human starts it"}
 		}
 	}
 	if command == "up" {
@@ -96,10 +125,26 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 	if command == "stop" || command == "down" {
 		desired = "stopped"
 	}
-	if _, err := tx.Exec("UPDATE agent SET desired=? WHERE ?='down' OR name=? OR (?='up' AND (name='timer' OR name IN(SELECT value FROM json_each(?))))", desired, command, name, command, agentNames(f.Config.Agents)); err != nil {
+	if command == "start" {
+		if err := startAgent(tx, name, false); err != nil {
+			return "", err
+		}
+	} else if _, err := tx.Exec("UPDATE agent SET desired=? WHERE ?='down' OR name=? OR (?='up' AND (name='timer' OR name IN(SELECT value FROM json_each(?))))", desired, command, name, command, agentNames(f.Config.Agents)); err != nil {
 		return "", err
 	}
 
+	if command == "stop" {
+		config, _ := f.Config.Agent(name)
+		applied, err := appliedConfig(tx, config)
+		if err != nil {
+			return "", err
+		}
+		if applied.Role == "worker" {
+			if err := setKV(tx, "stopped_by:"+name, actor.Role); err != nil {
+				return "", err
+			}
+		}
+	}
 	if command == "up" {
 		disabled, err := unusedAgents(tx, f.Config, f.Config.ResidentReviews())
 		if err != nil {
@@ -114,6 +159,11 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 			}
 			disabled = schedulers
 		}
+		stopped, err := f.applyPoolUp(tx)
+		if err != nil {
+			return "", err
+		}
+		disabled = append(disabled, stopped...)
 		if _, err := tx.Exec("UPDATE agent SET desired='stopped' WHERE name IN (SELECT value FROM json_each(?))", agentNames(disabled)); err != nil {
 			return "", err
 		}

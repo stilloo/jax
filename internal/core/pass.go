@@ -627,5 +627,8 @@ func (f Factory) passAssign(ctx context.Context) error {
 		}
 		f.AfterCommit(ctx, req, result.Effects)
 	}
+	if agentMode {
+		return f.passPoolAssign(ctx, live, cutoff, itemID)
+	}
 	return nil
 }

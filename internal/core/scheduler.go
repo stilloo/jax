@@ -345,6 +345,10 @@ func (f Factory) passScheduler(ctx context.Context) error {
 		if err != nil {
 			return "", err
 		}
+		pool, err := f.startablePoolWorkers(tx, "")
+		if err != nil {
+			return "", err
+		}
 		rows, err := tx.Query("SELECT t.id," + readyTicketSQL + " FROM ticket t ORDER BY t.rowid")
 		type state struct {
 			id    string
@@ -364,7 +368,7 @@ func (f Factory) passScheduler(ctx context.Context) error {
 		var started []string
 		for _, s := range tickets {
 			key := "sched_waiting_since:" + s.id
-			if !s.ready || len(workers) == 0 {
+			if !s.ready || len(workers) == 0 && len(pool) == 0 {
 				if _, err := tx.Exec("DELETE FROM kv WHERE key IN (?,?)", key, "sched_rung:"+s.id); err != nil {
 					return "", err
 				}
@@ -386,7 +390,13 @@ func (f Factory) passScheduler(ctx context.Context) error {
 						return "", err
 					}
 					if n, _ := result.RowsAffected(); n > 0 {
-						if err := f.ringScheduler(tx, fmt.Sprintf("%s has waited %s with %s idle; it will be assigned at %s", s.id, durationText(parsed(tx.At()).Sub(parsed(since))), workers[0], durationText(wait)), s.id); err != nil {
+						text := ""
+						if len(workers) > 0 {
+							text = fmt.Sprintf("%s has waited %s with %s idle; it will be assigned at %s", s.id, durationText(parsed(tx.At()).Sub(parsed(since))), workers[0], durationText(wait))
+						} else {
+							text = fmt.Sprintf("%s has waited %s; %s can be started from the pool; it will be assigned at %s", s.id, durationText(parsed(tx.At()).Sub(parsed(since))), pool[0], durationText(wait))
+						}
+						if err := f.ringScheduler(tx, text, s.id); err != nil {
 							return "", err
 						}
 					}
@@ -553,8 +563,14 @@ func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 				return err
 			}
 			if len(workers) == 0 {
-				notification, err = f.ownerNeedsHelp(tx, t)
-				return err
+				workers, err = f.startablePoolWorkers(tx, t.Owner)
+				if err != nil {
+					return err
+				}
+				if len(workers) == 0 {
+					notification, err = f.ownerNeedsHelp(tx, t)
+					return err
+				}
 			}
 			target = workers[0]
 			return nil
@@ -598,19 +614,36 @@ func (f Factory) recoverOwners(ctx context.Context, due []string) error {
 			if err != nil {
 				return "", err
 			}
+			started := false
 			if len(workers) == 0 {
-				_, err := f.ownerNeedsHelp(tx, t)
-				return "no-op", err
+				workers, err = f.startablePoolWorkers(tx, t.Owner)
+				if err != nil {
+					return "", err
+				}
+				if len(workers) == 0 {
+					_, err := f.ownerNeedsHelp(tx, t)
+					return "no-op", err
+				}
+				started = true
 			}
 			if ok, _ := Allowed(Actor{"pass", "pass"}, "assign", PermissionArgs{TicketStatus: t.Status, DeadOwnerDue: true}); !ok {
 				return "", store.Rejected{Reason: "dead owner recovery is not allowed"}
+			}
+			if started {
+				if err := startPoolWorker(tx, workers[0]); err != nil {
+					return "", err
+				}
 			}
 			applied, err := f.Assign(tx, id, workers[0], base)
 			if err != nil {
 				return "", err
 			}
 			if applied == "applied" {
-				_, err = addItem(tx, "scheduler", id, fmt.Sprintf("assigned %s to %s: owner %s dead or stopped for %s", id, workers[0], t.Owner, durationText(wait)), false)
+				annotation := ""
+				if started {
+					annotation = " (started from the pool)"
+				}
+				_, err = addItem(tx, "scheduler", id, fmt.Sprintf("assigned %s to %s%s: owner %s dead or stopped for %s", id, workers[0], annotation, t.Owner, durationText(wait)), false)
 			}
 			return applied, err
 		})
@@ -641,6 +674,10 @@ func (f Factory) scheduleBriefing(actor Actor, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	pool, err := f.startablePoolWorkers(f.Store.DB, "")
+	if err != nil {
+		return err
+	}
 	now, err := f.Store.Clock.Now()
 	if err != nil {
 		return err
@@ -652,7 +689,7 @@ func (f Factory) scheduleBriefing(actor Actor, out io.Writer) error {
 		if err := rows.Scan(&id, &since); err != nil {
 			return err
 		}
-		if len(workers) > 0 {
+		if len(workers) > 0 || len(pool) > 0 {
 			if since == "" {
 				since = now.UTC().Format(time.RFC3339)
 			}
@@ -668,7 +705,36 @@ func (f Factory) scheduleBriefing(actor Actor, out io.Writer) error {
 		fmt.Fprintln(out, line)
 	}
 	for _, name := range workers {
-		fmt.Fprintln(out, "available:", name)
+		pool, err := f.poolWorker(f.Store.DB, name)
+		if err != nil {
+			return err
+		}
+		suffix := ""
+		if pool {
+			suffix = " (pool)"
+		}
+		fmt.Fprintln(out, "available:", name+suffix)
+	}
+	allPool, err := f.poolWorkers(f.Store.DB)
+	if err != nil {
+		return err
+	}
+	for _, name := range allPool {
+		a, err := readAgent(f.Store.DB, name)
+		if err != nil {
+			return err
+		}
+		if a.Desired != "stopped" {
+			continue
+		}
+		by, err := stoppedBy(f.Store.DB, name)
+		if err != nil {
+			return err
+		}
+		if by == "" {
+			by = "nobody recorded"
+		}
+		fmt.Fprintf(out, "stopped pool worker: %s (by %s)\n", name, by)
 	}
 	count, err := addedTicketCount(f.Store.DB, actor.Name)
 	if err != nil {

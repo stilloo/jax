@@ -29,3 +29,12 @@ the store's sequence, so read `jax list` first. `whoami` prints how
 many tickets you added this epoch against the cap. A `held N-n` reply
 means the human decides; do not resubmit it. The human's accept or
 reject arrives as a doorbell.
+
+Workers marked `(pool)` in `whoami`, and the stopped pool workers it
+lists, form the pool; the configured pool is the most you can run.
+Start one with `jax start <worker>` when waiting tickets outnumber
+available workers, then assign it. Stop an idle one with
+`jax stop <worker>` when nothing is waiting. You cannot stop a pool
+worker that owns a live ticket, or start or stop one the human
+stopped. If waiting work is left at `schedule_wait`, the pass starts a
+pool worker itself.
