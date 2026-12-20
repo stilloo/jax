@@ -164,13 +164,13 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 			return "", err
 		}
 		if f.Config.ResidentReviews() {
-			schedulers := disabled[:0]
+			coordinators := disabled[:0]
 			for _, a := range disabled {
-				if a.Role == "scheduler" {
-					schedulers = append(schedulers, a)
+				if a.Role == "scheduler" || a.Role == "concierge" {
+					coordinators = append(coordinators, a)
 				}
 			}
-			disabled = schedulers
+			disabled = coordinators
 		}
 		stopped, err := f.applyPoolUp(tx)
 		if err != nil {
@@ -208,20 +208,20 @@ func unusedAgents(tx *store.Tx, config Config, resident bool) ([]AgentConfig, er
 	names := map[string]string{}
 	for _, a := range config.Agents {
 		configured[a.Name] = true
-		if a.Role == "reviewer" || a.Role == "scheduler" {
-			inUse[a.Name] = a.Role == "scheduler" || resident
+		if a.Role == "reviewer" || a.Role == "scheduler" || a.Role == "concierge" {
+			inUse[a.Name] = a.Role != "reviewer" || resident
 			if !inUse[a.Name] {
 				names[a.Name] = a.Role
 			}
 		}
 	}
-	rows, err := tx.Query("SELECT name,json_extract(value,'$.role') FROM agent JOIN kv ON key='agent_config:'||agent.name WHERE json_extract(value,'$.role') IN ('reviewer','scheduler') ORDER BY agent.rowid")
+	rows, err := tx.Query("SELECT name,json_extract(value,'$.role') FROM agent JOIN kv ON key='agent_config:'||agent.name WHERE json_extract(value,'$.role') IN ('reviewer','scheduler','concierge') ORDER BY agent.rowid")
 	if err := eachRow(rows, err, func() error {
 		var name, role string
 		if err := rows.Scan(&name, &role); err != nil {
 			return err
 		}
-		if !inUse[name] && (role != "scheduler" || !configured[name]) {
+		if !inUse[name] && (role == "reviewer" || !configured[name]) {
 			names[name] = role
 		}
 		return nil

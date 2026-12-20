@@ -3,5 +3,5 @@ package roles
 
 import "embed"
 
-//go:embed worker.md dispatcher.md architect.md reviewer.md scheduler.md previous
+//go:embed concierge.md worker.md dispatcher.md architect.md reviewer.md scheduler.md previous
 var Files embed.FS

@@ -66,8 +66,8 @@ func scheduleMode(q SpecReader) (string, error) {
 	return mode, err
 }
 
-// Allowed resolves the scheduler's permission class against the accepted mode
-// and current config, including calls made directly to core commands.
+// Allowed resolves coordinating permission classes against the current config
+// and accepted mode, including calls made directly to core commands.
 func (f Factory) Allowed(q SpecReader, actor Actor, command string, args PermissionArgs) (bool, bool, error) {
 	if actor.Role == "scheduler" {
 		mode, err := scheduleMode(q)
@@ -75,6 +75,9 @@ func (f Factory) Allowed(q SpecReader, actor Actor, command string, args Permiss
 			return false, false, err
 		}
 		args.SchedulerActive = mode == "agent" && actor.Name == f.Config.scheduler()
+	}
+	if actor.Role == "concierge" {
+		args.ConciergeActive = actor.Name == f.Config.concierge()
 	}
 	ok, violation := Allowed(actor, command, args)
 	return ok, violation, nil
@@ -666,6 +669,9 @@ func (f Factory) scheduleBriefing(actor Actor, out io.Writer) error {
 	fmt.Fprintln(out, "schedule:", mode)
 	if mode == "agent" {
 		fmt.Fprintln(out, "scheduler:", f.Config.scheduler())
+	}
+	if name := f.Config.concierge(); name != "" {
+		fmt.Fprintln(out, "concierge:", name)
 	}
 	if actor.Role != "scheduler" {
 		return nil

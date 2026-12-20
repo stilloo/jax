@@ -128,6 +128,7 @@ func LoadConfig() (Config, error) {
 		return config, fmt.Errorf("added_ticket_cap must be at least 0")
 	}
 	schedulers := 0
+	concierges := 0
 	names := make(map[string]bool)
 	families := make(map[string]bool)
 	for i := range config.Agents {
@@ -139,7 +140,7 @@ func LoadConfig() (Config, error) {
 		if agent.Name == "timer" || agent.Name == "pass" {
 			return config, fmt.Errorf("reserved agent name: %s", agent.Name)
 		}
-		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" && agent.Role != "reviewer" && agent.Role != "scheduler" {
+		if agent.Role != "worker" && agent.Role != "dispatcher" && agent.Role != "architect" && agent.Role != "reviewer" && agent.Role != "scheduler" && agent.Role != "concierge" {
 			return config, fmt.Errorf("invalid agent role: %s", agent.Role)
 		}
 		if agent.Pool && agent.Role != "worker" {
@@ -152,6 +153,15 @@ func LoadConfig() (Config, error) {
 			schedulers++
 			if schedulers > 1 {
 				return config, fmt.Errorf("only one scheduler")
+			}
+		}
+		if agent.Role == "concierge" {
+			if agent.Name == "human" {
+				return config, fmt.Errorf("concierge name %q is reserved for the human", agent.Name)
+			}
+			concierges++
+			if concierges > 1 {
+				return config, fmt.Errorf("only one concierge")
 			}
 		}
 		if names[agent.Name] {

@@ -32,6 +32,9 @@ func readyRetry(call func() string) {
 	}
 }
 func (f Factory) Ready(ctx context.Context, actor Actor, id string, out, stderr io.Writer) (int, error) {
+	if err := RefuseConcierge(actor); err != nil {
+		return 0, err
+	}
 	names := [6]string{"claim and ref current", "head current", "spec current", "review accepted", "cross-family", "checks"}
 	var pass [6]bool
 	reasons := [6]string{"no ticket", "no ticket", "no ticket", "no ticket", "no ticket", "no ticket"}

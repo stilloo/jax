@@ -65,10 +65,10 @@ func ResolveActor(ctx context.Context, s *store.Store, cwd, env string, config C
 }
 
 type PermissionArgs struct {
-	Owner, TicketStatus, ItemKind, Source, Rule      string
-	Claim, CurrentClaim                              int
-	ReviewNeedsHuman, HumanWaiverOnly, Clarification bool
-	DeadOwnerDue, SchedulerActive, Pool              bool
+	Owner, TicketStatus, ItemKind, Source, Rule          string
+	Claim, CurrentClaim                                  int
+	ReviewNeedsHuman, HumanWaiverOnly, Clarification     bool
+	DeadOwnerDue, SchedulerActive, ConciergeActive, Pool bool
 }
 type permission struct {
 	roles          string
@@ -77,9 +77,9 @@ type permission struct {
 
 var permissions = map[string]permission{
 	"auth":           {"human", false},
-	"review request": {"human dispatcher architect", true}, "review post": {"reviewer", false}, "review show": {"human dispatcher agent timer pass scheduler", false}, "review cancel": {"human architect", false}, "review waive": {"human", false},
+	"review request": {"human dispatcher architect", true}, "review post": {"reviewer", false}, "review show": {"human dispatcher agent timer pass scheduler concierge", false}, "review cancel": {"human architect", false}, "review waive": {"human", false},
 	"taste promote": {"human dispatcher", false}, "taste strike": {"human", false}, "req blocked": {"agent", false},
-	"peek": {"human dispatcher scheduler", false}, "send": {"human dispatcher agent scheduler", false}, "inbox": {"human dispatcher agent timer pass scheduler", false},
+	"peek": {"human dispatcher scheduler concierge", false}, "send": {"human dispatcher agent scheduler concierge", false}, "inbox": {"human dispatcher agent timer pass scheduler concierge", false},
 	"up": {"human", true}, "down": {"human", true}, "stop": {"human scheduler", true}, "start": {"human scheduler", true},
 	"spec freeze": {"human", false}, "spec reject": {"human", false}, "spec accept": {"human dispatcher", false},
 	"spec propose": {"human dispatcher agent", false}, "ticket add": {"human dispatcher architect scheduler", true}, "assign": {"human dispatcher pass scheduler", true},
@@ -91,10 +91,13 @@ var permissions = map[string]permission{
 
 func Allowed(actor Actor, command string, args PermissionArgs) (ok, violation bool) {
 	class := actor.Role
-	if class != "human" && class != "dispatcher" && class != "pass" && class != "timer" && class != "scheduler" {
+	if class != "human" && class != "dispatcher" && class != "pass" && class != "timer" && class != "scheduler" && class != "concierge" {
 		class = "agent"
 	}
 	if class == "scheduler" && !args.SchedulerActive {
+		return false, false
+	}
+	if class == "concierge" && !args.ConciergeActive {
 		return false, false
 	}
 	if command == "whoami" || command == "list" || command == "needs-you" {

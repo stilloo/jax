@@ -25,6 +25,9 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		fmt.Fprintln(stderr, "github check requires --repo owner/name containing jax-forge-check")
 		return 2
 	}
+	if err := conciergeCommandGate(name, detail); err != nil {
+		return fail(err)
+	}
 	if name == "runtime check" {
 		binary, err := os.Executable()
 		if err != nil {
@@ -311,4 +314,64 @@ func executeCommand(name string, flags *flag.FlagSet, options []string, detail s
 		fmt.Fprintln(stderr, "warning:", strings.Join(strings.Fields(warning.Error()), " "))
 	}
 	return result.Code
+}
+
+// conciergeCommandGate runs before replay, preparation and lifecycle locks.
+// Rejections have no request id: an id already used by another actor must not
+// replay an authorized result or prevent the refusal from being recorded.
+func conciergeCommandGate(command, detail string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	home, err := store.Home()
+	if err != nil {
+		return err
+	}
+	managed := false
+	for _, kind := range []string{"homes", "worktrees"} {
+		rel := store.RelativeWithin(filepath.Join(home, kind), cwd)
+		if rel != "" && rel != "." && len(strings.Split(rel, string(filepath.Separator))) >= 2 {
+			managed = true
+		}
+	}
+	unresolved := func(err error) error {
+		if managed && command != "whoami" {
+			return store.Rejected{Reason: "cannot resolve managed agent: " + err.Error()}
+		}
+		return nil
+	}
+	config, err := core.LoadConfig()
+	if err != nil {
+		return unresolved(err)
+	}
+	s, err := store.OpenExisting(cwd)
+	if err != nil {
+		return unresolved(err)
+	}
+	defer s.Close()
+	s.Clock = config.Clock()
+	actor, err := core.ResolveActor(context.Background(), s, cwd, os.Getenv("JAX_AGENT"), config)
+	if err != nil {
+		return unresolved(err)
+	}
+	if actor.Name == "" || actor.Role == "" {
+		return unresolved(fmt.Errorf("unknown agent identity"))
+	}
+	if actor.Role != "concierge" {
+		return nil
+	}
+	factory := core.Factory{Store: s, Config: config}
+	for _, allowed := range []string{"whoami", "list", "needs-you", "peek", "review show", "send", "inbox"} {
+		if command == allowed {
+			return factory.Permission(s.DB, actor, command, core.PermissionArgs{})
+		}
+	}
+	rejection := core.RefuseConcierge(actor)
+	if err := s.Bookkeep(context.Background(), store.Request{Actor: actor.Name, Command: command}, func(tx *store.Tx) error {
+		return tx.Log("request", rejection.Error(), detail)
+	}); err != nil {
+		return err
+	}
+	return rejection
 }
