@@ -122,6 +122,41 @@ func TestDecideRecordsItem(t *testing.T) {
 			t.Fatal("terminal refusal changed state")
 		}
 	}
+
+	for _, tc := range []struct {
+		name, ticket, text string
+		actor              Actor
+		acknowledged       bool
+	}{
+		{"other ticket", "T-2", "Use a map", Actor{"dispatcher", "dispatcher"}, false},
+		{"other text", "T-1", "Use a list", Actor{"dispatcher", "dispatcher"}, false},
+		{"other author", "T-1", "Use a map", decisionWorker, false},
+		{"acknowledged decision", "T-1", "Use a map", Actor{"dispatcher", "dispatcher"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := assignedFixture(t)
+			author := Actor{"dispatcher", "dispatcher"}
+			if got := decide(t, f, author, "T-1", "Use a map", 0); got.Result != "N-1" {
+				t.Fatal(got)
+			}
+			before := decisionSnapshot(t, f)
+			if got := decide(t, f, author, "T-1", "Use a map", 0); got.Result != "no-op" || decisionSnapshot(t, f) != before {
+				t.Fatalf("identical open retry changed state: %+v", got)
+			}
+			if tc.acknowledged {
+				ackDecision(t, f, decisionHuman, "N-1", 0)
+			}
+			if got := decide(t, f, tc.actor, tc.ticket, tc.text, 0); got.Result != "N-2" {
+				t.Fatalf("distinct decision did not create an item: %+v", got)
+			}
+			wantState(t, f, "1", "SELECT count(*) FROM item WHERE id='N-2' AND kind='decision' AND state='open' AND ticket=? AND body=? AND created_by=?", tc.ticket, tc.text, tc.actor.Name)
+			wantState(t, f, "2", "SELECT count(*) FROM item")
+			before = decisionSnapshot(t, f)
+			if got := decide(t, f, tc.actor, tc.ticket, tc.text, 0); got.Result != "no-op" || decisionSnapshot(t, f) != before {
+				t.Fatalf("identical open retry changed state: %+v", got)
+			}
+		})
+	}
 }
 func TestAckDecisions(t *testing.T) {
 	f := decisionScheduler(t, assignedFixture(t))
@@ -139,6 +174,7 @@ func TestAckDecisions(t *testing.T) {
 	}
 	ackDecision(t, f, decisionHuman, "missing", 4)
 	ackDecision(t, f, decisionHuman, "N-1", 0)
+	wantState(t, f, "1", "SELECT count(*) FROM item WHERE id='N-4' AND state='open' AND answer IS NULL AND answered_by IS NULL AND answered_at IS NULL AND answer_source IS NULL")
 	wantState(t, f, "closed/human/terminal/2026-11-05T00:00:00Z/NULL", "SELECT state||'/'||answered_by||'/'||answered_at||'/'||COALESCE(answer,'NULL') FROM item WHERE id='N-1'")
 	before := decisionSnapshot(t, f)
 	if ackDecision(t, f, decisionHuman, "N-1", 0).Result != "no-op" {
@@ -437,6 +473,9 @@ func TestNeedsYouDecisionsSection(t *testing.T) {
 	ready := strings.Index(text, "Ready to merge:")
 	if question < 0 || section <= question || decision <= section || ready <= decision {
 		t.Fatal(text)
+	}
+	if strings.Count(text, "N-1") != 1 || strings.Contains(text[:section], "N-1") {
+		t.Fatalf("decision must appear once, under the decisions heading:\n%s", text)
 	}
 	out.Reset()
 	if err := f.Read(context.Background(), decisionHuman, "needs-you", "", true, &out); err != nil {
