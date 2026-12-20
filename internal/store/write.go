@@ -93,6 +93,19 @@ func (s *Store) Write(ctx context.Context, req Request, fn func(*Tx) (string, er
 
 func (tx *Tx) AddEffect(effect Effect) { tx.effects = append(tx.effects, effect) }
 
+// DryRun validates through the real write path without retaining writes or effects.
+func (tx *Tx) DryRun(fn func() error) error {
+	if _, err := tx.Exec("SAVEPOINT dry_run"); err != nil {
+		return err
+	}
+	effects := len(tx.effects)
+	err := fn()
+	_, rollbackErr := tx.Exec("ROLLBACK TO dry_run")
+	_, releaseErr := tx.Exec("RELEASE dry_run")
+	tx.effects = tx.effects[:effects]
+	return errors.Join(err, rollbackErr, releaseErr)
+}
+
 func (tx *Tx) Exec(query string, args ...any) (sql.Result, error) {
 	return tx.conn.ExecContext(tx.ctx, query, args...)
 }

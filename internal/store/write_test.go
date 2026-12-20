@@ -205,3 +205,58 @@ func TestBookkeepRollbackAndNoRequestLog(t *testing.T) {
 		t.Fatal("bookkeeping created a request log")
 	}
 }
+
+func TestDryRunRollsBackWritesAndEffects(t *testing.T) {
+	for _, callbackErr := range []error{nil, errors.New("validation failed"), Rejected{Reason: "invalid"}} {
+		t.Run(fmt.Sprint(callbackErr), func(t *testing.T) {
+			s, _ := fixture(t)
+			s.Clock = fixedClock{}
+			result, err := s.Write(context.Background(), Request{Actor: "test", Command: "validate"}, func(tx *Tx) (string, error) {
+				write := func(key string) error {
+					if _, err := tx.Exec("INSERT INTO kv(key,value) VALUES(?,?)", key, key); err != nil {
+						return err
+					}
+					return tx.Outbox("worker-1", key, "", "")
+				}
+				if err := write("before"); err != nil {
+					return "", err
+				}
+				err := tx.DryRun(func() error {
+					if err := write("discard"); err != nil {
+						return err
+					}
+					tx.AddEffect(Effect{Kind: "github", Ticket: "discard"})
+					return callbackErr
+				})
+				if !errors.Is(err, callbackErr) {
+					t.Fatalf("callback error: %v, want %v", err, callbackErr)
+				}
+				var count int
+				if err := tx.QueryRow("SELECT count(*) FROM kv WHERE key='discard'").Scan(&count); err != nil || count != 0 {
+					t.Fatalf("dry run retained kv: %d %v", count, err)
+				}
+				if err := tx.QueryRow("SELECT count(*) FROM outbox WHERE text='discard'").Scan(&count); err != nil || count != 0 {
+					t.Fatalf("dry run retained outbox: %d %v", count, err)
+				}
+				return "applied", write("after")
+			})
+			if err != nil || result.Code != 0 || result.Result != "applied" || len(result.Effects) != 2 {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if got := scalar(t, s.DB, "SELECT group_concat(value,',') FROM (SELECT value FROM kv WHERE key IN ('before','after','discard') ORDER BY rowid)"); got != "before,after" {
+				t.Fatal(got)
+			}
+			if got := scalar(t, s.DB, "SELECT group_concat(text,',') FROM (SELECT text FROM outbox ORDER BY id)"); got != "before,after" {
+				t.Fatal(got)
+			}
+			for i, text := range []string{"before", "after"} {
+				if result.Effects[i].Kind != "outbox" {
+					t.Fatal(result.Effects)
+				}
+				if got := scalar(t, s.DB, fmt.Sprintf("SELECT text FROM outbox WHERE id=%d", result.Effects[i].OutboxID)); got != text {
+					t.Fatalf("stale effect: %s want %s", got, text)
+				}
+			}
+		})
+	}
+}
