@@ -114,18 +114,22 @@ family = "openai"
 | `export_remote` | Optional git remote that receives the store's markdown export. |
 | `isolate_user_config` | `true` runs agents under jax's own Claude and Codex profiles instead of your user config; see [Keep your personal setup away from agents](#keep-your-personal-setup-away-from-agents-optional). Default `false`. |
 | `branch`, `publish_ready`, `worktree_setup` | Branch naming, forge verdicts and worktree preparation; see [section 8](#8-ship-work-approved-elsewhere-as-plain-prs). |
+| `schedule_wait` | With a scheduler: how long a ticket may wait for the scheduler before the pass assigns it itself. Default `10m`. |
+| `max_claims` | Claims a ticket may have before more reassignment is refused and you are asked. Default `3`. |
+| `added_ticket_cap` | With a scheduler: tickets it may add per spec version without your approval. Default `3`. |
 
 Each `[[agent]]` has:
 
 | Key | Meaning |
 |---|---|
 | `name` | Unique name. `timer` and `pass` are reserved. |
-| `role` | `architect`, `dispatcher`, `worker` or `reviewer`. |
+| `role` | `architect`, `dispatcher`, `worker`, `reviewer`, `scheduler` or `concierge`. |
 | `cli` | The command that starts the agent. |
 | `family` | Model family, such as `claude` or `openai`. Reviews draw judges from at least two families. |
 | `model` | Optional model id passed to the CLI. |
 | `env` | Optional extra environment for this agent. |
 | `role_file` | Optional path to a role text that replaces the built-in one. |
+| `pool` | Workers only. `true` makes the worker part of the pool: `jax up` leaves it stopped while idle, and the scheduler starts it when work needs it. |
 
 Agents run with permission prompts off, because an agent waiting on a
 prompt looks hung and nobody is at the keyboard to answer it. The safety
@@ -137,6 +141,55 @@ ran `jax up`, so run `jax up` from a shell where `claude`, `codex` and
 
 Config changes take effect at each agent's next spawn; `jax list` shows
 changes that are still pending.
+
+### Let agents coordinate (optional)
+
+Add a scheduler to switch the store to **agent mode** at its next
+`jax up`. Without one, nothing changes: the pass assigns tickets as before.
+
+```toml
+[[agent]]
+name = "scheduler"
+role = "scheduler"
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-opus-5-5"
+
+[[agent]]
+name = "concierge"            # optional: talk to the factory in its tab
+role = "concierge"
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-opus-5-5"
+
+[[agent]]
+name = "worker-3"
+role = "worker"
+pool = true                   # started by the scheduler only when needed
+cli = ["claude", "--dangerously-skip-permissions"]
+family = "claude"
+model = "claude-opus-5-5"
+```
+
+In agent mode:
+
+- The scheduler assigns tickets with `jax assign`, may add up to
+  `added_ticket_cap` tickets per spec version (more are held for your
+  `jax spec accept`), and starts or stops pool workers. If it does not
+  assign a waiting ticket within `schedule_wait`, or it is not live, the
+  pass assigns as before.
+- Agents message each other freely, mark a message `--urgent`, record
+  implementation choices with `jax decide`, and ask for an early review
+  of pushed work with `jax review early`.
+- New tickets and recorded decisions appear in `jax needs-you` as
+  notices; `jax ack <item|all>` clears them, and answering a decision
+  with your own call overrules it.
+- The concierge is an agent you type to in its Rex tab. It reads the
+  factory and passes your messages on, and prints the exact command for
+  anything only you may do. jax refuses it every command that changes
+  state.
+- A worker you stop with `jax stop` stays stopped: the scheduler and the
+  pass never start it again. `jax start` hands it back.
 
 ### Review modes
 
@@ -331,6 +384,8 @@ merge, and config changes waiting to take effect.
 | `jax review show <RS-n>` | A review round and its verdicts. |
 | `jax auth claude` / `jax auth codex` | Log in jax's own CLI profile (with `isolate_user_config`). |
 | `jax stop <agent>` / `jax start <agent>` | Stop or restart one agent. |
+| `jax ack <item\|all>` | Clear notices: tickets agents added, decisions they recorded. |
+| `jax spec accept N-12` | Also applies tickets the scheduler added over its cap. |
 | `jax down` | Stop every agent and release the trust entries. |
 
 Run `jax` with no arguments for the full command list. Many of those
