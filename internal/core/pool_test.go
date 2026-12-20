@@ -684,3 +684,38 @@ func TestPoolAssignmentRequiresAgentMode(t *testing.T) {
 	wantState(t, f, "2", "SELECT count(*) FROM agent WHERE name IN ('worker-2','worker-3') AND desired='stopped'")
 	wantState(t, f, "2", "SELECT count(*) FROM kv WHERE key IN ('stopped_by:worker-2','stopped_by:worker-3') AND value='pool'")
 }
+
+func TestSchedulerStartRequiresFactoryUpAndStopMarker(t *testing.T) {
+	for _, cause := range []string{"down with pool marker", "down without marker", "legacy stop", "foreign marker", "running without marker", "pool stop", "scheduler stop"} {
+		t.Run(cause, func(t *testing.T) {
+			f := poolFixture(t)
+			switch cause {
+			case "down with pool marker", "down without marker":
+				poolControl(t, f, poolHuman, "down", "", "applied")
+				poolControl(t, f, poolHuman, "start", "planner", "applied")
+				if cause == "down without marker" {
+					reviewExec(t, f, "DELETE FROM kv WHERE key='stopped_by:worker-3'")
+				}
+			case "legacy stop":
+				reviewExec(t, f, "DELETE FROM kv WHERE key='stopped_by:worker-3'")
+			case "foreign marker":
+				reviewExec(t, f, "UPDATE kv SET value='other' WHERE key='stopped_by:worker-3'")
+			case "running without marker":
+				poolControl(t, f, poolHuman, "start", "worker-3", "applied")
+			case "scheduler stop":
+				poolControl(t, f, poolScheduler, "stop", "worker-3", "applied")
+			}
+			agents := specValue(t, f.Store.DB, "SELECT json_group_array(json_array(name,desired,handle,last_state,spawn_gen,stop_for)) FROM agent")
+			kv := specValue(t, f.Store.DB, "SELECT json_group_array(json_array(key,value)) FROM kv")
+			if cause == "running without marker" || cause == "pool stop" || cause == "scheduler stop" {
+				poolControl(t, f, poolScheduler, "start", "worker-3", "applied")
+				wantState(t, f, "running", "SELECT desired FROM agent WHERE name='worker-3'")
+				wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key='stopped_by:worker-3'")
+			} else {
+				poolControl(t, f, poolScheduler, "start", "worker-3", "rejected:not allowed for planner")
+				wantState(t, f, agents, "SELECT json_group_array(json_array(name,desired,handle,last_state,spawn_gen,stop_for)) FROM agent")
+				wantState(t, f, kv, "SELECT json_group_array(json_array(key,value)) FROM kv")
+			}
+		})
+	}
+}

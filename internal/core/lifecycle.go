@@ -53,6 +53,19 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 		if by == "human" {
 			return "", store.Rejected{Reason: name + " was stopped by the human; only the human starts it"}
 		}
+		if command == "start" {
+			up, err := lifecycleUp(tx)
+			if err != nil {
+				return "", err
+			}
+			a, err := readAgent(tx, name)
+			if err != nil {
+				return "", err
+			}
+			if !up || a.Desired != "running" && by != "pool" && by != "scheduler" {
+				return "", store.Rejected{Reason: "not allowed for " + actor.Name}
+			}
+		}
 	}
 	if command == "up" {
 		if err := f.applyScheduleMode(tx); err != nil {
