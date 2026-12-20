@@ -615,13 +615,18 @@ exec '%s' "$@"
 }
 
 func TestPoolStartRaces(t *testing.T) {
-	for _, race := range []string{"human stop", "scheduler assigns first", "worker becomes available"} {
+	for _, race := range []string{"human stop", "scheduler assigns first", "worker becomes available", "scheduler recovers", "later queued ticket assigned"} {
 		t.Run(race, func(t *testing.T) {
 			f := poolFixture(t)
 			poolControl(t, f, poolHuman, "stop", "worker-1", "applied")
 			// Both tickets are due immediately; the fallback must move to the next
 			// ticket when the scheduler claims the first while preparation is blocked.
 			reviewExec(t, f, "UPDATE agent SET desired='stopped' WHERE name='planner'")
+			if race == "later queued ticket assigned" {
+				f.Config.Agents = append(f.Config.Agents, AgentConfig{Name: "worker-4", Role: "worker", CLI: []string{"scripted-agent"}, Pool: true})
+				runBookkeep(t, f, f.EnsureAgents)
+				poolControl(t, f, poolScheduler, "stop", "worker-4", "applied")
+			}
 			wait := poolPrepareBarrier(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -636,6 +641,11 @@ func TestPoolStartRaces(t *testing.T) {
 				schedulerAssign(t, f, poolScheduler, "T-1", "worker-2", false, 0)
 			case "worker becomes available":
 				poolControl(t, f, poolHuman, "start", "worker-1", "applied")
+			case "scheduler recovers":
+				poolControl(t, f, poolHuman, "start", "planner", "applied")
+			case "later queued ticket assigned":
+				poolControl(t, f, poolScheduler, "start", "worker-3", "applied")
+				schedulerAssign(t, f, poolScheduler, "T-2", "worker-3", false, 0)
 			}
 			if err := os.WriteFile(filepath.Join(os.Getenv("JAX_POOL_BARRIER"), "resume"), []byte("resume\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -652,9 +662,18 @@ func TestPoolStartRaces(t *testing.T) {
 				wantState(t, f, "worker-2:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-1'")
 				wantState(t, f, "worker-3:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-2'")
 				wantState(t, f, "2", "SELECT count(*) FROM assignment")
-			case "worker becomes available":
+			case "worker becomes available", "scheduler recovers":
 				wantState(t, f, "0", "SELECT count(*) FROM assignment")
 				wantState(t, f, "2", "SELECT count(*) FROM agent WHERE name IN ('worker-2','worker-3') AND desired='stopped'")
+				wantState(t, f, "2", "SELECT count(*) FROM kv WHERE key IN ('stopped_by:worker-2','stopped_by:worker-3') AND value='pool'")
+				wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='scheduler'")
+			case "later queued ticket assigned":
+				wantState(t, f, "worker-2:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-1'")
+				wantState(t, f, "worker-3:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-2'")
+				wantState(t, f, "2", "SELECT count(*) FROM assignment")
+				wantState(t, f, "stopped", "SELECT desired FROM agent WHERE name='worker-4'")
+				wantState(t, f, "scheduler", "SELECT value FROM kv WHERE key='stopped_by:worker-4'")
+				wantState(t, f, "1", "SELECT count(*) FROM log WHERE actor='pass' AND command='assign' AND ticket='T-2' AND result='rejected:ticket is not open'")
 			}
 		})
 	}
@@ -716,6 +735,40 @@ func TestSchedulerStartRequiresFactoryUpAndStopMarker(t *testing.T) {
 				wantState(t, f, agents, "SELECT json_group_array(json_array(name,desired,handle,last_state,spawn_gen,stop_for)) FROM agent")
 				wantState(t, f, kv, "SELECT json_group_array(json_array(key,value)) FROM kv")
 			}
+		})
+	}
+}
+
+func TestDeadOwnerPoolStartRollsBackWithAssign(t *testing.T) {
+	f := poolFixture(t)
+	assignTicket(t, f, "T-1", "worker-1")
+	poolControl(t, f, poolHuman, "stop", "worker-1", "applied")
+	poolControl(t, f, poolHuman, "stop", "worker-2", "applied")
+	reviewExec(t, f, "UPDATE ticket SET status='cancelled' WHERE id='T-2'")
+	reviewExec(t, f, "INSERT INTO kv(key,value) VALUES('branch:X-1/c1','jax/T-1-c2')")
+	schedulerPass(t, f)
+	schedulerAt(t, 600)
+	schedulerPass(t, f)
+	wantState(t, f, "stopped", "SELECT desired FROM agent WHERE name='worker-3'")
+	wantState(t, f, "pool", "SELECT value FROM kv WHERE key='stopped_by:worker-3'")
+	wantState(t, f, "worker-1:1", "SELECT owner||':'||claim FROM ticket WHERE id='T-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM assignment WHERE ticket='T-1'")
+	wantState(t, f, "1", "SELECT count(*) FROM log WHERE actor='pass' AND command='assign' AND ticket='T-1' AND result='rejected:branch jax/T-1-c2 is already recorded for claim X-1/c1'")
+	wantState(t, f, "0", "SELECT count(*) FROM item WHERE kind='scheduler'")
+}
+
+func TestSchedulerCannotStopLivePoolOwner(t *testing.T) {
+	for _, status := range []string{"assigned", "in_progress", "needs_user", "blocked", "done"} {
+		t.Run(status, func(t *testing.T) {
+			f := poolFixture(t)
+			poolControl(t, f, poolScheduler, "start", "worker-2", "applied")
+			assignTicket(t, f, "T-1", "worker-2")
+			reviewExec(t, f, "UPDATE ticket SET status=? WHERE id='T-1'", status)
+			agents := specValue(t, f.Store.DB, "SELECT json_group_array(json_array(name,desired,handle,last_state,spawn_gen,stop_for)) FROM agent")
+			kv := specValue(t, f.Store.DB, "SELECT json_group_array(json_array(key,value)) FROM kv")
+			poolControl(t, f, poolScheduler, "stop", "worker-2", "rejected:worker-2 owns T-1; reassign it first")
+			wantState(t, f, agents, "SELECT json_group_array(json_array(name,desired,handle,last_state,spawn_gen,stop_for)) FROM agent")
+			wantState(t, f, kv, "SELECT json_group_array(json_array(key,value)) FROM kv")
 		})
 	}
 }
