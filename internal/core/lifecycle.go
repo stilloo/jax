@@ -33,7 +33,7 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 			return "", err
 		}
 		if !f.Config.ResidentReviews() {
-			rows, err := tx.Query("SELECT id FROM review_set WHERE state IN ('open','complete') ORDER BY rowid")
+			rows, err := tx.Query("SELECT id FROM review_set WHERE state IN ('open','complete') AND round>0 ORDER BY rowid")
 			var sets []string
 			if err := eachRow(rows, err, func() error {
 				var id string
@@ -47,6 +47,23 @@ func (f Factory) Control(tx *store.Tx, actor Actor, command, name string) (strin
 			}
 			if len(sets) > 0 {
 				return "", store.Rejected{Reason: "cancel unrecorded review sets before switching to subprocess: " + strings.Join(sets, ", ")}
+			}
+			rows, err = tx.Query("SELECT id FROM review_set WHERE round=0 AND state='open' ORDER BY rowid")
+			sets = nil
+			if err := eachRow(rows, err, func() error {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				sets = append(sets, id)
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			for _, id := range sets {
+				if err := cancelReviewSet(tx, id, "reviews switched to subprocess"); err != nil {
+					return "", err
+				}
 			}
 		}
 		mode := "subprocess"

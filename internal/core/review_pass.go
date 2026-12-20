@@ -92,7 +92,7 @@ func (f Factory) reviewCandidates(tx *store.Tx, r queuedReview) ([]reviewCandida
      EXISTS(SELECT 1 FROM review_request WHERE reviewer=? AND state='assigned'),
      EXISTS(SELECT 1 FROM kv WHERE key=?) OR EXISTS(SELECT 1 FROM log WHERE actor=? AND kind='stop' AND json_extract(detail,'$.pending')=1),
      EXISTS(SELECT 1 FROM outbox WHERE agent=? AND delivered_at IS NULL AND instr(text,'You are '||agent||' in jax.')=1),
-     EXISTS(SELECT 1 FROM review_request p JOIN review_set s ON s.id=p.set_id WHERE p.reviewer=? AND p.state='posted' AND s.subject=? AND s.round=? AND s.state<>'cancelled'),
+     EXISTS(SELECT 1 FROM review_request p JOIN review_set s ON s.id=p.set_id WHERE p.reviewer=? AND p.state='posted' AND s.subject=? AND s.round=? AND s.round>0 AND s.state<>'cancelled'),
      (SELECT value FROM kv WHERE key=?)`, r.set, a.Name, a.Name, "restart_pending:"+a.Name, a.Name, a.Name, a.Name, r.subject, r.round-1, "session_idea:"+a.Name).Scan(&same, &busy, &pending, &rolePending, &previous, &idea); err != nil {
 			return nil, err
 		}
@@ -199,7 +199,7 @@ func (f Factory) passReviews(ctx context.Context) error {
 			}
 		}
 		var requests []queuedReview
-		rows, err := tx.Query(`SELECT r.id,r.set_id,r.family,s.subject,s.idea,s.round FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.state='queued' AND s.state='open' ORDER BY s.requested_at,s.rowid,r.rowid`)
+		rows, err := tx.Query(`SELECT r.id,r.set_id,r.family,s.subject,s.idea,s.round FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.state='queued' AND s.state='open' ORDER BY s.round=0,s.requested_at,s.rowid,r.rowid`)
 		if err := eachRow(rows, err, func() error {
 			var r queuedReview
 			if err := rows.Scan(&r.id, &r.set, &r.family, &r.subject, &r.idea, &r.round); err != nil {
@@ -211,6 +211,15 @@ func (f Factory) passReviews(ctx context.Context) error {
 			return "", err
 		}
 		for _, r := range requests {
+			if r.round == 0 {
+				var formal bool
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM review_request q JOIN review_set t ON t.id=q.set_id WHERE q.state='queued' AND t.state='open' AND t.round>0 AND q.family=?)", r.family).Scan(&formal); err != nil {
+					return "", err
+				}
+				if formal {
+					continue
+				}
+			}
 			best := ""
 			bestRank, fewestOpen := -1, 0
 			restart, allDifferent, restartable := "", true, false
@@ -237,7 +246,7 @@ func (f Factory) passReviews(ctx context.Context) error {
 						continue
 					}
 					var open int
-					if err := tx.QueryRow("SELECT count(*) FROM review_set WHERE idea=? AND state='open'", idea.String).Scan(&open); err != nil {
+					if err := tx.QueryRow("SELECT count(*) FROM review_set WHERE idea=? AND round>0 AND state='open'", idea.String).Scan(&open); err != nil {
 						return "", err
 					}
 					if restart == "" || open < fewestOpen {
@@ -276,14 +285,14 @@ func (f Factory) passReviews(ctx context.Context) error {
 				if err := tx.Outbox(best, reviewAssignment(r.id, claim), "", ""); err != nil {
 					return "", err
 				}
-			} else if restart != "" && allDifferent && !restarting && !down {
+			} else if r.round > 0 && restart != "" && allDifferent && !restarting && !down {
 				if err := setKV(tx, "restart_pending:"+restart, "idea"); err != nil {
 					return "", err
 				}
 				if err := setKV(tx, "review_restart:"+r.id, restart); err != nil {
 					return "", err
 				}
-			} else if !restartable && !down {
+			} else if r.round > 0 && !restartable && !down {
 				body := fmt.Sprintf("no live %s reviewer for %s", r.family, r.set)
 				var exists bool
 				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM item WHERE kind='blocked' AND state='open' AND body=?)", body).Scan(&exists); err != nil {

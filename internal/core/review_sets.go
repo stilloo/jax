@@ -98,12 +98,8 @@ func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs
 			return "", store.Rejected{Reason: "head is not the ticket's completion"}
 		}
 		ticket, claim, version = args.Ticket, t.Claim, t.DoneSpec
-		var epoch int
-		if err := tx.QueryRow("SELECT epoch FROM ticket WHERE id=?", args.Ticket).Scan(&epoch); err != nil {
-			return "", err
-		}
-		idea = fmt.Sprintf("v%d", epoch)
-		if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key=?),?)", "spec_slug:"+idea, idea).Scan(&idea); err != nil {
+		idea, err = ticketReviewIdea(tx, args.Ticket)
+		if err != nil {
 			return "", err
 		}
 		var sha string
@@ -153,6 +149,16 @@ func (f Factory) RequestReview(tx *store.Tx, actor Actor, args ReviewRequestArgs
 	return reviewSetIDs(tx, id)
 }
 
+func ticketReviewIdea(q SpecReader, ticket string) (string, error) {
+	var epoch int
+	if err := q.QueryRow("SELECT epoch FROM ticket WHERE id=?", ticket).Scan(&epoch); err != nil {
+		return "", err
+	}
+	idea := fmt.Sprintf("v%d", epoch)
+	err := q.QueryRow("SELECT COALESCE((SELECT value FROM kv WHERE key=?),?)", "spec_slug:"+idea, idea).Scan(&idea)
+	return idea, err
+}
+
 func reviewSetIDs(tx *store.Tx, id string) (string, error) {
 	ids := []string{id}
 	rows, err := tx.Query("SELECT id FROM review_request WHERE set_id=? ORDER BY rowid", id)
@@ -184,7 +190,11 @@ func (f Factory) ShowReview(ctx context.Context, id string, out io.Writer) error
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s subject: %s\nidea: %s\nround: %d\nhead: %s\nbase: %s\nticket claim: %s\nspec version: %v\npath: %s\nk: %d\nstate: %s\n", set, subject, idea, round, head, base, reviewNumber(claim), reviewNumber(version), specPath, k, state)
+	roundText := fmt.Sprint(round)
+	if round == 0 {
+		roundText += " (early, advisory)"
+	}
+	fmt.Fprintf(out, "%s subject: %s\nidea: %s\nround: %s\nhead: %s\nbase: %s\nticket claim: %s\nspec version: %v\npath: %s\nk: %d\nstate: %s\n", set, subject, idea, roundText, head, base, reviewNumber(claim), reviewNumber(version), specPath, k, state)
 	rows, err := f.Store.DB.QueryContext(ctx, "SELECT id,family,COALESCE(lens,''),state,COALESCE(reviewer,''),review_claim,COALESCE(verdict,''),COALESCE(waive_reason,'') FROM review_request WHERE set_id=? ORDER BY rowid", set)
 	return eachRow(rows, err, func() error {
 		var request, family, lens, state, reviewer, verdict, reason string
@@ -244,7 +254,8 @@ func (f Factory) PostReview(tx *store.Tx, actor Actor, id string, claim int, dat
 		return "", err
 	}
 	var set string
-	err := tx.QueryRow("SELECT r.set_id FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.id=? AND r.reviewer=? AND r.review_claim=? AND r.state='assigned' AND s.state='open'", id, actor.Name, claim).Scan(&set)
+	var round int
+	err := tx.QueryRow("SELECT r.set_id,s.round FROM review_request r JOIN review_set s ON s.id=r.set_id WHERE r.id=? AND r.reviewer=? AND r.review_claim=? AND r.state='assigned' AND s.state='open'", id, actor.Name, claim).Scan(&set, &round)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", store.Rejected{Reason: "not the current claim of " + id}
 	}
@@ -256,6 +267,9 @@ func (f Factory) PostReview(tx *store.Tx, actor Actor, id string, claim int, dat
 	}
 	if _, err := tx.Exec("UPDATE review_request SET state='posted',verdict=?,posted_at=? WHERE id=?", string(data), tx.At(), id); err != nil {
 		return "", err
+	}
+	if round == 0 {
+		return "applied", recordEarlyReview(tx, set, actor.Name, string(data))
 	}
 	return "applied", completeReviewSet(tx, set)
 }
@@ -277,6 +291,13 @@ func (f Factory) WaiveReview(tx *store.Tx, actor Actor, id, family, reason strin
 	}
 	if strings.TrimSpace(reason) == "" {
 		return "", store.Rejected{Reason: "waiver needs a reason"}
+	}
+	var early bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM review_set WHERE id=? AND round=0)", id).Scan(&early); err != nil {
+		return "", err
+	}
+	if early {
+		return "", store.Rejected{Reason: id + " is an early review; cancel it with jax review cancel"}
 	}
 	var valid bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM review_set s JOIN review_request r ON s.id=r.set_id WHERE s.id=? AND s.state='open' AND r.family=?)", id, family).Scan(&valid); err != nil {
@@ -333,6 +354,9 @@ func cancelReviewSet(tx *store.Tx, id, reason string) error {
 	if err := tx.Log("review cancelled", "applied", id+": "+reason); err != nil {
 		return err
 	}
+	if round == 0 {
+		return tx.Outbox(requester, fmt.Sprintf("early review of %s cancelled: %s", subject, id), "", "")
+	}
 	return tx.Outbox(requester, fmt.Sprintf("review round %d of %s cancelled: %s", round, subject, id), "", "")
 }
 func cancelTicketSets(tx *store.Tx, ticket, reason string) error {
@@ -360,7 +384,7 @@ func cancelSubjectSets(tx *store.Tx, column, subject, reason string) error {
 }
 func checkReviewSet(tx *store.Tx, ticket string, claim, round int, head string, families []string, replay bool) (string, error) {
 	var id, state string
-	err := tx.QueryRow("SELECT id,state FROM review_set WHERE ticket=? AND claim=? AND round=? AND head_sha=? AND state IN ('complete','recorded')", ticket, claim, round, head).Scan(&id, &state)
+	err := tx.QueryRow("SELECT id,state FROM review_set WHERE ticket=? AND claim=? AND round=? AND round>0 AND head_sha=? AND state IN ('complete','recorded')", ticket, claim, round, head).Scan(&id, &state)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && state == "recorded" && !replay {
 		return "", store.Rejected{Reason: fmt.Sprintf("round %d of %s has no complete set", round, ticket)}
 	}

@@ -121,7 +121,8 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 			return "", store.Rejected{Reason: "reply-to must name a message from the recipient to you"}
 		}
 	}
-	if err := tx.QueryRow("INSERT INTO message(id,at,sender,recipient,ticket,body,reply_to,expect_by,urgent) SELECT 'M-'||(COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1),?,?,?,NULLIF(?,''),?,NULLIF(?,''),?,? FROM message RETURNING id", tx.At(), actor.Name, recipient, args.Ticket, text, args.ReplyTo, expect, args.Urgent).Scan(&id); err != nil {
+	id, err = newMessage(tx, actor.Name, recipient, args.Ticket, text, args.ReplyTo, expect, args.Urgent)
+	if err != nil {
 		return "", err
 	}
 	if args.ReplyTo != "" {
@@ -129,11 +130,19 @@ func (f Factory) Send(tx *store.Tx, actor Actor, recipient, text string, args Se
 			return "", err
 		}
 	}
-	bell := id + " from " + actor.Name + "; run jax inbox"
-	if args.Urgent {
+	return id, nil
+}
+
+func newMessage(tx *store.Tx, sender, recipient, ticket, body, replyTo string, expect any, urgent bool) (string, error) {
+	var id string
+	if err := tx.QueryRow("INSERT INTO message(id,at,sender,recipient,ticket,body,reply_to,expect_by,urgent) SELECT 'M-'||(COALESCE(MAX(CAST(substr(id,3) AS INTEGER)),0)+1),?,?,?,NULLIF(?,''),?,NULLIF(?,''),?,? FROM message RETURNING id", tx.At(), sender, recipient, ticket, body, replyTo, expect, urgent).Scan(&id); err != nil {
+		return "", err
+	}
+	bell := id + " from " + sender + "; run jax inbox"
+	if urgent {
 		bell = "urgent " + bell
 	}
-	return id, tx.Outbox(recipient, bell, "", args.Ticket)
+	return id, tx.Outbox(recipient, bell, "", ticket)
 }
 
 // InboxAll prints every message to the actor, read or not, and marks
