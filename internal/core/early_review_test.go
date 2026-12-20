@@ -125,7 +125,19 @@ func TestEarlyReviewRefusals(t *testing.T) {
 			case "open early":
 				earlyReview(t, f, actor, "", 0)
 			case "moved claim":
-				reviewExec(t, f, "UPDATE ticket SET claim=2 WHERE id='T-1'")
+				pushEarlyHead(t, f)
+				replacement, err := f.PrepareAssign(context.Background(), ticket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticketWrite(t, f, "human", "assign", func(tx *store.Tx) (string, error) {
+					return f.Assign(tx, ticket, "worker-2", replacement)
+				}, 0)
+				actor = Actor{"worker-2", "worker"}
+				ticketWrite(t, f, actor.Name, "req start", func(tx *store.Tx) (string, error) {
+					return f.Request(tx, actor, "start", ticket, RequestArgs{Claim: 2})
+				}, 0)
+				wantState(t, f, "1", "SELECT count(*) FROM assignment WHERE ticket='T-1' AND claim=2 AND owner='worker-2' AND base_sha<>?", base.Head)
 			case "unknown ticket":
 				ticket = "missing"
 				base = f.PrepareEarlyReview(context.Background(), ticket)
@@ -137,7 +149,18 @@ func TestEarlyReviewRefusals(t *testing.T) {
 				}
 			}
 			before := specValue(t, f.Store.DB, "SELECT (SELECT count(*) FROM review_set)||'/'||(SELECT count(*) FROM review_request)||'/'||(SELECT count(*) FROM outbox)")
-			r := ticketWrite(t, f, actor.Name, "review early", func(tx *store.Tx) (string, error) { return f.EarlyReview(tx, actor, ticket, family, base) }, tc.code)
+			var ruleErr error
+			r := ticketWrite(t, f, actor.Name, "review early", func(tx *store.Tx) (string, error) {
+				result, err := f.EarlyReview(tx, actor, ticket, family, base)
+				ruleErr = err
+				return result, err
+			}, tc.code)
+			if tc.name == "moved claim" {
+				var retry store.Retry
+				if !errors.As(ruleErr, &retry) {
+					t.Fatalf("changed claim: expected store.Retry, got %v", ruleErr)
+				}
+			}
 			if tc.reason != "" && r.Result != "rejected:"+tc.reason {
 				t.Fatal(r)
 			}
