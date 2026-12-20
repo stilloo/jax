@@ -145,9 +145,10 @@ func TestConciergeCommandsCLI(t *testing.T) {
 		t.Fatalf("forbidden side effects: %s %v", data, err)
 	}
 	t.Run("human request id", func(t *testing.T) {
+		boundary := cliValue(t, db, "SELECT COALESCE(MAX(id),0) FROM log")
 		f.run(t, "", 0, "--rid", "human-ack", "ack", "all")
 		refuse(t, []string{"--rid", "human-ack", "ack", "all"})
-		if got := cliValue(t, db, "SELECT count(*) FROM log WHERE actor='desk' AND command='ack' AND result='rejected:not allowed for desk'"); got != "2" {
+		if got := cliValue(t, db, "SELECT count(*) FROM log WHERE id>? AND actor='desk' AND command='ack' AND result='rejected:not allowed for desk'", boundary); got != "1" {
 			t.Fatal("replay refusal not logged", got)
 		}
 	})
