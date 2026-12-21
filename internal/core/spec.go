@@ -134,7 +134,9 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 			}
 		}
 		frozen := fmt.Sprintf("v%d", version)
-		doorbell := "spec " + frozen + " frozen; cut tickets"
+		// A freeze that cuts the tickets itself sends no doorbell: deliveries
+		// are held until the restart, so only the fresh session would read
+		// it, and it would take a message meant for the old one as its own.
 		if tickets != nil || args.TicketsPath != "" {
 			if args.TicketsPath == "" {
 				if _, err := args.Cut(tx, tickets); err != nil {
@@ -145,32 +147,18 @@ func (s Spec) Freeze(tx *store.Tx, text string, args FreezeArgs) (string, error)
 					return "", err
 				}
 			}
-			var ids []string
-			rows, err := tx.Query("SELECT id FROM ticket WHERE epoch=? ORDER BY rowid", version)
-			if err := eachRow(rows, err, func() error {
-				var id string
-				if err := rows.Scan(&id); err != nil {
-					return err
-				}
-				ids = append(ids, id)
-				return nil
-			}); err != nil {
-				return "", err
-			}
 			if err := setKV(tx, "restart_pending:"+name, "cut"); err != nil {
 				return "", err
 			}
-			if len(ids) > 2 {
-				ids = []string{ids[0], ids[len(ids)-1]}
+		} else {
+			if err := setKV(tx, "cut_pending:"+name, frozen); err != nil {
+				return "", err
 			}
-			doorbell = "spec " + frozen + " frozen; tickets " + strings.Join(ids, "..") + " cut"
-		} else if err := setKV(tx, "cut_pending:"+name, frozen); err != nil {
-			return "", err
+			if err := tx.Outbox(name, "spec "+frozen+" frozen; cut tickets", "", ""); err != nil {
+				return "", err
+			}
 		}
 		if _, err := tx.Exec("UPDATE item SET state='answered',answer=?,answered_by=?,answered_at=?,answer_source='' WHERE created_by=? AND kind='question' AND ticket IS NULL AND state='open'", "frozen as "+frozen, tx.Actor(), tx.At(), name); err != nil {
-			return "", err
-		}
-		if err := tx.Outbox(name, doorbell, "", ""); err != nil {
 			return "", err
 		}
 	}

@@ -295,11 +295,11 @@ esac
 
 func TestFreezeCutsTicketsFromHandover(t *testing.T) {
 	for _, tc := range []struct {
-		name, text, tickets, ids, rangeText string
+		name, text, tickets, ids string
 	}{
-		{"one", "[S-1] One\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n", "T-1", "T-1"},
-		{"three", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-2']\n", "T-1,T-2,T-3", "T-1..T-3"},
-		{"file order", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-3']\n", "T-1,T-3,T-2", "T-1..T-2"},
+		{"one", "[S-1] One\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n", "T-1"},
+		{"three", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-2']\n", "T-1,T-2,T-3"},
+		{"file order", "[S-1] One\n[S-2] Two\n[S-3] Three\n", "[[ticket]]\nid='T-1'\nowns=['S-1']\n[[ticket]]\nid='T-3'\nowns=['S-3']\ndeps=['T-1']\n[[ticket]]\nid='T-2'\nowns=['S-2']\ndeps=['T-3']\n", "T-1,T-3,T-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, spec := cutFactory(t)
@@ -325,7 +325,7 @@ func TestFreezeCutsTicketsFromHandover(t *testing.T) {
 			wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'")
 			wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:architect'")
 			wantState(t, f, "idea", "SELECT value FROM kv WHERE key='spec_slug:v1'")
-			wantState(t, f, "spec v1 frozen; tickets "+tc.rangeText+" cut", "SELECT text FROM outbox WHERE agent='architect'")
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE agent='architect'")
 			wantState(t, f, "answered:frozen as v1", "SELECT state||':'||answer FROM item WHERE id='N-1'")
 			wantState(t, f, "1", "SELECT count(*) FROM log WHERE command='spec freeze' AND result='applied'")
 			wantState(t, f, "0", "SELECT count(*) FROM log WHERE command='ticket add'")
@@ -336,7 +336,7 @@ func TestFreezeCutsTicketsFromHandover(t *testing.T) {
 			if r, _ := freeze(t, f, spec, path, tc.text, 0); r.Result != "no-op" {
 				t.Fatalf("repeated freeze=%+v", r)
 			}
-			wantState(t, f, "1", "SELECT count(*) FROM outbox WHERE agent='architect'")
+			wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE agent='architect'")
 			if err := f.Pass(context.Background(), "", io.Discard); err != nil {
 				t.Fatal(err)
 			}
@@ -472,5 +472,5 @@ func TestExplicitTicketsOverrideArchitectSibling(t *testing.T) {
 	wantState(t, f, "T-1", "SELECT id FROM ticket")
 	wantState(t, f, "0", "SELECT count(*) FROM kv WHERE key LIKE 'cut_pending:%'")
 	wantState(t, f, "cut", "SELECT value FROM kv WHERE key='restart_pending:architect'")
-	wantState(t, f, "spec v1 frozen; tickets T-1 cut", "SELECT text FROM outbox WHERE agent='architect'")
+	wantState(t, f, "0", "SELECT count(*) FROM outbox WHERE agent='architect'")
 }

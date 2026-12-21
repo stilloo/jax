@@ -102,7 +102,7 @@ func TestFreezeWithSiblingTicketsCLI(t *testing.T) {
 		"SELECT count(*) FROM kv WHERE key='cut_pending:architect'":  "0",
 		"SELECT value FROM kv WHERE key='restart_pending:architect'": "cut",
 		"SELECT value FROM kv WHERE key='spec_slug:v1'":              "idea",
-		"SELECT text FROM outbox WHERE agent='architect'":            "spec v1 frozen; tickets T-1 cut",
+		"SELECT count(*) FROM outbox WHERE agent='architect'":        "0",
 	} {
 		if got := cliValue(t, db, query); got != want {
 			t.Errorf("%s = %q, want %q", query, got, want)

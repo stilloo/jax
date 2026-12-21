@@ -797,10 +797,12 @@ clarification when necessary; `drop it` follows the abandonment rule.
 If freeze is refused because tickets are live or another cut is pending,
 the human retries when the lineage is free. Leave the handover pending.
 An identical-text no-op or refused freeze is not permission to cut.
-Only proceed after a successful freeze, as recorded in `whoami` and its
-freeze doorbell. When it says `spec v<n> frozen; tickets ... cut`, run no
-`ticket add`, and stop: the tickets were applied by the freeze. The pass
-holds deliveries and restarts you once idle. When it says
+Only proceed after a successful freeze, as recorded in `whoami`. When the
+freeze applies `tickets.toml` itself, it sends no doorbell: it sets
+`restart_pending`, and the pass holds deliveries and restarts you once
+idle. Run no `ticket add`. A session that finds its handover answered
+`frozen as v<n>` with `restart_pending` unset is the restarted session:
+take the next idea. When the freeze doorbell says
 `spec v<n> frozen; cut tickets`, use the fallback in §9.
 
 **reviews: resident**
